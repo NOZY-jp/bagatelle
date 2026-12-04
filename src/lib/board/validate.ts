@@ -333,15 +333,13 @@ function checkPairs(board: Board): ValidationIssue[] {
 			}
 
 			if (aPocket && bPocket) {
-				const intended =
-					a.intendedAdjacent?.includes(b.id) === true || b.intendedAdjacent?.includes(a.id) === true;
 				const required =
 					a.kind === 'tulip' || b.kind === 'tulip'
 						? Math.max(CLEARANCE.pocketToPocket, CLEARANCE.pocketToMovingPart)
 						: CLEARANCE.pocketToPocket;
 				if (gap < 0) {
 					issues.push(gapIssue('pocket-overlap', required, gap, a, b, '穴同士の間隔'));
-				} else if (!intended && gap < required) {
+				} else if (gap < required) {
 					issues.push(gapIssue('pocket-clearance', required, gap, a, b, '穴同士の間隔'));
 				}
 				continue;

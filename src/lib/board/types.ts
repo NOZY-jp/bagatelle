@@ -45,11 +45,6 @@ export type BoardElement = {
 	payout?: number;
 	/** 穴の分類。 */
 	pocketRole?: PocketRole;
-	/**
-	 * 意図して隣接させる相手（受け皿の底穴など）。
-	 * 指定した相手との穴同士の間隔検査だけを免除する。
-	 */
-	intendedAdjacent?: string[];
 	label?: string;
 };
 

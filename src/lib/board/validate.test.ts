@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { BOARD, buildBoard, LAYOUT, type LayoutSpec } from './data';
+import { BOARD, CLEARANCE, bottomPockets, buildBoard, LAYOUT, type LayoutSpec } from './data';
 import { validateBoard, validateStatic } from './validate';
 import type { Board, BoardElement } from './types';
 
@@ -29,13 +29,7 @@ function windmill(id: string, x: number, y: number, radius = 65): BoardElement {
 	};
 }
 
-function pocket(
-	id: string,
-	x: number,
-	y: number,
-	radius = 54,
-	intendedAdjacent?: string[]
-): BoardElement {
+function pocket(id: string, x: number, y: number, radius = 54): BoardElement {
 	return {
 		id,
 		kind: 'pocket',
@@ -43,8 +37,7 @@ function pocket(
 		motion: { type: 'static' },
 		solid: false,
 		payout: 1,
-		pocketRole: 'mid',
-		intendedAdjacent
+		pocketRole: 'mid'
 	};
 }
 
@@ -111,18 +104,26 @@ describe('静的検証', () => {
 		expect(codes(withElements([pocket('pocket-over', mid.x + 60, mid.y)]))).toContain('pocket-overlap');
 	});
 
-	test('意図した隣接は穴同士の間隔検査から外れる（受け皿の例外）', () => {
-		const board = withElements(
-			[
-				pocket('pocket-a', 600, 600, 54, ['pocket-b']),
-				pocket('pocket-b', 720, 600, 54, ['pocket-a'])
-			],
-			(element) => element.kind === 'wall' || element.kind === 'tray'
+	test('底穴は通常の間隔規則（表面40px以上）を満たす', () => {
+		const bottoms = bottomPockets(BOARD);
+		expect(bottoms).toHaveLength(7);
+		for (let i = 0; i < bottoms.length; i++) {
+			for (let j = i + 1; j < bottoms.length; j++) {
+				const a = bottoms[i];
+				const b = bottoms[j];
+				if (a.shape.type !== 'circle' || b.shape.type !== 'circle') continue;
+				const gap =
+					Math.hypot(a.shape.center.x - b.shape.center.x, a.shape.center.y - b.shape.center.y) -
+					a.shape.radius -
+					b.shape.radius;
+				expect(gap).toBeGreaterThanOrEqual(CLEARANCE.pocketToPocket);
+			}
+		}
+		// 免除なしで、実盤面の穴同士の間隔規則に違反しない。
+		const issues = validateStatic(BOARD).filter(
+			(issue) => issue.code === 'pocket-clearance' || issue.code === 'pocket-overlap'
 		);
-		const result = validateStatic(board).filter(
-			(issue) => issue.code === 'pocket-clearance' && issue.ids.includes('pocket-a')
-		);
-		expect(result).toEqual([]);
+		expect(issues).toEqual([]);
 	});
 
 	test('可動域が穴を塞ぐと moving-part-clearance', () => {
