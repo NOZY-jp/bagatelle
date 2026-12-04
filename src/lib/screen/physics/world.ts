@@ -4,30 +4,19 @@
  */
 import RAPIER from '@dimforge/rapier3d-compat';
 import {
-	BALL_RADIUS,
 	FIXED_DT,
-	GRAVITY_Y,
-	LAUNCH_SPEED,
 	MAX_BALLS,
 	MAX_FRAME_DT,
 	MAX_SUBSTEPS,
-	PEG_RADIUS,
 	RESTITUTION_BALL,
 	RESTITUTION_PEG,
+	RESTITUTION_WALL,
 	SPAWN_SPREAD,
-	WALL_THICKNESS,
-	type Guide,
+	type BoardLayout,
 	type Vec2
 } from '../config';
 
 export type BallState = { id: number; x: number; y: number };
-
-export type BoardWorldOptions = {
-	pegs: Vec2[];
-	guides: Guide;
-	width: number;
-	height: number;
-};
 
 export type BoardWorld = {
 	spawn(x: number, y: number): BallState | null;
@@ -40,12 +29,12 @@ export type BoardWorld = {
 	destroy(): void;
 };
 
-export async function createBoardWorld(options: BoardWorldOptions): Promise<BoardWorld> {
-	const { pegs, guides } = options;
+export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld> {
+	const { pegs, walls, ballRadius, pegRadius, wallThickness } = layout;
 
 	await RAPIER.init();
 
-	const world = new RAPIER.World({ x: 0, y: GRAVITY_Y, z: 0 });
+	const world = new RAPIER.World({ x: 0, y: layout.gravityY, z: 0 });
 	world.timestep = FIXED_DT;
 
 	// Rapier の線速度の上限は 400 * lengthUnit。盤面をピクセル座標で扱うため、
@@ -54,7 +43,7 @@ export async function createBoardWorld(options: BoardWorldOptions): Promise<Boar
 	world.integrationParameters.lengthUnit = 100;
 
 	/** 2 点間を細い直方体でつないで固定の壁にする。 */
-	function addSegment(from: Vec2, to: Vec2, restitution = 0.5) {
+	function addSegment(from: Vec2, to: Vec2) {
 		const dx = to.x - from.x;
 		const dy = to.y - from.y;
 		const length = Math.hypot(dx, dy);
@@ -67,8 +56,8 @@ export async function createBoardWorld(options: BoardWorldOptions): Promise<Boar
 				.setRotation({ x: 0, y: 0, z: Math.sin(angle / 2), w: Math.cos(angle / 2) })
 		);
 		world.createCollider(
-			RAPIER.ColliderDesc.cuboid(length / 2, WALL_THICKNESS / 2, WALL_THICKNESS / 2)
-				.setRestitution(restitution)
+			RAPIER.ColliderDesc.cuboid(length / 2, wallThickness / 2, wallThickness / 2)
+				.setRestitution(RESTITUTION_WALL)
 				.setFriction(0.05),
 			body
 		);
@@ -79,19 +68,16 @@ export async function createBoardWorld(options: BoardWorldOptions): Promise<Boar
 			RAPIER.RigidBodyDesc.fixed().setTranslation(peg.x, peg.y, 0)
 		);
 		world.createCollider(
-			RAPIER.ColliderDesc.ball(PEG_RADIUS)
+			RAPIER.ColliderDesc.ball(pegRadius)
 				.setRestitution(RESTITUTION_PEG)
 				.setFriction(0.05),
 			body
 		);
 	}
 
-	// カーブ（玉を流す壁）は反発を強めに、外周レールは控えめに
-	for (const line of guides.curves) {
-		for (let i = 0; i < line.length - 1; i++) addSegment(line[i], line[i + 1], 0.8);
-	}
-	for (const line of guides.rails) {
-		for (let i = 0; i < line.length - 1; i++) addSegment(line[i], line[i + 1], 0.45);
+	// 外周・天井のアーチ・縦レールはすべて同じ壁として扱う
+	for (const line of walls) {
+		for (let i = 0; i < line.length - 1; i++) addSegment(line[i], line[i + 1]);
 	}
 
 	const bodies = new Map<number, RAPIER.RigidBody>();
@@ -111,7 +97,7 @@ export async function createBoardWorld(options: BoardWorldOptions): Promise<Boar
 				.setLinearDamping(0.05)
 		);
 		world.createCollider(
-			RAPIER.ColliderDesc.ball(BALL_RADIUS)
+			RAPIER.ColliderDesc.ball(ballRadius)
 				.setRestitution(RESTITUTION_BALL)
 				.setFriction(0.05),
 			body
@@ -128,9 +114,9 @@ export async function createBoardWorld(options: BoardWorldOptions): Promise<Boar
 	}
 
 	function launch(power: number, angle: number): BallState | null {
-		const x = guides.track.start.x;
-		const y = guides.track.start.y + BALL_RADIUS * 1.5;
-		const speed = LAUNCH_SPEED * Math.min(Math.max(power, 0), 1);
+		const x = layout.track.start.x;
+		const y = layout.track.start.y;
+		const speed = layout.launchSpeed * Math.min(Math.max(power, 0), 1);
 
 		// angle = 0 で真上、正の値で左へ
 		return addBall(x, y, -Math.sin(angle) * speed, Math.cos(angle) * speed);
@@ -153,7 +139,7 @@ export async function createBoardWorld(options: BoardWorldOptions): Promise<Boar
 
 	/** 盤面の外に出た玉を取り除く。 */
 	function cull(width: number, height: number) {
-		const margin = BALL_RADIUS * 4;
+		const margin = ballRadius * 4;
 		const left = -width / 2 - margin;
 		const right = width / 2 + margin;
 		const bottom = -height / 2 - margin;

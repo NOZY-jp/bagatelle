@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { createGuides, createPegLayout } from '../../lib/screen/config';
+	import { createBoardLayout } from '../../lib/screen/config';
 
 	let canvas: HTMLCanvasElement | undefined = $state();
 	let count = $state(0);
@@ -31,16 +31,10 @@
 				if (disposed) return;
 
 				const start = viewport();
-				const pegs = createPegLayout(start.width, start.height);
-				const guides = createGuides(start.width, start.height);
+				const layout = createBoardLayout(start.width, start.height);
 
-				const scene = createBoardScene(element, pegs, guides, start);
-				const world = await createBoardWorld({
-					pegs,
-					guides,
-					width: start.width,
-					height: start.height
-				});
+				const scene = createBoardScene(element, layout, start);
+				const world = await createBoardWorld(layout);
 				if (disposed) {
 					scene.destroy();
 					world.destroy();
@@ -151,7 +145,7 @@
 	.board {
 		position: fixed;
 		inset: 0;
-		background: #0b0e14;
+		background: #ffffff;
 		overflow: hidden;
 	}
 
@@ -169,7 +163,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
-		color: #c9d1e0;
+		color: #2b2b2b;
 		font: 14px/1.5 system-ui, sans-serif;
 		pointer-events: none;
 	}
@@ -189,8 +183,8 @@
 		inset: 0;
 		display: grid;
 		place-items: center;
-		color: #c9d1e0;
+		color: #2b2b2b;
 		font: 15px/1.6 system-ui, sans-serif;
-		background: rgba(11, 14, 20, 0.85);
+		background: rgba(255, 255, 255, 0.85);
 	}
 </style>
