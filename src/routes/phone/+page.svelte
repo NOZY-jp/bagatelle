@@ -485,10 +485,13 @@
 		bottom: 7%;
 		margin: 0;
 		transform: translateX(-50%) rotate(-4deg);
-		font-size: 20px;
+		font-size: 17px;
 		font-weight: 700;
 		letter-spacing: 0.08em;
-		color: #ff3b2f;
+		color: #ff4a3d;
+		padding: 3px 10px;
+		border-radius: 999px;
+		background: rgba(20, 13, 8, 0.62);
 		text-shadow: 0 0 12px rgba(255, 59, 47, 0.55);
 		pointer-events: none;
 		opacity: 0.35;
