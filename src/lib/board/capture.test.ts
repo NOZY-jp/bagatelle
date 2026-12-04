@@ -30,16 +30,15 @@ describe('穴の定義と払い出しの対象', () => {
 		expect(roles).toEqual({ bottom: 7, mid: 4, bonus: 2, tulip: 1 });
 	});
 
-	test('当たり穴の巡回順は中穴 4 つを 1 回ずつ（左上→右上→右下→左下）', () => {
+	test('当たり穴の巡回順は中穴 4 つを 1 回ずつ、x 昇順（左から右へ）', () => {
 		const mids = pocketElements(BOARD).filter((element) => element.pocketRole === 'mid');
 		expect(new Set(HOT_POCKET_ORDER).size).toBe(HOT_POCKET_ORDER.length);
 		expect([...HOT_POCKET_ORDER].sort()).toEqual(mids.map((element) => element.id).sort());
 
-		// 初期は左端、次は右端、その次は右寄り、最後は左寄り。
+		// 中穴は 1 列（y=770）なので、巡回順は x 昇順（426→722→1166→1314）。
 		const xs = HOT_POCKET_ORDER.map((id) => targetOf(id).x);
-		expect(xs[0]).toBe(Math.min(...xs));
-		expect(xs[1]).toBe(Math.max(...xs));
-		expect(xs[2]).toBeGreaterThan(xs[3]);
+		expect(xs).toEqual([...xs].sort((a, b) => a - b));
+		expect(xs).toEqual([426, 722, 1166, 1314]);
 	});
 
 	test('閉じたチューリップは捕捉対象から外れる', () => {

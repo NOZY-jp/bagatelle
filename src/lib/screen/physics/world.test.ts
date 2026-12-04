@@ -111,8 +111,8 @@ describe('画面の世界（リフト→放出・§5.2）', () => {
 		expect(world.view().captures[0].payout).toBe(2);
 		expect(world.payoutTotals().total).toBe(2);
 
-		// 当たり穴は次の穴（右上）へ移る。
-		expect(world.view().hot.pocketId).toBe('pocket-mid-4');
+		// 当たり穴は次の穴（左から 2 番目）へ移る。
+		expect(world.view().hot.pocketId).toBe('pocket-mid-2');
 
 		// 同じ玉を二重に捕捉しない。
 		expect(stepCaptures(world)).toHaveLength(0);
@@ -140,8 +140,8 @@ describe('画面の世界（リフト→放出・§5.2）', () => {
 		expect(events.map((event) => event.payout)).toEqual([2, 2]);
 		expect(events.every((event) => event.hot)).toBe(true);
 		expect(world.payoutTotals().total).toBe(4);
-		// 2 球とも同じ当たり穴（左上）で、移り先は次の右上だけ。
-		expect(world.view().hot.pocketId).toBe('pocket-mid-4');
+		// 2 球とも同じ当たり穴（左端）で、移り先は次の 1 つだけ。
+		expect(world.view().hot.pocketId).toBe('pocket-mid-2');
 		world.destroy();
 	});
 
@@ -181,7 +181,7 @@ describe('画面の世界（リフト→放出・§5.2）', () => {
 		expect(world.view().hot.pocketId).toBe('pocket-mid-1');
 		// 1 フレーム 0.1 秒で 61 回 = 6.1 秒。
 		for (let i = 0; i < 61; i++) world.step(0.1);
-		expect(world.view().hot.pocketId).toBe('pocket-mid-4');
+		expect(world.view().hot.pocketId).toBe('pocket-mid-2');
 		expect(world.view().hot.remaining).toBeGreaterThan(5.5);
 		world.destroy();
 	});

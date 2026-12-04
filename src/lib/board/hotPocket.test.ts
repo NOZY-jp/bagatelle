@@ -27,7 +27,7 @@ function advance(state: ReturnType<typeof createHotPocketState>, seconds: number
 }
 
 describe('当たり穴のステートマシン', () => {
-	test('初期は左上の中穴で、残り 6 秒', () => {
+	test('初期は左端の中穴（x=426）で、残り 6 秒', () => {
 		const state = createHotPocketState(ORDER);
 		expect(HOT_SECONDS).toBe(6);
 		expect(hotPocketId(state, ORDER)).toBe('pocket-mid-1');
@@ -40,11 +40,11 @@ describe('当たり穴のステートマシン', () => {
 		expect(hotPocketId(almost, ORDER)).toBe('pocket-mid-1');
 
 		const moved = tickHotPocket(almost, 0.02, ORDER);
-		expect(hotPocketId(moved, ORDER)).toBe('pocket-mid-4');
+		expect(hotPocketId(moved, ORDER)).toBe('pocket-mid-2');
 		expect(moved.remaining).toBe(HOT_SECONDS);
 	});
 
-	test('巡回順は左上→右上→右下→左下→左上', () => {
+	test('巡回順は左から右へ、右端の次は左端へ戻る', () => {
 		let state = createHotPocketState(ORDER);
 		const seen = [hotPocketId(state, ORDER)];
 		for (let i = 0; i < ORDER.length; i++) {
@@ -52,6 +52,8 @@ describe('当たり穴のステートマシン', () => {
 			seen.push(hotPocketId(state, ORDER));
 		}
 		expect(seen).toEqual([...ORDER, ORDER[0]]);
+		// 実座標でも x 昇順であること（1 列に並ぶ中穴）。
+		expect(ORDER).toEqual(['pocket-mid-1', 'pocket-mid-2', 'pocket-mid-3', 'pocket-mid-4']);
 	});
 
 	test('当たり穴に入れると払い出しの後に次の穴へ移る', () => {

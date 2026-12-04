@@ -24,7 +24,7 @@ function requireOrder(order: readonly string[]): void {
 	if (order.length === 0) throw new Error('当たり穴の巡回順が空です');
 }
 
-/** 初期状態。巡回順の先頭（左上の中穴）から 6 秒。 */
+/** 初期状態。巡回順の先頭（左端の中穴、x=426）から 6 秒。 */
 export function createHotPocketState(
 	order: readonly string[] = HOT_POCKET_ORDER,
 	seconds = HOT_SECONDS
