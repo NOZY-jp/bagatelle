@@ -1,25 +1,67 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { createBoardLayout } from '../../lib/screen/config';
+	import { dev } from '$app/env';
+	import { renderSVG } from 'uqr';
+	import { BOARD } from '../../lib/board/data';
+	import { buildDebugModel } from '../../lib/board/debug';
+	import {
+		computeStageSize,
+		createBoardLayout,
+		DESIGN_WIDTH,
+		type Viewport
+	} from '../../lib/screen/config';
 
 	let canvas: HTMLCanvasElement | undefined = $state();
+	let stage: HTMLDivElement | undefined = $state();
 	let count = $state(0);
-	let received = $state(0);
+	let participants = $state(0);
 	let connected = $state(false);
 	let status: 'loading' | 'ready' | 'error' = $state('loading');
 	let message = $state('');
+	/** ステージの実幅 / 1920。HUD の文字と余白はこの倍率で設計座標の寸法を再現する。 */
+	let scale = $state(1);
+	let debugOn = $state(false);
+	let qr = $state('');
+	let commentary = $state<string[]>(['盤面を準備しています', '', '']);
+
+	const RULE = '穴に入れると玉が増える。光った穴は+2、チューリップは+3。';
+
+	/** 実況の 3 行。新しいものが下。 */
+	function pushCommentary(line: string) {
+		commentary = [...commentary.slice(-2), line];
+	}
+
+	function timeLabel(at = new Date()): string {
+		const pad = (value: number) => String(value).padStart(2, '0');
+		return `${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`;
+	}
 
 	onMount(() => {
-		if (!canvas) return;
+		if (!canvas || !stage) return;
 
-		const element = canvas;
+		const canvasElement = canvas;
+		const stageElement = stage;
 		let disposed = false;
 		let cleanup = () => {};
 
-		const viewport = () => ({
-			width: Math.max(element.clientWidth, 1),
-			height: Math.max(element.clientHeight, 1)
+		qr = renderSVG(`${window.location.origin}/phone`, {
+			ecc: 'M',
+			border: 2,
+			blackColor: '#1b1204',
+			whiteColor: '#f7f1e6'
 		});
+
+		// 開発時だけ。`?debug=1` でデバッグ表示を開いた状態にする。
+		const wantsDebug = new URLSearchParams(window.location.search).get('debug') === '1';
+
+		// CSS の min() と同じ式で実寸を確定する（ウィンドウの大きさが変わったら引き直す）。
+		const applyStageSize = () => {
+			const size = computeStageSize({ width: window.innerWidth, height: window.innerHeight });
+			stageElement.style.width = `${size.width}px`;
+			stageElement.style.height = `${size.height}px`;
+		};
+		applyStageSize();
+		window.addEventListener('resize', applyStageSize);
 
 		(async () => {
 			try {
@@ -30,10 +72,8 @@
 				]);
 				if (disposed) return;
 
-				const start = viewport();
-				const layout = createBoardLayout(start.width, start.height);
-
-				const scene = createBoardScene(element, layout, start);
+				const layout = createBoardLayout(BOARD);
+				const scene = createBoardScene(canvasElement, BOARD);
 				const world = await createBoardWorld(layout);
 				if (disposed) {
 					scene.destroy();
@@ -41,16 +81,33 @@
 					return;
 				}
 
-				const onPointerDown = (event: PointerEvent) => {
-					const rect = element.getBoundingClientRect();
-					const x = event.clientX - rect.left - rect.width / 2;
-					const y = rect.height / 2 - (event.clientY - rect.top);
-					if (world.spawn(x, y)) count = world.ballCount();
+				// ステージの実サイズ（ResizeObserver）をカメラの縮尺に使う。
+				const applyViewport = (width: number, height: number) => {
+					const viewport: Viewport = { width: Math.max(width, 1), height: Math.max(height, 1) };
+					scene.resize(viewport);
+					scale = viewport.width / DESIGN_WIDTH;
 				};
-				element.addEventListener('pointerdown', onPointerDown);
+				applyViewport(stageElement.clientWidth, stageElement.clientHeight);
 
-				const observer = new ResizeObserver(() => scene.resize(viewport()));
-				observer.observe(element);
+				const observer = new ResizeObserver((entries) => {
+					const rect = entries[0]?.contentRect;
+					const size = rect
+						? { width: rect.width, height: rect.height }
+						: { width: stageElement.clientWidth, height: stageElement.clientHeight };
+					applyViewport(size.width, size.height);
+				});
+				observer.observe(stageElement);
+
+				// 開発時だけ: クリックした位置に玉を落とす。
+				const onPointerDown = (event: PointerEvent) => {
+					if (!dev) return;
+					const rect = canvasElement.getBoundingClientRect();
+					const designX = ((event.clientX - rect.left) / Math.max(rect.width, 1)) * BOARD.dimensions.width;
+					const designY = ((event.clientY - rect.top) / Math.max(rect.height, 1)) * BOARD.dimensions.height;
+					world.spawn(designX - BOARD.dimensions.width / 2, BOARD.dimensions.height / 2 - designY);
+					count = world.ballCount();
+				};
+				if (dev) canvasElement.addEventListener('pointerdown', onPointerDown);
 
 				// サーバーからの投球を SSE で受ける
 				const source = new EventSource('/api/stream');
@@ -68,8 +125,8 @@
 							randomness?: number;
 						};
 						world.launch(data.power, data.angle, data.randomness ?? 0);
-						received += 1;
 						count = world.ballCount();
+						pushCommentary(`${timeLabel()} 投球（強さ ${Math.round(data.power * 100)}%）`);
 					} catch {
 						// 壊れたイベントは捨てる
 					}
@@ -84,8 +141,7 @@
 					last = now;
 
 					world.step(dt);
-					const current = viewport();
-					world.cull(current.width, current.height);
+					world.cull();
 
 					scene.sync(world.balls());
 					scene.render();
@@ -97,12 +153,25 @@
 				};
 				frame = requestAnimationFrame(loop);
 				status = 'ready';
+				pushCommentary(`${timeLabel()} 盤面の準備ができました`);
+
+				// デバッグ表示（開発時のみ）。
+				const setDebug = (on: boolean) => {
+					debugOn = on;
+					scene.setDebug(on ? buildDebugModel(BOARD) : null);
+				};
+				if (dev && wantsDebug) setDebug(true);
+				(globalThis as { __bagatelleDebug?: (on: boolean) => void }).__bagatelleDebug = dev
+					? setDebug
+					: undefined;
 
 				cleanup = () => {
 					cancelAnimationFrame(frame);
+					window.removeEventListener('resize', applyStageSize);
 					observer.disconnect();
 					source.close();
-					element.removeEventListener('pointerdown', onPointerDown);
+					canvasElement.removeEventListener('pointerdown', onPointerDown);
+					(globalThis as { __bagatelleDebug?: (on: boolean) => void }).__bagatelleDebug = undefined;
 					world.destroy();
 					scene.destroy();
 				};
@@ -117,69 +186,233 @@
 			cleanup();
 		};
 	});
+
+	function toggleDebug() {
+		const toggle = (globalThis as { __bagatelleDebug?: (on: boolean) => void }).__bagatelleDebug;
+		if (toggle) toggle(!debugOn);
+	}
 </script>
 
 <svelte:head>
 	<title>盤面 | bagatelle</title>
 </svelte:head>
 
-<div class="board">
-	<canvas bind:this={canvas}></canvas>
+<div class="viewport">
+	<div class="stage" bind:this={stage} style={`--s: ${scale}`} data-testid="stage">
+		<canvas bind:this={canvas} data-testid="board"></canvas>
 
-	<div class="hud">
-		<p class="hint">クリックで玉を落とす / スマホから投球できます</p>
-		<p class="count" data-testid="ball-count">玉 {count} 個</p>
-		<p class="count" data-testid="throw-count">
-			受信 {received} 件 / {connected ? '接続中' : '未接続'}
-		</p>
-	</div>
+		<div class="hud">
+			<header class="header">
+				<div class="brand">
+					<h1>bagatelle</h1>
+					<p class="rule" data-testid="rule">{RULE}</p>
+				</div>
+				<div class="right">
+					<div class="counts">
+						<p class="participants" data-testid="participants">参加 <b>{participants}</b> 人</p>
+						<p class="balls" data-testid="ball-count">盤面の玉 <b>{count}</b></p>
+					</div>
+					<div class="qr" data-testid="qr" aria-label="スマホで参加するQRコード">
+						<!-- svelte-ignore a11y_missing_attribute -->
+						{@html qr}
+					</div>
+				</div>
+			</header>
 
-	{#if status !== 'ready'}
-		<div class="overlay">
-			{#if status === 'loading'}
-				読み込み中…
-			{:else}
-				読み込みに失敗しました: {message}
+			<div class="commentary" data-testid="commentary">
+				{#each commentary as line, index (index)}
+					<p class="line">{line || ' '}</p>
+				{/each}
+				<p class="connection" data-testid="connection">{connected ? '接続中' : '再接続中'}</p>
+			</div>
+
+			{#if dev}
+				<button class="debug" type="button" onclick={toggleDebug} data-testid="debug-toggle">
+					デバッグ {debugOn ? 'ON' : 'OFF'}
+				</button>
 			{/if}
 		</div>
-	{/if}
+
+		{#if status !== 'ready'}
+			<div class="overlay">
+				{#if status === 'loading'}
+					読み込み中…
+				{:else}
+					読み込みに失敗しました: {message}
+				{/if}
+			</div>
+		{/if}
+	</div>
 </div>
 
 <style>
-	.board {
+	:global(html),
+	:global(body) {
+		margin: 0;
+		padding: 0;
+		height: 100%;
+		background: #000;
+		overflow: hidden;
+	}
+
+	.viewport {
 		position: fixed;
 		inset: 0;
-		background: #ffffff;
+		display: grid;
+		place-items: center;
+		background: #000;
 		overflow: hidden;
+	}
+
+	/*
+	 * 16:9 固定ステージ。幅 = min(100vw, 100vh × 16/9)、外側は黒。
+	 * 実寸は JS（computeStageSize）でも同じ式で計算し、ResizeObserver で実サイズを描画に渡す。
+	 */
+	.stage {
+		position: relative;
+		width: min(100vw, calc(100vh * 16 / 9));
+		height: min(100vh, calc(100vw * 9 / 16));
+		overflow: hidden;
+		background: #241a12;
 	}
 
 	canvas {
 		display: block;
 		width: 100%;
 		height: 100%;
-		cursor: crosshair;
+		cursor: default;
 	}
 
 	.hud {
 		position: absolute;
-		top: 16px;
-		left: 20px;
+		inset: 0;
+		pointer-events: none;
+		color: #f7f1e6;
+		font-family:
+			'Yu Gothic UI', 'Hiragino Sans', 'Noto Sans JP', system-ui, sans-serif;
+		text-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+	}
+
+	.header {
+		position: absolute;
+		inset: 0 0 auto 0;
+		height: calc(300 / 1080 * 100%);
+	}
+
+	.brand {
+		position: absolute;
+		left: calc(46px * var(--s));
+		top: calc(22px * var(--s));
+	}
+
+	h1 {
+		margin: 0;
+		font-size: calc(54px * var(--s));
+		line-height: 1.05;
+		letter-spacing: 0.04em;
+		font-weight: 700;
+	}
+
+	.rule {
+		margin: calc(8px * var(--s)) 0 0;
+		font-size: calc(28px * var(--s));
+		line-height: 1.15;
+		white-space: nowrap;
+	}
+
+	.right {
+		position: absolute;
+		right: calc(40px * var(--s));
+		top: calc(20px * var(--s));
+		display: flex;
+		align-items: flex-start;
+		gap: calc(26px * var(--s));
+	}
+
+	.counts {
+		text-align: right;
+		line-height: 1.25;
+	}
+
+	.participants {
+		margin: 0;
+		font-size: calc(30px * var(--s));
+		opacity: 0.9;
+	}
+
+	.balls {
+		margin: calc(6px * var(--s)) 0 0;
+		font-size: calc(46px * var(--s));
+		font-variant-numeric: tabular-nums;
+	}
+
+	.balls b {
+		font-size: calc(56px * var(--s));
+		font-weight: 700;
+	}
+
+	.qr {
+		width: calc(136px * var(--s));
+		height: calc(136px * var(--s));
+		padding: calc(6px * var(--s));
+		box-sizing: border-box;
+		background: #f7f1e6;
+		border-radius: calc(10px * var(--s));
+		box-shadow: 0 calc(4px * var(--s)) calc(14px * var(--s)) rgba(0, 0, 0, 0.35);
+	}
+
+	.qr :global(svg) {
+		display: block;
+		width: 100%;
+		height: 100%;
+	}
+
+	.commentary {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: calc(92px * var(--s));
+		padding: 0 calc(40px * var(--s));
+		box-sizing: border-box;
 		display: flex;
 		flex-direction: column;
-		gap: 4px;
-		color: #2b2b2b;
-		font: 14px/1.5 system-ui, sans-serif;
-		pointer-events: none;
+		justify-content: center;
+		gap: calc(1px * var(--s));
+		background: rgba(20, 14, 10, 0.82);
 	}
 
-	.hint {
+	.line {
 		margin: 0;
-		opacity: 0.65;
+		min-height: calc(30px * var(--s));
+		font-size: calc(30px * var(--s));
+		line-height: 1;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
-	.count {
+	.connection {
+		position: absolute;
+		right: calc(40px * var(--s));
+		bottom: calc(6px * var(--s));
 		margin: 0;
-		font-variant-numeric: tabular-nums;
+		font-size: calc(20px * var(--s));
+		opacity: 0.7;
+	}
+
+	.debug {
+		position: absolute;
+		right: calc(24px * var(--s));
+		bottom: calc(102px * var(--s));
+		padding: calc(6px * var(--s)) calc(14px * var(--s));
+		font: calc(20px * var(--s)) / 1 'Yu Gothic UI', system-ui, sans-serif;
+		color: #f7f1e6;
+		background: rgba(20, 14, 10, 0.85);
+		border: 1px solid rgba(247, 241, 230, 0.5);
+		border-radius: calc(6px * var(--s));
+		pointer-events: auto;
+		cursor: pointer;
 	}
 
 	.overlay {
@@ -187,8 +420,8 @@
 		inset: 0;
 		display: grid;
 		place-items: center;
-		color: #2b2b2b;
-		font: 15px/1.6 system-ui, sans-serif;
-		background: rgba(255, 255, 255, 0.85);
+		color: #f7f1e6;
+		font: 24px/1.6 'Yu Gothic UI', system-ui, sans-serif;
+		background: rgba(20, 14, 10, 0.85);
 	}
 </style>

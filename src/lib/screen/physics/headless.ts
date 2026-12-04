@@ -56,6 +56,8 @@ const PEG_RESTITUTION = 0.5;
 const WALL_RESTITUTION = 0;
 const BALL_RESTITUTION = 0.2;
 const FRICTION = 0.05;
+/** 釘は磨かれた金属なので摩擦なし。玉が釘の頂点で静止するのを防ぐ。 */
+const PEG_FRICTION = 0;
 
 function wallSegments(board: Board): { from: Vec2; to: Vec2; thickness: number }[] {
 	const segments: { from: Vec2; to: Vec2; thickness: number }[] = [];
@@ -126,7 +128,7 @@ export async function createHeadlessBoard(
 				RAPIER.RigidBodyDesc.fixed().setTranslation(shape.center.x, shape.center.y, 0)
 			);
 			world.createCollider(
-				RAPIER.ColliderDesc.ball(shape.radius).setRestitution(pegRestitution).setFriction(FRICTION),
+				RAPIER.ColliderDesc.ball(shape.radius).setRestitution(pegRestitution).setFriction(PEG_FRICTION),
 				body
 			);
 			continue;
@@ -201,6 +203,9 @@ export async function createHeadlessBoard(
 				.lockRotations()
 				.setLinearDamping(0.05)
 				.setCcdEnabled(true)
+				// 眠らせない。釘の頂点で速度が 0 になると sleep して重力に反応しなくなり、
+				// そのまま「詰まり」になる（seed 7 の 2 件がこれだった）。
+				.setCanSleep(false)
 		);
 		world.createCollider(
 			RAPIER.ColliderDesc.ball(ballRadius).setRestitution(BALL_RESTITUTION).setFriction(FRICTION),

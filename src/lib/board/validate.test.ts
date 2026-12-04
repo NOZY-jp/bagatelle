@@ -50,6 +50,15 @@ function pocket(
 
 const codes = (board: Board): string[] => validateStatic(board).map((issue) => issue.code);
 
+/** 実盤面の中穴（当たり穴の候補）の中心。壊したフィクスチャの基準に使う。 */
+function midPocketCenter(): { x: number; y: number } {
+	const mid = BOARD.elements.find(
+		(element) => element.kind === 'pocket' && element.pocketRole === 'mid' && element.shape.type === 'circle'
+	);
+	if (!mid || mid.shape.type !== 'circle') throw new Error('盤面に中穴がない');
+	return { x: mid.shape.center.x, y: mid.shape.center.y };
+}
+
 /** 実盤面の釘のすぐ隣（重なる位置）に置く座標。 */
 function besideExistingPeg(offsetX: number): { x: number; y: number } {
 	const first = BOARD.elements.find((element) => element.kind === 'peg' && element.shape.type === 'circle');
@@ -90,12 +99,16 @@ describe('静的検証', () => {
 	});
 
 	test('釘が穴の入口を塞ぐと peg-pocket-clearance', () => {
-		expect(codes(withElements([peg('peg-mouth', 580, 765)]))).toContain('peg-pocket-clearance');
+		const mid = midPocketCenter();
+		expect(codes(withElements([peg('peg-mouth', mid.x + 40, mid.y)]))).toContain(
+			'peg-pocket-clearance'
+		);
 	});
 
 	test('穴同士が近すぎると pocket-clearance、重なると pocket-overlap', () => {
-		expect(codes(withElements([pocket('pocket-near', 640, 765)]))).toContain('pocket-clearance');
-		expect(codes(withElements([pocket('pocket-over', 600, 765)]))).toContain('pocket-overlap');
+		const mid = midPocketCenter();
+		expect(codes(withElements([pocket('pocket-near', mid.x + 130, mid.y)]))).toContain('pocket-clearance');
+		expect(codes(withElements([pocket('pocket-over', mid.x + 60, mid.y)]))).toContain('pocket-overlap');
 	});
 
 	test('意図した隣接は穴同士の間隔検査から外れる（受け皿の例外）', () => {
@@ -143,7 +156,8 @@ describe('壊した盤面のフィクスチャ', () => {
 	});
 
 	test('穴の入口を塞ぐ釘', () => {
-		const board = withElements([peg('broken-pocket-mouth', 580, 765)]);
+		const mid = midPocketCenter();
+		const board = withElements([peg('broken-pocket-mouth', mid.x + 40, mid.y)]);
 		expect(codes(board)).toContain('peg-pocket-clearance');
 	});
 

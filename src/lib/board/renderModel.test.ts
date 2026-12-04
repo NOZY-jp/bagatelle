@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { BOARD } from './data';
+import { BOARD, LAYOUT, buildBoard } from './data';
 import { toRenderModel } from './renderModel';
 
 describe('描画モデル', () => {
@@ -42,9 +42,16 @@ describe('描画モデル', () => {
 		}
 	});
 
-	test('風車は掃過円で描く', () => {
-		const model = toRenderModel(BOARD);
-		const windmill = BOARD.elements.find((element) => element.kind === 'windmill');
+	test('風車は掃過円で描く（実盤面には #17 まで置かない）', () => {
+		// #12 の実盤面に風車は無い（#17・#18 の担当）。掃過円の描画は配置を差し替えて確かめる。
+		expect(BOARD.elements.some((element) => element.kind === 'windmill')).toBe(false);
+		const board = buildBoard({
+			...LAYOUT,
+			pockets: LAYOUT.pockets.filter((pocket) => pocket.role === 'bottom'),
+			windmills: [{ id: 'windmill-test', x: 110, y: 620 }]
+		});
+		const model = toRenderModel(board);
+		const windmill = board.elements.find((element) => element.kind === 'windmill');
 		expect(windmill?.motion.type).toBe('rotate');
 		if (windmill?.motion.type === 'rotate') {
 			const primitive = model.primitives.find((p) => p.id === windmill.id);

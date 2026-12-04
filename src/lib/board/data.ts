@@ -1,12 +1,14 @@
 /**
  * 盤面の唯一の定義。
  *
- * 物理（src/lib/screen/physics/headless.ts）も描画（renderModel.ts）も、この BOARD だけを読む。
- * ここには Rapier も Three.js も入れない。座標は設計座標（1920×1080、左上原点・y 下向き）。
+ * 物理（src/lib/screen/physics/headless.ts）も描画（src/lib/screen/render/scene.ts）も、
+ * この BOARD だけを読む。ここには Rapier も Three.js も入れない。
+ * 座標は設計座標（1920×1080、左上原点・y 下向き）。
  *
- * 寸法は docs/game-design.md 4.2 のとおり。4.4 の「実装中に決める」とされた
- * 中穴・増玉穴・風車・底穴の最終座標は、検証器とヘッドレス掃引（scripts/sweep.ts）の
- * 実測で決めた。座標を動かしたら `bun test` が検証し直す。
+ * 寸法は docs/game-design.md 4.1・4.2 のとおり（#12 で浅いアーチと新しい穴配置にした）。
+ * 4.2 の「実装中に決める」とされた中穴・増玉穴・底穴の x、可動役物の有無は、
+ * 検証器とヘッドレス掃引（scripts/sweep.ts）の実測で決めた。
+ * 座標を動かしたら `bun test`（静的検証・到達性）と `bun run test:sweep`（500 投）で確かめる。
  */
 import { distancePointSegment, pointInPolygon, polylineSegments } from './geometry';
 import type { Board, BoardElement, PocketRole, Rect, Vec2 } from './types';
@@ -14,8 +16,10 @@ import type { Board, BoardElement, PocketRole, Rect, Vec2 } from './types';
 const DIMENSIONS = {
 	width: 1920,
 	height: 1080,
+	/** ヘッダー（タイトル・ルール・QR・人数・玉数）の帯。0..300。 */
 	headerHeight: 300,
-	commentaryHeight: 96,
+	/** 実況フィードの帯。プレイ領域の下端 988 から画面下端まで（設計書 4.1 の 988..1080）。 */
+	commentaryHeight: 92,
 	ballRadius: 40,
 	pegRadius: 13,
 	wallThickness: 16,
@@ -56,12 +60,18 @@ export const CLEARANCE = {
 // 外周（浅いアーチ＋左右の壁＋底）
 // ---------------------------------------------------------------------------
 
+/**
+ * 浅いアーチ（#12）。左右の壁に y=300 で取り付き、中央で y=130 まで上がる。
+ * 高さ（サグ）は約 170px。以前の半径 592 の丸天井は使わない。
+ * ヘッダー（0..300）はこのアーチの上の空間に置く。
+ */
 const ARCH = {
 	centerX: 944,
-	/** アーチ中心線の頂点。 */
-	apexY: 292,
+	/** アーチ中心線の頂点（画面で最も上）。 */
+	apexY: 130,
 	/** アーチが左右の壁に取り付く高さ（中心線）。 */
-	springY: 466,
+	springY: 300,
+	/** アーチの半分の幅（左右の壁の中心線まで）。 */
 	halfSpan: 928,
 	step: 32
 };
@@ -84,24 +94,37 @@ function buildBounds(): Vec2[] {
 		points.push({ x, y });
 	}
 	points.push({ x: right, y: ARCH.springY });
-	points.push({ x: right, y: 992 });
-	points.push({ x: left, y: 992 });
+	points.push({ x: right, y: PLAY_FLOOR_Y });
+	points.push({ x: left, y: PLAY_FLOOR_Y });
 	return points;
 }
 
+/** プレイ領域の下端（外周壁の中心線）。ヘッダー 0..300、プレイ 300..988、実況 988..1080。 */
+const PLAY_FLOOR_Y = 996;
+
 const BOUNDS = buildBounds();
 
-/** 発射レーンの内法。右の外周壁とレール仕切りに挟まれた縦穴。 */
-const LANE: Rect = { x: 1740, y: 412, width: 124, height: 572 };
+/** 発射レーンの内法（玉の中心が入れる自由空間）。x=1756..1864、y=420..984。 */
+const LANE: Rect = { x: 1756, y: 420, width: 108, height: PLAY_FLOOR_Y - 8 - 420 };
 
 /** 発射レーンの仕切り（外周の一部ではない壁）の中心線。 */
-const LANE_DIVIDER = { from: { x: 1732, y: 420 }, to: { x: 1732, y: 992 } };
+const LANE_DIVIDER = { from: { x: 1748, y: 420 }, to: { x: 1748, y: PLAY_FLOOR_Y } };
 
-/** 放出点。レールの上端より上、アーチの内側で、玉半径ぶんの余白を取った自由空間。 */
-const LAUNCH_POINT: Vec2 = { x: 1640, y: 460 };
+/** 発射レーン上端のフード。盤面側から玉がレーンへ落ちないように蓋をする。 */
+const LANE_HOOD = { from: { x: 1740, y: 412 }, to: { x: 1872, y: 412 } };
+
+/**
+ * 放出点。レーン上端フードの左、アーチの内側で、玉半径ぶんの余白を取った自由空間。
+ * 設計書 5.2 の初期候補（約 1650, 400）を、釘の第1列（y=400）と衝突しない高さに下げた。
+ */
+const LAUNCH_POINT: Vec2 = { x: 1630, y: 440 };
 
 /** 玉の中心がここより下に行ったら、最も近い底穴に入ったことにする（受け皿）。 */
-const TRAY_CAPTURE_Y = 912;
+const TRAY_CAPTURE_Y = 915;
+
+/** 外周の木枠の内側の面。 */
+const INNER_LEFT = 24;
+const INNER_RIGHT = 1740;
 
 // ---------------------------------------------------------------------------
 // 配置
@@ -130,45 +153,48 @@ export type LayoutSpec = {
 };
 
 /**
- * 実盤面の配置。
+ * 実盤面の配置（#12）。
  *
- * 釘は設計書 4.1 の 4 列（y=400/540/680/820、横 148、stagger 74）。最上列は
- * 浅いアーチの内側に入る範囲だけになる（アーチが低い左右の端は置けない）。
- * 穴の座標は検証器と掃引の実測で決めた（scripts/sweep.ts）。
- * 座標を動かしたら `bun test`（静的検証・到達性）と `bun run test:sweep`（500 投）で確かめる。
+ * - 釘は設計書 4.1 の 4 列（y=400/540/680/820、横 148、stagger 74、半径 13）。
+ *   最上列（y=400）は放出点から左へ飛ぶ玉の通り道（x>1100）を避けて左側だけに置く。
+ *   ここに釘を置くと、進入 x を測る前に玉が当たってパワーと落下位置の対応が崩れる。
+ * - 穴は中穴 4・増玉 2・底穴 7（y=930）・チューリップ（960,700）。
+ *   中穴と増玉穴は釘の第3列と第4列の間（y=770）に、第4列の釘の x に合わせて置く。
+ *   こうすると各穴が消す釘は真下の 1 本だけで、下段の釘が痩せない（設計書 4.2 の「実装中に決める」）。
+ * - 底穴は y=930 に 240 間隔で 7 個。中央だけ +1 球。
+ * - 風車は #17・#18 の担当なので、この盤面には置かない（掃過域の検証は検証器のテストで残す）。
  */
 export const LAYOUT: LayoutSpec = {
 	pegRows: [
-		{ y: 400, firstX: 812, count: 3 },
+		{ y: 400, firstX: 204, count: 7 },
 		{ y: 540, firstX: 130, count: 11 },
 		{ y: 680, firstX: 204, count: 10 },
 		{ y: 820, firstX: 130, count: 11 }
 	],
 	pegSpacing: 148,
-	windmills: [
-		{ id: 'windmill-left', x: 100, y: 620 },
-		{ id: 'windmill-right', x: 1650, y: 620 }
-	],
+	windmills: [],
 	windmillRadius: 65,
-	tulip: { id: 'tulip-center', x: 780, y: 700, radius: 70 },
+	tulip: { id: 'tulip-center', x: 960, y: 700, radius: 70 },
 	pockets: [
-		// 中穴（+1）。当たり穴はこのうち 1 つ（#14）。
-		{ id: 'pocket-mid-1', x: 200, y: 765, radius: 54, payout: 1, role: 'mid' },
-		{ id: 'pocket-mid-2', x: 520, y: 765, radius: 54, payout: 1, role: 'mid' },
-		{ id: 'pocket-mid-3', x: 1250, y: 765, radius: 54, payout: 1, role: 'mid' },
-		{ id: 'pocket-mid-4', x: 1450, y: 765, radius: 54, payout: 1, role: 'mid' },
-		// 増玉穴（+2）。
-		{ id: 'pocket-bonus-left', x: 360, y: 765, radius: 60, payout: 2, role: 'bonus' },
-		{ id: 'pocket-bonus-right', x: 1040, y: 765, radius: 60, payout: 2, role: 'bonus' },
-		// 底穴（受け皿）。中央だけ +1 球。受け皿の穴は意図して隣り合う（間隔 112px）。
-		{ id: 'pocket-bottom-1', x: 760, y: 925, radius: 56, payout: 0, role: 'bottom' },
-		{ id: 'pocket-bottom-center', x: 872, y: 925, radius: 56, payout: 1, role: 'bottom' },
-		{ id: 'pocket-bottom-2', x: 984, y: 925, radius: 56, payout: 0, role: 'bottom' },
-		{ id: 'pocket-bottom-3', x: 1096, y: 925, radius: 56, payout: 0, role: 'bottom' },
-		{ id: 'pocket-bottom-4', x: 1208, y: 925, radius: 56, payout: 0, role: 'bottom' },
-		{ id: 'pocket-bottom-5', x: 1320, y: 925, radius: 56, payout: 0, role: 'bottom' },
-		{ id: 'pocket-bottom-6', x: 1432, y: 925, radius: 56, payout: 0, role: 'bottom' }
-		]
+		// 中穴（+1）。当たり穴はこのうち 1 つ（#14）。左右 2 つずつ。
+		{ id: 'pocket-mid-1', x: 426, y: 770, radius: 54, payout: 1, role: 'mid' },
+		{ id: 'pocket-mid-2', x: 722, y: 770, radius: 54, payout: 1, role: 'mid' },
+		{ id: 'pocket-mid-3', x: 1166, y: 770, radius: 54, payout: 1, role: 'mid' },
+		{ id: 'pocket-mid-4', x: 1314, y: 770, radius: 54, payout: 1, role: 'mid' },
+		// 増玉穴（+2）。左右の奥（端）。
+		{ id: 'pocket-bonus-left', x: 130, y: 770, radius: 60, payout: 2, role: 'bonus' },
+		{ id: 'pocket-bonus-right', x: 1610, y: 770, radius: 60, payout: 2, role: 'bonus' },
+		// 底穴（受け皿）。7 個を 200 間隔で置き、中央だけ +1 球。
+		// x は掃引の実測で決めた。玉は盤面の左寄り（x=64..1437）に落ちるので、240..1440 では
+		// 右端の穴に入らず、360..1560 では 1160 の穴が 0 件だった。400..1600 が全穴に入った。
+		{ id: 'pocket-bottom-1', x: 400, y: 930, radius: 56, payout: 0, role: 'bottom' },
+		{ id: 'pocket-bottom-2', x: 600, y: 930, radius: 56, payout: 0, role: 'bottom' },
+		{ id: 'pocket-bottom-3', x: 800, y: 930, radius: 56, payout: 0, role: 'bottom' },
+		{ id: 'pocket-bottom-center', x: 1000, y: 930, radius: 56, payout: 1, role: 'bottom' },
+		{ id: 'pocket-bottom-4', x: 1200, y: 930, radius: 56, payout: 0, role: 'bottom' },
+		{ id: 'pocket-bottom-5', x: 1400, y: 930, radius: 56, payout: 0, role: 'bottom' },
+		{ id: 'pocket-bottom-6', x: 1600, y: 930, radius: 56, payout: 0, role: 'bottom' }
+	]
 };
 
 /** チューリップも含めた穴の一覧。 */
@@ -197,13 +223,13 @@ function pegAllowed(center: Vec2, layout: LayoutSpec): boolean {
 			return false;
 		}
 	}
-	if (
-		distancePointSegment(center, LANE_DIVIDER.from, LANE_DIVIDER.to) -
-			wallThickness / 2 -
-			pegRadius <
-		CLEARANCE.pegToWall
-	) {
-		return false;
+	for (const wall of [LANE_DIVIDER, LANE_HOOD]) {
+		if (
+			distancePointSegment(center, wall.from, wall.to) - wallThickness / 2 - pegRadius <
+			CLEARANCE.pegToWall
+		) {
+			return false;
+		}
 	}
 
 	// 放出点のまわり（玉が重ならない余白）。
@@ -259,15 +285,40 @@ function buildPegs(layout: LayoutSpec): BoardElement[] {
 	return pegs;
 }
 
-/** 受け皿の見た目（V 字）。玉は判定線で捕まるので物理形状は作らない。 */
+/**
+ * 受け皿の見た目（V 字）。底穴ごとに V の谷を作り、穴の間は峰にする。
+ * 玉は判定線（trayCaptureY）で捕まるので物理形状は作らない（#14 で捕捉を作り直す）。
+ */
 function buildTray(layout: LayoutSpec): BoardElement {
-	const bottom = layout.pockets.filter((pocket) => pocket.role === 'bottom');
-	const points: Vec2[] = [{ x: 24, y: 952 }];
-	for (const pocket of bottom) {
-		points.push({ x: pocket.x - 96, y: 952 });
-		points.push({ x: pocket.x, y: 978 });
+	const bottom = layout.pockets
+		.filter((pocket) => pocket.role === 'bottom')
+		.sort((a, b) => a.x - b.x);
+	const floor = PLAY_FLOOR_Y - 8;
+	const points: Vec2[] = [];
+	if (bottom.length === 0) {
+		return {
+			id: 'tray',
+			kind: 'tray',
+			shape: { type: 'polyline', points: [{ x: INNER_LEFT, y: floor }], thickness: 4 },
+			motion: { type: 'static' },
+			solid: false,
+			label: '受け皿'
+		};
 	}
-	points.push({ x: 1724, y: 952 });
+
+	// 左の壁から最初の V の谷へ。
+	points.push({ x: INNER_LEFT, y: floor - 34 });
+	for (let i = 0; i < bottom.length; i++) {
+		const pocket = bottom[i];
+		// 谷（穴の中心の真下）。
+		points.push({ x: pocket.x, y: floor });
+		// 次の穴との峰。
+		const next = bottom[i + 1];
+		if (next) points.push({ x: (pocket.x + next.x) / 2, y: floor - 94 });
+	}
+	// 右のレーン仕切りへ。
+	points.push({ x: INNER_RIGHT, y: floor - 34 });
+
 	return {
 		id: 'tray',
 		kind: 'tray',
@@ -299,6 +350,19 @@ function buildElements(layout: LayoutSpec): BoardElement[] {
 			motion: { type: 'static' },
 			solid: true,
 			label: '発射レーンの仕切り'
+		},
+		{
+			id: 'lane-hood',
+			kind: 'wall',
+			shape: {
+				type: 'segment',
+				from: LANE_HOOD.from,
+				to: LANE_HOOD.to,
+				thickness: DIMENSIONS.wallThickness
+			},
+			motion: { type: 'static' },
+			solid: true,
+			label: '発射レーンのフード'
 		}
 	];
 
@@ -328,9 +392,11 @@ function buildElements(layout: LayoutSpec): BoardElement[] {
 			payout: pocket.payout,
 			pocketRole: pocket.role,
 			label: pocketLabel(pocket.role, pocket.payout),
-			// 受け皿の底穴は、意図して隣り合う（穴の間を玉が通らなくてよい）。
+			// 受け皿の底穴は、意図して隣り合う（穴の間の狭いところは玉が通らなくてよい）。
 			intendedAdjacent:
-				pocket.role === 'bottom' ? bottoms.filter((other) => other.id !== pocket.id).map((other) => other.id) : undefined
+				pocket.role === 'bottom'
+					? bottoms.filter((other) => other.id !== pocket.id).map((other) => other.id)
+					: undefined
 		});
 	}
 
@@ -389,3 +455,14 @@ export function bottomPockets(board: Board): BoardElement[] {
 		(element) => element.kind === 'pocket' && element.pocketRole === 'bottom'
 	);
 }
+
+/** 外周壁の内側の面（描画とヘッダーの配置に使う）。 */
+export const PLAY_AREA = {
+	left: INNER_LEFT,
+	right: INNER_RIGHT,
+	top: ARCH.apexY,
+	/** プレイ領域の下端（外周壁の内側の面）。 */
+	bottom: PLAY_FLOOR_Y - 8,
+	archApexY: ARCH.apexY,
+	archSpringY: ARCH.springY
+} as const;
