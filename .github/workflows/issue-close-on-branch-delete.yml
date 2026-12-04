@@ -1,0 +1,53 @@
+name: Close issue on branch delete
+
+# ブランチが削除されたら、対応する Issue を Close する。
+# ブランチ名の issue-<番号> から Issue を特定する（リポジトリ設定でマージ時に自動削除している）。
+on:
+  delete:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  close:
+    if: github.event.ref_type == 'branch' && startsWith(github.event.ref, 'issue-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Close the matching issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          REF: ${{ github.event.ref }}
+        run: |
+          set -euo pipefail
+
+          number=$(printf '%s' "$REF" | sed -E 's/^issue-([0-9]+).*$/\1/')
+          case "$number" in
+            '' | *[!0-9]*)
+              echo "no issue number in $REF"
+              exit 0
+              ;;
+          esac
+
+          state=$(gh api "repos/$REPO/issues/$number" --jq .state 2>/dev/null || echo missing)
+          if [ "$state" != "open" ]; then
+            echo "issue #$number state=$state; nothing to do"
+            exit 0
+          fi
+
+          merged=$(gh api "repos/$REPO/pulls?head=$OWNER:$REF&state=all&per_page=100" \
+            --jq '[.[] | select(.merged_at != null)] | length')
+
+          if [ "$merged" -gt 0 ]; then
+            reason="completed"
+            note="ブランチ \`$REF\` が main にマージされ、削除されたため Close しました。"
+          else
+            reason="not planned"
+            note="ブランチ \`$REF\` が削除されたため Close しました（マージはされていません）。"
+          fi
+
+          gh issue close "$number" --repo "$REPO" --reason "$reason" --comment "$note"

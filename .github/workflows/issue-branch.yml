@@ -1,0 +1,57 @@
+name: Issue branch
+
+# Issue が作られたら、既定ブランチから作業用ブランチを自動で生やす。
+# ブランチ名は issue-<番号>-<英数字のスラッグ>（日本語だけのタイトルなら issue-<番号>）。
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create branch from the default branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+        run: |
+          set -euo pipefail
+
+          slug=$(printf '%s' "$ISSUE_TITLE" \
+            | tr '[:upper:]' '[:lower:]' \
+            | sed -E 's/[^a-z0-9]+/-/g' \
+            | sed -E 's/^-+//; s/-+$//' \
+            | cut -c1-40 \
+            | sed -E 's/-+$//')
+
+          if [ -n "$slug" ]; then
+            branch="issue-${ISSUE_NUMBER}-${slug}"
+          else
+            branch="issue-${ISSUE_NUMBER}"
+          fi
+
+          git fetch --no-tags origin "$DEFAULT_BRANCH"
+          sha=$(git rev-parse "origin/$DEFAULT_BRANCH")
+
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            echo "branch $branch already exists"
+          else
+            gh api --method POST "repos/$REPO/git/refs" \
+              -f ref="refs/heads/$branch" -f sha="$sha" >/dev/null
+            echo "created $branch from $sha"
+          fi
+
+          gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body \
+            "作業用ブランチ \`$branch\` を作成しました。
+
+          このブランチを main にマージすると、ブランチは自動で削除され、この Issue は Close されます。" >/dev/null
