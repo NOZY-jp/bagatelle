@@ -35,3 +35,10 @@
 ## 配備
 
 自宅サーバーに置く場合は、`@sveltejs/adapter-bun` で常駐する Bun と名前付き Cloudflare Tunnel を使う案を優先する。Vercel を選ぶ場合は、`@sveltejs/adapter-vercel` で Bun ランタイムを指定し、投球状態を外部ストアで共有する。最終的な配備先と公開URLは未決定。 [構成と選定条件](docs/infra.md)
+
+## 開発フロー
+
+1. Issue を作ると `issue-<番号>-<スラッグ>` ブランチが既定ブランチから自動で生える
+2. そのブランチで作業し、PR を作る（main への直接 push は保護でできない）
+3. CI（`ci`）が通ればマージできる。レビュー承認は不要
+4. マージするとブランチは自動で削除され、Issue も自動で Close される
