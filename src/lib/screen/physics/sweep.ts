@@ -88,6 +88,10 @@ export type SweepReport = {
 	outOfBounds: number;
 	wallPasses: number;
 	laneReturns: number;
+	/** 天井（アーチ）に触れた投球の数（§5.3「弱い玉が天井で止まらない」の確認）。 */
+	ceilingContacts: number;
+	/** 玉の中心が最も上に来た高さ（設計 y、小さいほど上）。 */
+	minY: number;
 	/** パワーと進入 x の順位相関（全投の実測値。-1 に近いほど単調）。 */
 	spearman: number;
 	/** 相関に使った投球数（進入 x が取れた投球）。 */
@@ -244,8 +248,17 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 	);
 	// 最初の列の「触れ得る高さ」よりさらに上で測る。ここなら必ず自由飛行で、
 	// 釘に触れた後の跳ね返りで進入 x が汚れない。
-	const entryY =
+	const freeLine =
 		rowsBelow.length > 0 ? rowsBelow[0] - contactDistance - ENTRY_MARGIN : board.dimensions.height;
+	// #13 の放出点はレーン上端より上にあるため、放出点が自由飛行の線より下になることがある。
+	// その場合は第1列のすぐ上で測る（第1列は放出点の左にしか無く、どのパワーも x>1100 で
+	// この高さを横切るので自由飛行のまま。汚れは earlyContacts が拾う）。
+	const entryY =
+		board.launch.point.y < freeLine
+			? freeLine
+			: rowsBelow.length > 0
+				? rowsBelow[0] - ENTRY_MARGIN
+				: board.dimensions.height;
 
 	// 可動役物（風車の掃過円）。進入線より前に触れたら測定が汚れるので数える。
 	const sweepers = board.elements
@@ -277,6 +290,8 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 	let outOfBounds = 0;
 	let wallPasses = 0;
 	let laneReturns = 0;
+	let ceilingContacts = 0;
+	let minY = board.dimensions.height;
 	let earlyContacts = 0;
 	let totalSeconds = 0;
 	let maxStaticSeconds = 0;
@@ -305,6 +320,7 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 		let throwWallPass = false;
 		let throwOutOfBounds = false;
 		let throwLaneReturn = false;
+		let throwCeiling = false;
 		let previous: Vec2 = physics.position(handle);
 
 		while (steps < maxSteps) {
@@ -345,6 +361,13 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 			const done = checkContainment(board, point);
 			if (done.outOfBounds) throwOutOfBounds = true;
 			if (done.wallPass) throwWallPass = true;
+			if (point.y < minY) minY = point.y;
+			if (!throwCeiling && point.y < board.dimensions.headerHeight) {
+				// アーチ（外周）の内側の面に玉が触れたか。天井で止まる・滑るのを数える。
+				const clearance =
+					distancePointPolygonBoundary(point, board.bounds) - board.dimensions.wallThickness / 2;
+				if (clearance <= ballRadius + 2) throwCeiling = true;
+			}
 
 			if (steps * fixedDt > 0.3 && insideLane(board, point)) throwLaneReturn = true;
 
@@ -383,6 +406,7 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 		if (throwOutOfBounds) outOfBounds++;
 		if (throwWallPass) wallPasses++;
 		if (throwLaneReturn) laneReturns++;
+		if (throwCeiling) ceilingContacts++;
 		if (throwEarly) earlyContacts++;
 
 		if (capturedPocket) captures[capturedPocket] = (captures[capturedPocket] ?? 0) + 1;
@@ -448,6 +472,8 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 		outOfBounds,
 		wallPasses,
 		laneReturns,
+		ceilingContacts,
+		minY,
 		spearman: rankCorrelation,
 		spearmanSamples: entryXs.length,
 		monotonicViolations,
@@ -466,6 +492,7 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 			outOfBounds === 0 &&
 			wallPasses === 0 &&
 			laneReturns === 0 &&
+			ceilingContacts === 0 &&
 			earlyContacts === 0 &&
 			entryXs.length === throws &&
 			monotonicViolations === 0 &&
@@ -489,7 +516,7 @@ export function formatSweepReport(report: SweepReport): string {
 			.join(' ')}`
 	);
 	lines.push(
-		`異常: 未捕捉${report.lost} 詰まり${report.stuck} 盤外${report.outOfBounds} 壁抜け${report.wallPasses} レーン戻り${report.laneReturns}`
+		`異常: 未捕捉${report.lost} 詰まり${report.stuck} 盤外${report.outOfBounds} 壁抜け${report.wallPasses} レーン戻り${report.laneReturns} 天井接触${report.ceilingContacts}（最高点 y=${report.minY.toFixed(0)}）`
 	);
 	lines.push(
 		`受け皿: 2秒以上静止${report.trayStuck}件 最長静止${report.maxTrayStaticSeconds.toFixed(2)}s（帯 y>860）`

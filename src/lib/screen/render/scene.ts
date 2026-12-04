@@ -8,12 +8,13 @@
  * 色は docs/game-design.md 4.5（背景クリーム #F7F1E6、枠 木 #8B5A2B、アーチ・レール 真鍮 #C28838、
  * 釘 銀 #C9CDD3、穴 濃茶 #3A2A1A）。
  */
+import { playerColor, PLAYER_COLORS } from '../../board/colors';
 import { BOARD } from '../../board/data';
 import type { DebugModel } from '../../board/debug';
 import { toRenderModel, type RenderPrimitive } from '../../board/renderModel';
 import type { Board } from '../../board/types';
 import { DESIGN_HEIGHT, DESIGN_WIDTH } from '../config';
-import type { BallState } from '../physics/world';
+import type { BallView, BoardView } from '../physics/world';
 
 export type Viewport = { width: number; height: number };
 
@@ -21,7 +22,7 @@ export type BoardScene = {
 	resize(viewport: Viewport): void;
 	/** 開発時だけ。null で消す。 */
 	setDebug(model: DebugModel | null): void;
-	sync(balls: BallState[]): void;
+	sync(view: BoardView): void;
 	render(): void;
 	destroy(): void;
 };
@@ -38,10 +39,21 @@ const HOLE_DEEP = '#241a12';
 const TULIP = '#7f9f52';
 const LABEL = '#f7f1e6';
 
-const BALL_COLORS = ['#d1453f', '#e0a13a', '#4c9a63', '#3f7fd0', '#8a5fc9', '#cf6a9b'];
+const BALL_COLORS = PLAYER_COLORS.map((color) => color.hex);
 
 const BALL_RADIUS = BOARD.dimensions.ballRadius;
 const FONT = '"Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif';
+
+/** リフトのシュートの色（真鍮）。 */
+const CHUTE_DARK = '#7d4c17';
+const CHUTE_MID = '#c28838';
+const CHUTE_LIGHT = '#f0c173';
+
+/** 放出の閃光の寿命（秒）。world.ts の FLASH_SECONDS と揃える。 */
+const FLASH_SECONDS = 0.32;
+
+/** 玉が出たときのリングの寿命（秒）。§5.4「カップに現れた瞬間にリングが光る」。 */
+const SPAWN_RING_SECONDS = 0.5;
 
 /** 玉のスプライト（ガラス玉。色付きの芯・白いハイライト・下右の影）。 */
 function createBallSprites(): HTMLCanvasElement[] {
@@ -110,7 +122,7 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 
 	let viewport: Viewport = { width: DESIGN_WIDTH, height: DESIGN_HEIGHT };
 	let debug: DebugModel | null = null;
-	let balls: BallState[] = [];
+	let view: BoardView = { balls: [], flashes: [], chute: [], turnStart: { x: 0, y: 0 } };
 
 	function drawPocket(g: CanvasRenderingContext2D, primitive: RenderPrimitive) {
 		if (primitive.type !== 'circle') return;
@@ -386,14 +398,158 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 		paintStatic();
 	}
 
+	/** ワールド座標 → 設計座標。 */
+	const designPoint = (point: { x: number; y: number }) => ({
+		x: point.x + DESIGN_WIDTH / 2,
+		y: DESIGN_HEIGHT / 2 - point.y
+	});
+
+	/**
+	 * リフトのシュート（真鍮の管）。静的レイヤーの上、玉の下に描く。
+	 * レーンから仕切りを越えて放出点へ抜ける曲がりを見せる。
+	 */
+	function drawChute(g: CanvasRenderingContext2D) {
+		if (view.chute.length < 2) return;
+		const points = view.chute.map(designPoint);
+
+		g.save();
+		g.lineCap = 'round';
+		g.lineJoin = 'round';
+
+		const trace = () => {
+			g.beginPath();
+			points.forEach((point, index) => {
+				if (index === 0) g.moveTo(point.x, point.y);
+				else g.lineTo(point.x, point.y);
+			});
+		};
+
+		// 管の影と縁、真鍮の本体、上辺のハイライト。
+		trace();
+		g.lineWidth = 18;
+		g.strokeStyle = 'rgba(40, 24, 12, 0.25)';
+		g.stroke();
+
+		trace();
+		g.lineWidth = 15;
+		g.strokeStyle = CHUTE_DARK;
+		g.stroke();
+
+		trace();
+		g.lineWidth = 11;
+		g.strokeStyle = CHUTE_MID;
+		g.stroke();
+
+		trace();
+		g.lineWidth = 3;
+		g.strokeStyle = CHUTE_LIGHT;
+		g.stroke();
+
+		// 放出点の口（真鍮のリング）。
+		const mouth = points[points.length - 1];
+		g.beginPath();
+		g.arc(mouth.x, mouth.y, 16, 0, Math.PI * 2);
+		g.fillStyle = CHUTE_DARK;
+		g.fill();
+		g.lineWidth = 4;
+		g.strokeStyle = CHUTE_LIGHT;
+		g.stroke();
+		g.restore();
+	}
+
+	/** リフトのカップ（プレイヤーの色）。玉の下に置く。 */
+	function drawCup(g: CanvasRenderingContext2D, x: number, y: number, owner: number) {
+		const color = playerColor(owner).hex;
+		g.save();
+		g.beginPath();
+		g.ellipse(x, y + 30, 40, 15, 0, 0, Math.PI * 2);
+		g.fillStyle = 'rgba(30, 18, 8, 0.35)';
+		g.fill();
+
+		g.beginPath();
+		g.moveTo(x - 38, y + 20);
+		g.quadraticCurveTo(x, y + 52, x + 38, y + 20);
+		g.lineTo(x + 30, y + 14);
+		g.quadraticCurveTo(x, y + 34, x - 30, y + 14);
+		g.closePath();
+		g.fillStyle = color;
+		g.fill();
+		g.lineWidth = 2;
+		g.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+		g.stroke();
+		g.restore();
+	}
+
+	/** リフトの軌跡（色付きの粒）。 */
+	function drawTrail(g: CanvasRenderingContext2D, trail: { x: number; y: number }[], owner: number) {
+		const color = playerColor(owner).hex;
+		g.save();
+		trail.forEach((point, index) => {
+			const t = (index + 1) / (trail.length + 1);
+			const at = designPoint(point);
+			g.beginPath();
+			g.arc(at.x, at.y, 4 + 12 * t, 0, Math.PI * 2);
+			g.fillStyle = color;
+			g.globalAlpha = 0.1 + 0.35 * t;
+			g.fill();
+		});
+		g.restore();
+	}
+
+	/** 玉が出た瞬間のリング（プレイヤーの色）。 */
+	function drawSpawnRing(g: CanvasRenderingContext2D, ball: BallView, x: number, y: number) {
+		if (ball.age > SPAWN_RING_SECONDS) return;
+		const t = ball.age / SPAWN_RING_SECONDS;
+		const color = playerColor(ball.owner).hex;
+		g.save();
+		g.beginPath();
+		g.arc(x, y, BALL_RADIUS + 10 + 34 * t, 0, Math.PI * 2);
+		g.strokeStyle = color;
+		g.globalAlpha = 0.85 * (1 - t);
+		g.lineWidth = 6;
+		g.stroke();
+		g.restore();
+	}
+
+	function drawBall(g: CanvasRenderingContext2D, ball: BallView) {
+		const at = designPoint(ball);
+		const sprite = ballSprites[ball.owner % ballSprites.length];
+		if (ball.phase === 'lift') {
+			drawTrail(g, ball.trail, ball.owner);
+			drawCup(g, at.x, at.y, ball.owner);
+		}
+		g.drawImage(sprite, at.x - spriteSize / 2, at.y - spriteSize / 2, spriteSize, spriteSize);
+		drawSpawnRing(g, ball, at.x, at.y);
+	}
+
+	/** 放出の閃光（プレイヤーの色）。 */
+	function drawFlashes(g: CanvasRenderingContext2D) {
+		for (const flash of view.flashes) {
+			const t = Math.min(flash.age / FLASH_SECONDS, 1);
+			const at = designPoint(flash);
+			const radius = BALL_RADIUS * (1.2 + 1.1 * t);
+			const gradient = g.createRadialGradient(at.x, at.y, 0, at.x, at.y, radius);
+			gradient.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+			gradient.addColorStop(0.35, playerColor(flash.owner).hex);
+			gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
+			g.save();
+			g.globalAlpha = 1 - t;
+			g.beginPath();
+			g.arc(at.x, at.y, radius, 0, Math.PI * 2);
+			g.fillStyle = gradient;
+			g.fill();
+			g.restore();
+		}
+	}
+
 	return {
 		resize,
 		setDebug: (next: DebugModel | null) => {
 			debug = next;
 			paintStatic();
 		},
-		sync: (next: BallState[]) => {
-			balls = next;
+		sync: (next: BoardView) => {
+			view = next;
 		},
 		render: () => {
 			const scale = (viewport.width / DESIGN_WIDTH) * pixelRatio;
@@ -402,16 +558,21 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 			context.drawImage(layer, 0, 0);
 			context.setTransform(scale, 0, 0, scale, 0, 0);
 
-			for (const ball of balls) {
-				const sprite = ballSprites[ball.id % ballSprites.length];
-				// ワールド座標 → 設計座標
-				const x = ball.x + DESIGN_WIDTH / 2;
-				const y = DESIGN_HEIGHT / 2 - ball.y;
-				context.drawImage(sprite, x - spriteSize / 2, y - spriteSize / 2, spriteSize, spriteSize);
+			drawChute(context);
+
+			for (const ball of view.balls) {
+				if (ball.phase !== 'lift') continue;
+				drawBall(context, ball);
 			}
+			for (const ball of view.balls) {
+				if (ball.phase === 'lift') continue;
+				drawBall(context, ball);
+			}
+
+			drawFlashes(context);
 		},
 		destroy: () => {
-			balls = [];
+			view = { balls: [], flashes: [], chute: [], turnStart: { x: 0, y: 0 } };
 			layer.width = 0;
 			layer.height = 0;
 		}

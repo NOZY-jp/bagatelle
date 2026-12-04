@@ -6,6 +6,7 @@
  * WASM の初期化はプロセスで 1 回だけ行う（Rapier の init は冪等だが、待ち合わせを 1 つにまとめる）。
  */
 import RAPIER from '@dimforge/rapier3d-compat';
+import { releaseSpeed, releaseVelocity } from '../../board/launchPath';
 import type { Board, BoardElement, Vec2 } from '../../board/types';
 
 let rapierReady: Promise<void> | null = null;
@@ -225,18 +226,20 @@ export async function createHeadlessBoard(
 		return createBall(point.x, point.y, velocity);
 	}
 
+	/**
+	 * 放出点から投げる。速度は画面と同じ `releaseVelocity`（launchPath.ts）から取り、
+	 * リフトの終端で動的 body に切り替わる瞬間と厳密に同じ条件にする。
+	 */
 	function throwBall(
 		power: number,
 		throwOptions: { speedScale?: number; dx?: number; dy?: number } = {}
 	): BallHandle {
-		const clamped = Math.min(Math.max(power, 0), 1);
-		const speed =
-			(board.launch.minSpeed + (board.launch.maxSpeed - board.launch.minSpeed) * clamped) *
-			(throwOptions.speedScale ?? 1);
+		const velocity = releaseVelocity(board, power);
+		const speed = releaseSpeed(board, power) * (throwOptions.speedScale ?? 1);
 		const x = board.launch.point.x + (throwOptions.dx ?? 0);
 		const y = board.launch.point.y + (throwOptions.dy ?? 0);
 
-		return createBall(x, y, { x: -speed, y: board.launch.vy });
+		return createBall(x, y, { x: -speed, y: velocity.y });
 	}
 
 	/** 風車の角速度（rad/s）。掃過円の内側だけを回る。 */

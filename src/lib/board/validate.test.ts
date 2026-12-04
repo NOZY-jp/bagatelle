@@ -165,6 +165,25 @@ describe('静的検証', () => {
 	test('放出点のまわりの釘は launch-clearance', () => {
 		expect(codes(withElements([peg('peg-at-launch', 1600, 500)]))).toContain('launch-clearance');
 	});
+
+	test('放出点の飛翔帯に入る釘は launch-corridor（§5.2）', () => {
+		// #13 で実際に単調性を壊した位置（旧・第1列の右端）。
+		const board = withElements([peg('peg-in-flight-band', 1092, 400)]);
+		const issue = validateStatic(board).find((i) => i.code === 'launch-corridor');
+		expect(issue).toBeDefined();
+		expect(issue?.ids).toContain('peg-in-flight-band');
+	});
+
+	test('放出点がレーンの内法の上端より下なら lift-path（§5.2）', () => {
+		// #12 の (1630,440) はレーンの上端 y=420 より下。§5.2 の「内壁の上端より上」を満たさない。
+		const board: Board = { ...BOARD, launch: { ...BOARD.launch, point: { x: 1630, y: 440 } } };
+		expect(codes(board)).toContain('lift-path');
+	});
+
+	test('実盤面の放出点はレーンの上端より上で、曲がりは 150px 以上', () => {
+		expect(BOARD.launch.point.y).toBeLessThan(BOARD.launch.lane.y);
+		expect(codes(BOARD)).not.toContain('lift-path');
+	});
 });
 
 describe('壊した盤面のフィクスチャ', () => {

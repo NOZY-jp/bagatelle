@@ -4,10 +4,18 @@
  *
  * 盤面の形状は BOARD（src/lib/board/data.ts）から作る。座標はワールド座標
  * （原点は画面中央・y 上向き・単位は設計 px）。描画側は同じ変換を config.ts で行う。
+ *
+ * 投球の流れ（docs/game-design.md §5.2）:
+ * 1. `lift()` で玉をレーン底に置く。body はキネマティックで、コリジョングループを空にして
+ *    他の玉・釘・壁と衝突させない。
+ * 2. `LiftPath` 上を等速で進む。複数玉は `liftDelayFor` で間隔を空ける。
+ * 3. 経路の終端で動的 body に切り替え、`releaseVelocity` の速度を与える（CCD 有効）。
+ *
+ * 玉は 40 球を超えたら `trim()` が古い玉・底に落ちた玉から間引く（§9.5）。投球は拒否しない。
  */
 import RAPIER from '@dimforge/rapier3d-compat';
+import { createLiftPath, releaseVelocity, type LiftPath } from '../../board/launchPath';
 import {
-	applyThrowSpread,
 	FIXED_DT,
 	MAX_BALLS,
 	MAX_FRAME_DT,
@@ -22,27 +30,86 @@ import {
 	type BoardLayout,
 	type Vec2
 } from '../config';
+import { advanceLift, liftDelayFor, type LiftProgress } from '../launch/lift';
+
+/** プレイヤーの色の番号（0..5）。色そのものは描画側が決める（§4.5 の6色）。 */
+export type Owner = number;
 
 export type BallState = { id: number; x: number; y: number };
+
+export type BallView = {
+	id: number;
+	x: number;
+	y: number;
+	owner: Owner;
+	/** lift: リフトの上（カップに乗っている）。flight: 盤面の物理。 */
+	phase: 'lift' | 'flight';
+	/** 出てからの秒数（リングの光に使う）。 */
+	age: number;
+	/** リフト中の軌跡（古い順）。 */
+	trail: Vec2[];
+	/** 放出からの秒数（放出直後の閃光に使う）。flight でだけ意味がある。 */
+	flightAge: number;
+};
+
+/** 放出の閃光。描画だけが使う。 */
+export type Flash = { x: number; y: number; owner: Owner; age: number };
+
+export type BoardView = {
+	balls: BallView[];
+	flashes: Flash[];
+	/** リフトのシュート（ワールド座標）。描画は常にこれを描く。 */
+	chute: Vec2[];
+	/** 曲がり区間の始点（描画でまっすぐなレールと曲がりを塗り分ける）。 */
+	turnStart: Vec2;
+};
 
 export type BoardWorld = {
 	/** ワールド座標に玉を落とす（開発時のクリック操作用）。 */
 	spawn(x: number, y: number): BallState | null;
-	/**
-	 * 放出点から投球する。power は 0..1。
-	 * 角度は #13（リフト＋シュート）で作り直すまで使わない。速度とぶれだけを反映する。
-	 */
-	launch(power: number, angle: number, randomness?: number): BallState | null;
+	/** 投球をリフトに乗せる。power は 0..1。玉が上限なら null。 */
+	lift(power: number, owner?: Owner): { id: number; owner: Owner } | null;
 	step(dt: number): void;
 	cull(): void;
+	/** 盤面の玉が limit を超えたら古い玉から間引く。戻り値は間引いた数。 */
+	trim(limit: number): number;
+	view(): BoardView;
 	balls(): BallState[];
 	ballCount(): number;
 	destroy(): void;
 };
 
-/** 放出点のばらつき（設計 px）。掃引と同じ扱いにする。 */
-const LAUNCH_DY_JITTER = 0.5;
-const LAUNCH_SPEED_SCALE_JITTER = 0.002;
+type Entry = {
+	id: number;
+	body: RAPIER.RigidBody;
+	owner: Owner;
+	phase: 'lift' | 'flight';
+	/** リフトの進み（lift のときだけ）。 */
+	lift: (LiftProgress & { power: number }) | null;
+	/** 出てからの秒数。 */
+	age: number;
+	/** 放出からの秒数（flight のとき）。 */
+	flightAge: number;
+	trail: Vec2[];
+	/** 間引きの優先度に使う（大きいほど先に消す）。 */
+	bornAt: number;
+};
+
+/** リフトの玉の衝突グループ（メンバーシップ 0x0002 / フィルタ 0 = 何とも衝突しない）。 */
+const LIFT_COLLISION_GROUPS = 0x0002_0000;
+/** 通常の玉の衝突グループ（既定: すべてと衝突）。 */
+const NORMAL_COLLISION_GROUPS = 0xffff_ffff;
+
+/** 放出直後の閃光の寿命（秒）。 */
+const FLASH_SECONDS = 0.32;
+
+/** 軌跡の記録間隔（px）。 */
+const TRAIL_STEP = 34;
+/** 軌跡の最大点数。 */
+const TRAIL_MAX = 14;
+
+/** 間引きで「底に落ちた玉」とみなす設計座標の y。 */
+const TRAY_ZONE_Y = 880;
 
 export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld> {
 	const { pegs, walls, ballRadius, pegRadius, wallThickness } = layout;
@@ -56,6 +123,8 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 	// 1 単位 = 100 と宣言して上限を 40000 px/s に上げる。
 	// 既定（1）のままだと速度が 400 px/s で頭打ちになり、重力が効かず慣性も出ない。
 	world.integrationParameters.lengthUnit = 100;
+
+	const path = createLiftPath(layout.board);
 
 	/** 2 点間を細い直方体でつないで固定の壁にする。 */
 	function addSegment(from: Vec2, to: Vec2) {
@@ -114,12 +183,14 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		);
 	}
 
-	const bodies = new Map<number, RAPIER.RigidBody>();
+	const entries = new Map<number, Entry>();
+	const flashes: Flash[] = [];
 	let nextId = 1;
 	let accumulator = 0;
+	let elapsed = 0;
 
-	function addBall(x: number, y: number, vx: number, vy: number): BallState | null {
-		if (bodies.size >= MAX_BALLS) return null;
+	function addDynamicBall(x: number, y: number, v: Vec2, owner: Owner): Entry | null {
+		if (entries.size >= MAX_BALLS) return null;
 
 		const id = nextId++;
 		const body = world.createRigidBody(
@@ -129,44 +200,139 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 				.enabledTranslations(true, true, false)
 				.lockRotations()
 				.setLinearDamping(0.05)
+				// CCD: 速い玉が壁を抜けないようにする（§5.2）
+				.setCcdEnabled(true)
 				// 眠らせない。釘の上で止まったまま重力に反応しなくなるのを防ぐ。
 				.setCanSleep(false)
 		);
 		world.createCollider(
 			RAPIER.ColliderDesc.ball(ballRadius)
 				.setRestitution(RESTITUTION_BALL)
-				.setFriction(0.05),
+				.setFriction(0.05)
+				.setCollisionGroups(NORMAL_COLLISION_GROUPS),
+			body
+		);
+		body.setLinvel({ x: v.x, y: v.y, z: 0 }, true);
+
+		entries.set(id, {
+			id,
+			body,
+			owner,
+			phase: 'flight',
+			lift: null,
+			age: 0,
+			flightAge: 0,
+			trail: [],
+			bornAt: elapsed
+		});
+		return entries.get(id) ?? null;
+	}
+
+	/** リフトに乗った玉を作る。キネマティックで、何とも衝突しない。 */
+	function addLiftBall(power: number, owner: Owner): Entry | null {
+		if (entries.size >= MAX_BALLS) return null;
+
+		// 前の玉との間隔（経路上で 140px）。前が近ければレーン底で待たせる。
+		const active = [...entries.values()].filter((entry) => entry.phase === 'lift' && entry.lift);
+		const front =
+			active.length > 0 ? Math.min(...active.map((entry) => entry.lift?.distance ?? path.length)) : null;
+
+		const id = nextId++;
+		// 経路は設計座標で作る。body はワールド座標（原点は中央・y 上向き）なので変換する。
+		const attach = toWorld(path.attach);
+		const body = world.createRigidBody(
+			RAPIER.RigidBodyDesc.kinematicPositionBased()
+				.setTranslation(attach.x, attach.y, 0)
+				.enabledTranslations(true, true, false)
+				.lockRotations()
+		);
+		world.createCollider(
+			RAPIER.ColliderDesc.ball(ballRadius).setCollisionGroups(LIFT_COLLISION_GROUPS),
 			body
 		);
 
-		body.setLinvel({ x: vx, y: vy, z: 0 }, true);
+		const entry: Entry = {
+			id,
+			body,
+			owner,
+			phase: 'lift',
+			lift: {
+				distance: 0,
+				delay: liftDelayFor(front, undefined, path.speed),
+				power: Math.min(Math.max(Number.isFinite(power) ? power : 0, 0), 1)
+			},
+			age: 0,
+			flightAge: 0,
+			trail: [],
+			bornAt: elapsed
+		};
+		entries.set(id, entry);
+		return entry;
+	}
 
-		bodies.set(id, body);
-		return { id, x, y };
+	/** 経路の終端で動的 body に切り替え、放出の速度を与える。 */
+	function releaseLift(entry: Entry) {
+		const power = entry.lift?.power ?? 0;
+		const point = toWorld(path.release);
+		const velocity = releaseVelocity(layout.board, power);
+
+		entry.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+		entry.body.setTranslation({ x: point.x, y: point.y, z: 0 }, true);
+		const colliders = entry.body.numColliders();
+		for (let i = 0; i < colliders; i++) {
+			entry.body.collider(i).setCollisionGroups(NORMAL_COLLISION_GROUPS);
+		}
+		entry.body.enableCcd(true);
+		entry.body.setLinvel({ x: velocity.x, y: velocity.y, z: 0 }, true);
+
+		entry.phase = 'flight';
+		entry.lift = null;
+		entry.flightAge = 0;
+		entry.trail = [];
+		flashes.push({ x: point.x, y: point.y, owner: entry.owner, age: 0 });
+	}
+
+	function lift(power: number, owner: Owner = 0): { id: number; owner: Owner } | null {
+		const entry = addLiftBall(power, owner);
+		return entry ? { id: entry.id, owner: entry.owner } : null;
 	}
 
 	function spawn(x: number, y: number): BallState | null {
-		return addBall(x, y, (Math.random() - 0.5) * SPAWN_SPREAD, 0);
-	}
-
-	function launch(power: number, angle: number, randomness = 0): BallState | null {
-		const clamped = Math.min(Math.max(Number.isFinite(power) ? power : 0, 0), 1);
-		// ぶれ幅は randomness に比例させる（0 なら一定）
-		const spread = applyThrowSpread(clamped, angle, randomness);
-		const speed = (layout.minSpeed + (layout.maxSpeed - layout.minSpeed) * spread.power) *
-			(1 + (Math.random() * 2 - 1) * LAUNCH_SPEED_SCALE_JITTER);
-		const point = {
-			x: layout.launchPoint.x,
-			y: layout.launchPoint.y + (Math.random() * 2 - 1) * LAUNCH_DY_JITTER
-		};
-
-		// 左向き。角度は #13 で作り直すまで使わない（設計書 5.2 の (-powerSpeed, -180)）。
-		return addBall(point.x, point.y, -speed, layout.launchVy);
+		const entry = addDynamicBall(x, y, { x: (Math.random() - 0.5) * SPAWN_SPREAD, y: 0 }, nextId % 6);
+		return entry ? { id: entry.id, x, y } : null;
 	}
 
 	function step(dt: number) {
+		const frame = Math.min(Math.max(dt, 0), MAX_FRAME_DT);
+		elapsed += frame;
+
+		// リフトはフレームの実時間で動かす（キネマティックなので固定刻みに縛られない）。
+		for (const entry of entries.values()) {
+			entry.age += frame;
+			if (entry.phase === 'flight') entry.flightAge += frame;
+			if (!entry.lift) continue;
+
+			const released = advanceLift(entry.lift, frame, path);
+			const pose = path.at(entry.lift.distance);
+			const at = toWorld(pose.point);
+			entry.body.setNextKinematicTranslation({ x: at.x, y: at.y, z: 0 });
+
+			const last = entry.trail[entry.trail.length - 1];
+			if (!last || Math.hypot(last.x - at.x, last.y - at.y) >= TRAIL_STEP) {
+				entry.trail.push({ ...at });
+				if (entry.trail.length > TRAIL_MAX) entry.trail.shift();
+			}
+
+			if (released) releaseLift(entry);
+		}
+
+		for (let i = flashes.length - 1; i >= 0; i--) {
+			flashes[i].age += frame;
+			if (flashes[i].age >= FLASH_SECONDS) flashes.splice(i, 1);
+		}
+
 		// 経過時間は 0.2 秒で切る（タブ復帰時の暴走を防ぐ）
-		accumulator += Math.min(Math.max(dt, 0), MAX_FRAME_DT);
+		accumulator += frame;
 
 		// 重いフレームでも実時間に追いつくまで回す。上限に達したら残りは捨てる
 		let steps = 0;
@@ -188,19 +354,69 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		const bottom = -design.y - margin;
 		const top = design.y + margin;
 
-		for (const [id, body] of bodies) {
-			const { x, y } = body.translation();
+		for (const [id, entry] of entries) {
+			const { x, y } = entry.body.translation();
 			if (x < left || x > right || y < bottom || y > top) {
-				world.removeRigidBody(body);
-				bodies.delete(id);
+				world.removeRigidBody(entry.body);
+				entries.delete(id);
 			}
 		}
 	}
 
+	/**
+	 * 玉を limit 以下に間引く（§9.5）。
+	 *
+	 * リフト上の玉は投げたばかりなので消さない。盤面の玉を
+	 * 「底に落ちた玉（設計 y>880）→ 古い玉」の順に消す。捕捉扱いにはせず、実況にも出さない。
+	 */
+	function trim(limit: number): number {
+		const free = [...entries.values()].filter((entry) => entry.phase === 'flight');
+		let excess = entries.size - limit;
+		if (excess <= 0) return 0;
+
+		const landed = free
+			.filter((entry) => toDesign(entry.body.translation()).y > TRAY_ZONE_Y)
+			.sort((a, b) => a.bornAt - b.bornAt);
+		const rest = free.sort((a, b) => a.bornAt - b.bornAt);
+
+		let removed = 0;
+		for (const entry of [...landed, ...rest]) {
+			if (excess - removed <= 0) break;
+			if (!entries.has(entry.id)) continue;
+			world.removeRigidBody(entry.body);
+			entries.delete(entry.id);
+			removed++;
+		}
+		return removed;
+	}
+
+	function view(): BoardView {
+		const balls: BallView[] = [];
+		for (const entry of entries.values()) {
+			const { x, y } = entry.body.translation();
+			balls.push({
+				id: entry.id,
+				x,
+				y,
+				owner: entry.owner,
+				phase: entry.phase,
+				age: entry.age,
+				trail: entry.phase === 'lift' ? entry.trail.map((point) => ({ ...point })) : [],
+				flightAge: entry.flightAge
+			});
+		}
+		return {
+			balls,
+			flashes: flashes.map((flash) => ({ ...flash })),
+			chute: path.samples.map(toWorld),
+			turnStart: toWorld(path.turnStart)
+		};
+	}
+
 	function balls(): BallState[] {
 		const list: BallState[] = [];
-		for (const [id, body] of bodies) {
-			const { x, y } = body.translation();
+		for (const [id, entry] of entries) {
+			const { x, y } = entry.body.translation();
 			list.push({ id, x, y });
 		}
 		return list;
@@ -208,11 +424,13 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 
 	return {
 		spawn,
-		launch,
+		lift,
 		step,
 		cull,
+		trim,
+		view,
 		balls,
-		ballCount: () => bodies.size,
+		ballCount: () => entries.size,
 		destroy: () => world.free()
 	};
 }

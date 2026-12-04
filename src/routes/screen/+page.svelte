@@ -4,6 +4,7 @@
 	import { renderSVG } from 'uqr';
 	import { BOARD } from '../../lib/board/data';
 	import { buildDebugModel } from '../../lib/board/debug';
+	import { playerColor } from '../../lib/board/colors';
 	import {
 		computeStageSize,
 		createBoardLayout,
@@ -25,6 +26,9 @@
 	let commentary = $state<string[]>(['盤面を準備しています', '', '']);
 
 	const RULE = '穴に入れると玉が増える。光った穴は+2、チューリップは+3。';
+
+	/** 盤面に同時に置く玉の上限（§9.5。超えたら古い玉から間引く）。 */
+	const BALL_LIMIT = 40;
 
 	/** 実況の 3 行。新しいものが下。 */
 	function pushCommentary(line: string) {
@@ -109,6 +113,22 @@
 				};
 				if (dev) canvasElement.addEventListener('pointerdown', onPointerDown);
 
+				// 同じ投球 ID を二度処理しない（§5.5 の冪等。SSE の再送でも玉は 1 個）。
+				const handled = new Set<string>();
+
+				// 盤面が生きていることを知らせる。電話はこれが 12 秒途切れると接続断とみなして
+				// 引く操作を止める（§5.4 の「つながり直しています」）。
+				// 裏のタブではタイマーが絞られるため、SSE の ping（5 秒ごと）でも返す。
+				const heartbeat = () => {
+					void fetch('/api/screen/heartbeat', { method: 'POST', keepalive: true }).catch(() => {});
+				};
+				heartbeat();
+				const heartbeatTimer = setInterval(heartbeat, 3000);
+				const onVisible = () => {
+					if (document.visibilityState === 'visible') heartbeat();
+				};
+				document.addEventListener('visibilitychange', onVisible);
+
 				// サーバーからの投球を SSE で受ける
 				const source = new EventSource('/api/stream');
 				source.addEventListener('open', () => {
@@ -117,16 +137,43 @@
 				source.addEventListener('error', () => {
 					connected = false;
 				});
+				source.addEventListener('ping', heartbeat);
+
 				const onThrow = (event: MessageEvent<string>) => {
 					try {
 						const data = JSON.parse(event.data) as {
+							id?: string;
 							power: number;
-							angle: number;
-							randomness?: number;
+							owner?: number;
 						};
-						world.launch(data.power, data.angle, data.randomness ?? 0);
+						const throwId = typeof data.id === 'string' ? data.id : '';
+						if (!throwId || handled.has(throwId)) return;
+						handled.add(throwId);
+						if (handled.size > 500) handled.delete(handled.values().next().value as string);
+
+						const owner = Number.isFinite(data.owner) ? Number(data.owner) : 0;
+						// 盤面が重ければ先に間引く。投球は拒否しない（§9.5）。
+						world.trim(BALL_LIMIT - 1);
+						const shot = world.lift(data.power, owner);
+						if (!shot) {
+							pushCommentary(`${timeLabel()} 玉を出せませんでした（盤面が上限）`);
+							return;
+						}
 						count = world.ballCount();
-						pushCommentary(`${timeLabel()} 投球（強さ ${Math.round(data.power * 100)}%）`);
+
+						// 玉をリフトに出したことをサーバーへ返す（10 秒以内に返さないと失効）。
+						void fetch('/api/spawned', {
+							method: 'POST',
+							headers: { 'content-type': 'application/json' },
+							body: JSON.stringify({ throwId }),
+							keepalive: true
+						}).catch(() => {
+							// 失効はサーバーが判定する。画面は投球を止めない。
+						});
+
+						pushCommentary(
+							`${timeLabel()} ${playerColor(owner).name}の玉 投球（強さ ${Math.round(data.power * 100)}%）`
+						);
 					} catch {
 						// 壊れたイベントは捨てる
 					}
@@ -142,8 +189,9 @@
 
 					world.step(dt);
 					world.cull();
+					world.trim(BALL_LIMIT);
 
-					scene.sync(world.balls());
+					scene.sync(world.view());
 					scene.render();
 
 					const next = world.ballCount();
@@ -167,6 +215,8 @@
 
 				cleanup = () => {
 					cancelAnimationFrame(frame);
+					clearInterval(heartbeatTimer);
+					document.removeEventListener('visibilitychange', onVisible);
 					window.removeEventListener('resize', applyStageSize);
 					observer.disconnect();
 					source.close();

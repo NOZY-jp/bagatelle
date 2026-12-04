@@ -5,6 +5,7 @@
  * 可動域（風車の掃過円・チューリップの閉じた口）は、静的な障害物と同じ検査に含める。
  */
 import { CLEARANCE } from './data';
+import { findLaunchCorridorViolations, LIFT_TURN_RADIUS_MIN, createLiftPath } from './launchPath';
 import {
 	distancePointPolygonBoundary,
 	distancePointSegment,
@@ -31,6 +32,8 @@ export type ValidationCode =
 	| 'element-overlap'
 	| 'lane-overlap'
 	| 'launch-clearance'
+	| 'launch-corridor'
+	| 'lift-path'
 	| 'unreachable-pocket'
 	| 'enclosed-region';
 
@@ -409,12 +412,78 @@ function checkLaunchPoint(board: Board): ValidationIssue[] {
 	return issues;
 }
 
+/**
+ * 発射の経路の検証（§5.2・§5.3）。
+ *
+ * - 放出点はレーンの内法の上端より上（リフトのシュートが仕切りを越えて出るため）。
+ * - リフトの曲がり半径は 150px 以上。
+ * - 放出点から最初の釘の列までの飛翔帯に釘を置かない。ここに釘があると、進入 x を測る前に
+ *   玉が弾かれてパワーと落下位置の対応が崩れる（#13 で実際に壊れた）。
+ */
+function checkLaunchPath(board: Board): ValidationIssue[] {
+	const issues: ValidationIssue[] = [];
+	const lane = board.launch.lane;
+	const release = board.launch.point;
+	const laneTop = lane.y;
+
+	if (release.y >= laneTop) {
+		issues.push(
+			issue(
+				'lift-path',
+				['launch'],
+				{ ...release },
+				`放出点 y=${round2(release.y)} がレーンの内法の上端 y=${round2(laneTop)} より下にある`
+			)
+		);
+	}
+
+	const path = createLiftPath(board);
+	if (path.radius < LIFT_TURN_RADIUS_MIN) {
+		issues.push(
+			issue(
+				'lift-path',
+				['launch'],
+				{ ...release },
+				`リフトの曲がり半径 ${round2(path.radius)}px が ${LIFT_TURN_RADIUS_MIN}px 未満`
+			)
+		);
+	}
+
+	for (const violation of findLaunchCorridorViolations(board)) {
+		issues.push(
+			gapIssue(
+				'launch-corridor',
+				violation.required,
+				violation.distance,
+				{
+					id: 'launch',
+					kind: 'wall',
+					shape: { type: 'circle', center: release, radius: board.dimensions.ballRadius },
+					motion: { type: 'static' },
+					solid: false
+				},
+				board.elements.find((element) => element.id === violation.pegId) ?? {
+					id: violation.pegId,
+					kind: 'peg',
+					shape: { type: 'circle', center: violation.pegCenter, radius: board.dimensions.pegRadius },
+					motion: { type: 'static' },
+					solid: true
+				},
+				'放出点の飛翔帯と釘の間隔'
+			)
+		);
+	}
+
+	return issues;
+}
+
 /** 静的検証だけ（到達性を含まない）。 */
 export function validateStatic(board: Board): ValidationIssue[] {
 	return [
 		...checkPlacement(board, board.elements),
 		...checkPairs(board),
 		...checkLaunchPoint(board),
+		...checkLaunchPath(board),
 		...checkBarriers(board)
 	];
 }
