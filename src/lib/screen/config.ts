@@ -37,31 +37,6 @@ export const PEG_FRICTION = 0;
 
 export const SPAWN_SPREAD = 40;
 
-/** 投球のぶれ幅。`randomness` 0..1 を掛けて使う。 */
-export const THROW_SPEED_JITTER = 0.05;
-export const THROW_ANGLE_JITTER = (14 * Math.PI) / 180;
-
-/**
- * 投球の強さと角度にぶれを加え、盤面の範囲に丸める。
- * randomness 0 なら引数をそのまま返す（乱数は呼ばない）。
- */
-export function applyThrowSpread(
-	power: number,
-	angle: number,
-	randomness: number,
-	random: () => number = Math.random
-): { power: number; angle: number } {
-	const spread = Math.min(Math.max(Number.isFinite(randomness) ? randomness : 0, 0), 1);
-
-	const jitterAngle = spread > 0 ? (random() * 2 - 1) * spread * THROW_ANGLE_JITTER : 0;
-	const jitterPower = spread > 0 ? (random() * 2 - 1) * spread * THROW_SPEED_JITTER : 0;
-
-	return {
-		angle: angle + jitterAngle,
-		power: Math.min(Math.max(power + jitterPower, 0.01), 1)
-	};
-}
-
 /** 画面（ウィンドウ）の大きさ。 */
 export type Viewport = { width: number; height: number };
 

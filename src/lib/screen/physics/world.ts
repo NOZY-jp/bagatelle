@@ -74,7 +74,6 @@ export type BoardWorld = {
 	/** 盤面の玉が limit を超えたら古い玉から間引く。戻り値は間引いた数。 */
 	trim(limit: number): number;
 	view(): BoardView;
-	balls(): BallState[];
 	ballCount(): number;
 	destroy(): void;
 };
@@ -413,15 +412,6 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		};
 	}
 
-	function balls(): BallState[] {
-		const list: BallState[] = [];
-		for (const [id, entry] of entries) {
-			const { x, y } = entry.body.translation();
-			list.push({ id, x, y });
-		}
-		return list;
-	}
-
 	return {
 		spawn,
 		lift,
@@ -429,7 +419,6 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		cull,
 		trim,
 		view,
-		balls,
 		ballCount: () => entries.size,
 		destroy: () => world.free()
 	};
