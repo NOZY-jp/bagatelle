@@ -136,6 +136,21 @@ describe('飛翔帯の検証（§5.2「放出点のまわりに釘を置かな�
 		expect(violations[0].pegId).toBe('peg-in-corridor');
 	});
 
+	test('飛翔帯の終端は進入線（最初の釘の列から接触距離と余白を引いた高さ）', () => {
+		// 進入線より下で釘に当たるのは正常な遊び。ここまで含めると釘の列そのものが違反になる。
+		const rows = [
+			...new Set(
+				BOARD.elements
+					.filter((element) => element.kind === 'peg' && element.shape.type === 'circle')
+					.map((element) => (element.shape.type === 'circle' ? element.shape.center.y : 0))
+					.filter((y) => y > BOARD.launch.point.y)
+			)
+		].sort((a, b) => a - b);
+		const entryLine = rows[0] - BOARD.dimensions.ballRadius - BOARD.dimensions.pegRadius - 10;
+		expect(entryLine).toBeGreaterThan(BOARD.launch.point.y);
+		expect(findLaunchCorridorViolations(BOARD)).toEqual([]);
+	});
+
 	test('リフトの始点はレーンの内法から決まる', () => {
 		const attach = liftAttachPoint(BOARD.launch.lane);
 		expect(attach.x).toBeCloseTo(1810, 6);

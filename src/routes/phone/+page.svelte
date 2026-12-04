@@ -14,6 +14,7 @@
 	import { dev } from '$app/env';
 	import { fire } from './board.remote';
 	import { createLauncher, type Launcher } from '../../lib/phone/launcher';
+	import { applyThrowStatuses } from '../../lib/phone/throwFlow';
 
 	/** #15 で Cookie の玉数に置き換える。0 の分岐は今から作っておく。 */
 	const BALLS_PLACEHOLDER = 10;
@@ -140,20 +141,20 @@
 			connected = data.screen;
 			if (!connected) reason = '盤面が接続されていません（画面を開いてください）';
 
-			let changed = false;
-			for (const id of [...pending]) {
-				const state = data.throws[id];
-				if (state === 'spawned') {
-					pushResult({ id, text: '盤面へ', tone: 'ok' });
-					pending = pending.filter((item) => item !== id);
-					changed = true;
-				} else if (state === 'expired') {
-					pushResult({ id, text: '失効（盤面が応答しませんでした）', tone: 'warn' });
-					pending = pending.filter((item) => item !== id);
-					changed = true;
-				}
+			// 遷移は純関数に任せる。失効が混ざったら成功で上書きしない（QA 指摘 #2）。
+			const update = applyThrowStatuses(pending, data.throws);
+			pending = update.remaining;
+			for (const event of update.events) {
+				pushResult(
+					event.result === 'spawned'
+						? { id: event.id, text: '盤面へ', tone: 'ok' }
+						: { id: event.id, text: '失効（盤面が応答しませんでした）', tone: 'warn' }
+				);
 			}
-			if (changed && connected) {
+
+			if (update.main === 'expired') {
+				status = '盤面に届きませんでした';
+			} else if (update.main === 'success') {
 				status = '玉が盤面に出ました';
 				reason = '';
 			}

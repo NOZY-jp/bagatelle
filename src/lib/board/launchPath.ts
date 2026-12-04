@@ -14,6 +14,9 @@
  */
 import type { Board, Rect, Vec2 } from './types';
 
+/** 進入線を、釘に触れ得る高さよりさらに上へ取る余白（px）。sweep.ts と同じ値にする。 */
+const ENTRY_MARGIN = 10;
+
 /** リフトの速さ（設計 px/s）。§5.2 の「約1000px/s、所要約0.6秒」。 */
 export const LIFT_SPEED = 1000;
 
@@ -173,13 +176,27 @@ export function findLaunchCorridorViolations(
 ): LaunchCorridorViolation[] {
 	const margin = options.margin ?? 2;
 	const samples = options.samples ?? 200;
-	const { ballRadius, pegRadius, gravity, fixedDt } = board.dimensions;
+	const { ballRadius, pegRadius, fixedDt } = board.dimensions;
 	const required = ballRadius + pegRadius + margin;
 
-	// 放物線を追うのは、放出点から玉の直径の 2 倍だけ下がるまで。ここまでは「打ち出しの
-	// 押し出し」で、玉はまだ釘の領分に入っていない。それより下で釘に当たるのは正常な遊び。
-	// 放出点からの相対で決めるので、最上列が放出点より上でも下でも同じ規則になる。
-	const stopY = board.launch.point.y + ballRadius * 2;
+	// 放物線を追うのは「進入線」まで。進入線は掃引（sweep.ts）が進入 x を測る高さで、
+	// 放出点より下で最初に来る釘の列から、玉と釘が触れ得る距離と余白を引いた高さ。
+	// つまり、ここまでに釘が無ければ、進入 x は釘に触れる前の自由飛行で測れる。
+	// 進入線より下で釘に当たるのは正常な遊びなので検査しない（そこまで含めると、
+	// 釘の列そのものが違反になり、盤面を作れなくなる）。
+	const contactDistance = ballRadius + pegRadius;
+	const rowsBelow = [
+		...new Set(
+			board.elements
+				.filter((element) => element.kind === 'peg' && element.shape.type === 'circle')
+				.map((element) => (element.shape.type === 'circle' ? element.shape.center.y : 0))
+				.filter((y) => y > board.launch.point.y)
+		)
+	].sort((a, b) => a - b);
+	const stopY =
+		rowsBelow.length > 0
+			? rowsBelow[0] - contactDistance - ENTRY_MARGIN
+			: board.dimensions.height;
 
 	const pegs = board.elements.filter((element) => element.kind === 'peg' && element.shape.type === 'circle');
 	const violations = new Map<string, LaunchCorridorViolation>();
