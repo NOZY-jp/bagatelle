@@ -15,7 +15,9 @@ export type RenderStyle =
 	| 'bonus'
 	| 'tulip'
 	| 'windmill'
-	| 'tray';
+	| 'tray'
+	/** 受け皿の仕切りのような、面で塞ぐバリア。 */
+	| 'barrier';
 
 export type RenderCircle = {
 	type: 'circle';
@@ -50,7 +52,7 @@ function styleOf(element: BoardElement): RenderStyle {
 		case 'peg':
 			return 'peg';
 		case 'wall':
-			return 'lane';
+			return element.shape.type === 'polygon' ? 'barrier' : 'lane';
 		case 'windmill':
 			return 'windmill';
 		case 'tulip':

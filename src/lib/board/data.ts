@@ -25,6 +25,13 @@ const DIMENSIONS = {
 	wallThickness: 16,
 	/** 設計座標での重力加速度（px/s²）。鉛直重力 2600 × sin(30°)。 */
 	gravity: 1300,
+	/**
+	 * 盤面の左右の傾き（0.22°、重力の横成分。-5 で左向き）。玉は摩擦なしで転がる。
+	 * これが無いと、受け皿の仕切りや釘の頂点の真上に来た玉がそのまま静止する
+	 * （実測: 仕切りの頂点の真上に落とした玉が 3.65 秒静止した）。
+	 * この傾きで、頂点の真上に落としても 0.8 秒で転がり落ちて底穴に入る（実測）。
+	 */
+	gravityX: -5,
 	tableTiltDeg: 30,
 	fixedDt: 1 / 120
 } as const;
@@ -118,9 +125,6 @@ const LANE_HOOD = { from: { x: 1740, y: 412 }, to: { x: 1872, y: 412 } };
  * 設計書 5.2 の初期候補（約 1650, 400）を、釘の第1列（y=400）と衝突しない高さに下げた。
  */
 const LAUNCH_POINT: Vec2 = { x: 1630, y: 440 };
-
-/** 玉の中心がここより下に行ったら、最も近い底穴に入ったことにする（受け皿）。 */
-const TRAY_CAPTURE_Y = 915;
 
 /** 外周の木枠の内側の面。 */
 const INNER_LEFT = 24;
@@ -286,47 +290,98 @@ function buildPegs(layout: LayoutSpec): BoardElement[] {
 }
 
 /**
- * 受け皿の見た目（V 字）。底穴ごとに V の谷を作り、穴の間は峰にする。
- * 玉は判定線（trayCaptureY）で捕まるので物理形状は作らない（#14 で捕捉を作り直す）。
+ * 受け皿の V 字の仕切り（物理形状）。
+ *
+ * 底穴と底穴の間に、頂点 y=940・裾 y=1002・45° の三角の仕切りを置く。頂点は底穴の口の中心（y=930）より
+ * 下にあり、口の円（半径56）にも触れない。玉は斜面を転がってどちらかの穴へ落ちる。
+ * 両端は壁から最初（最後）の穴の口へ向かう斜路にする（穴の位置が固定なので角度は約19°）。
+ * 平坦な床は穴の口の真下（捕捉済みの領域）だけにし、玉が静止できる平らな面を作らない。
+ *
+ * 仕切りは「意図したバリア」として solid: true で物理形状を持つ。検証器は
+ * 穴の口を塞いでいないこと・口へ玉の中心が届くことを引き続き検査する（塞げば不合格）。
  */
-function buildTray(layout: LayoutSpec): BoardElement {
+const TRAY = {
+	/** 仕切りの頂点（底穴の口の中心 y=930 より下）。 */
+	apexY: 940,
+	/** 仕切りの裾（外周の底の壁の内側の面 988 より下に埋める）。 */
+	baseY: 1002,
+	/** 両端の斜路が壁に取り付く高さ。 */
+	endY: 880
+} as const;
+
+/** 仕切りの裾の半幅。頂点との比で 45° になる。 */
+const TRAY_BASE_HALF = TRAY.baseY - TRAY.apexY;
+
+function buildTray(layout: LayoutSpec): BoardElement[] {
 	const bottom = layout.pockets
 		.filter((pocket) => pocket.role === 'bottom')
 		.sort((a, b) => a.x - b.x);
-	const floor = PLAY_FLOOR_Y - 8;
-	const points: Vec2[] = [];
-	if (bottom.length === 0) {
-		return {
-			id: 'tray',
-			kind: 'tray',
-			shape: { type: 'polyline', points: [{ x: INNER_LEFT, y: floor }], thickness: 4 },
+
+	if (bottom.length === 0) return [];
+
+	const elements: BoardElement[] = [];
+	const mouthRadius = bottom[0].radius;
+
+	// 穴と穴の間の仕切り。
+	for (let i = 0; i < bottom.length - 1; i++) {
+		const mid = (bottom[i].x + bottom[i + 1].x) / 2;
+		elements.push({
+			id: `tray-divider-${i + 1}`,
+			kind: 'wall',
+			shape: {
+				type: 'polygon',
+				points: [
+					{ x: mid, y: TRAY.apexY },
+					{ x: mid + TRAY_BASE_HALF, y: TRAY.baseY },
+					{ x: mid - TRAY_BASE_HALF, y: TRAY.baseY }
+				]
+			},
 			motion: { type: 'static' },
-			solid: false,
-			label: '受け皿'
-		};
+			solid: true,
+			label: '受け皿の仕切り'
+		});
 	}
 
-	// 左の壁から最初の V の谷へ。
-	points.push({ x: INNER_LEFT, y: floor - 34 });
-	for (let i = 0; i < bottom.length; i++) {
-		const pocket = bottom[i];
-		// 谷（穴の中心の真下）。
-		points.push({ x: pocket.x, y: floor });
-		// 次の穴との峰。
-		const next = bottom[i + 1];
-		if (next) points.push({ x: (pocket.x + next.x) / 2, y: floor - 94 });
-	}
-	// 右のレーン仕切りへ。
-	points.push({ x: INNER_RIGHT, y: floor - 34 });
+	// 左右の端。壁から最初（最後）の穴の口へ下る斜路。
+	const first = bottom[0];
+	const last = bottom[bottom.length - 1];
+	const leftRim = first.x - mouthRadius;
+	const rightRim = last.x + mouthRadius;
 
-	return {
-		id: 'tray',
-		kind: 'tray',
-		shape: { type: 'polyline', points, thickness: 4 },
+	elements.push({
+		id: 'tray-ramp-left',
+		kind: 'wall',
+		shape: {
+			type: 'polygon',
+			points: [
+				{ x: INNER_LEFT, y: TRAY.endY },
+				{ x: leftRim, y: PLAY_FLOOR_Y - 8 },
+				{ x: leftRim, y: TRAY.baseY },
+				{ x: INNER_LEFT, y: TRAY.baseY }
+			]
+		},
 		motion: { type: 'static' },
-		solid: false,
-		label: '受け皿'
-	};
+		solid: true,
+		label: '受け皿の左の斜路'
+	});
+	elements.push({
+		id: 'tray-ramp-right',
+		kind: 'wall',
+		shape: {
+			type: 'polygon',
+			points: [
+				{ x: rightRim, y: PLAY_FLOOR_Y - 8 },
+				{ x: INNER_RIGHT, y: TRAY.endY },
+				{ x: INNER_RIGHT, y: TRAY.baseY },
+				{ x: rightRim, y: TRAY.baseY }
+			]
+		},
+		motion: { type: 'static' },
+		solid: true,
+		label: '受け皿の右の斜路'
+	});
+
+	return elements;
 }
 
 function pocketLabel(role: PocketRole, payout: number): string {
@@ -366,8 +421,6 @@ function buildElements(layout: LayoutSpec): BoardElement[] {
 		}
 	];
 
-	const bottoms = layout.pockets.filter((pocket) => pocket.role === 'bottom');
-
 	for (const pocket of allPockets(layout)) {
 		if (pocket.role === 'tulip') {
 			elements.push({
@@ -391,12 +444,7 @@ function buildElements(layout: LayoutSpec): BoardElement[] {
 			solid: false,
 			payout: pocket.payout,
 			pocketRole: pocket.role,
-			label: pocketLabel(pocket.role, pocket.payout),
-			// 受け皿の底穴は、意図して隣り合う（穴の間の狭いところは玉が通らなくてよい）。
-			intendedAdjacent:
-				pocket.role === 'bottom'
-					? bottoms.filter((other) => other.id !== pocket.id).map((other) => other.id)
-					: undefined
+			label: pocketLabel(pocket.role, pocket.payout)
 		});
 	}
 
@@ -413,7 +461,7 @@ function buildElements(layout: LayoutSpec): BoardElement[] {
 	}
 
 	elements.push(...buildPegs(layout));
-	elements.push(buildTray(layout));
+	elements.push(...buildTray(layout));
 
 	return elements;
 }
@@ -431,7 +479,6 @@ export function buildBoard(layout: LayoutSpec): Board {
 			vy: -180,
 			lane: LANE
 		},
-		trayCaptureY: TRAY_CAPTURE_Y,
 		elements: buildElements(layout)
 	};
 }

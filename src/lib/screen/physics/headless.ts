@@ -45,8 +45,8 @@ export type HeadlessBoard = {
 	remove(handle: BallHandle): void;
 	/** その座標で玉の中心が穴の口の内側に入っている穴。 */
 	pocketAt(point: Vec2): BoardElement | null;
-	/** 受け皿の判定線より下にある玉を、最も近い底穴に割り当てる。 */
-	nearestBottomPocket(point: Vec2): BoardElement | null;
+	/** 指定の位置・速度で玉を置く（形状の検証用。発射のばらつきは入れない）。 */
+	dropBall(point: Vec2, velocity?: Vec2): BallHandle;
 	/** 風車の角度を 0 に戻す（投球ごとに再現できるようにする）。 */
 	resetWindmills(): void;
 	destroy(): void;
@@ -91,7 +91,7 @@ export async function createHeadlessBoard(
 	const tulipOpen = options.tulipOpen ?? true;
 	const pegRestitution = options.pegRestitution ?? PEG_RESTITUTION;
 
-	const world = new RAPIER.World({ x: 0, y: board.dimensions.gravity, z: 0 });
+	const world = new RAPIER.World({ x: board.dimensions.gravityX, y: board.dimensions.gravity, z: 0 });
 	world.timestep = board.dimensions.fixedDt;
 	// Rapier の線速度の上限は 400 * lengthUnit。設計座標をそのまま使うので単位を上げる。
 	world.integrationParameters.lengthUnit = 100;
@@ -111,6 +111,23 @@ export async function createHeadlessBoard(
 			RAPIER.ColliderDesc.cuboid(length / 2 + thickness / 2, thickness / 2, thickness / 2)
 				.setRestitution(WALL_RESTITUTION)
 				// 玉側の反発係数に引き上げられないように Min で合成する
+				.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
+				.setFriction(FRICTION),
+			body
+		);
+	}
+
+	// 受け皿の仕切りのような面で塞ぐバリア。凸包の固定 body にする。
+	for (const element of board.elements) {
+		if (element.kind !== 'wall' || !element.solid || element.shape.type !== 'polygon') continue;
+		const hull = RAPIER.ColliderDesc.convexHull(
+			new Float32Array(element.shape.points.flatMap((point) => [point.x, point.y, 0]))
+		);
+		if (!hull) continue;
+		const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+		world.createCollider(
+			hull
+				.setRestitution(WALL_RESTITUTION)
 				.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
 				.setFriction(FRICTION),
 			body
@@ -178,24 +195,10 @@ export async function createHeadlessBoard(
 	const pockets = board.elements.filter(
 		(element) => element.kind === 'pocket' || (element.kind === 'tulip' && tulipOpen)
 	);
-	const bottomPockets = board.elements.filter(
-		(element) => element.kind === 'pocket' && element.pocketRole === 'bottom'
-	);
-
 	let nextBallId = 1;
 	const balls = new Set<BallHandle>();
 
-	function throwBall(
-		power: number,
-		throwOptions: { speedScale?: number; dx?: number; dy?: number } = {}
-	): BallHandle {
-		const clamped = Math.min(Math.max(power, 0), 1);
-		const speed =
-			(board.launch.minSpeed + (board.launch.maxSpeed - board.launch.minSpeed) * clamped) *
-			(throwOptions.speedScale ?? 1);
-		const x = board.launch.point.x + (throwOptions.dx ?? 0);
-		const y = board.launch.point.y + (throwOptions.dy ?? 0);
-
+	function createBall(x: number, y: number, velocity: Vec2): BallHandle {
 		const body = world.createRigidBody(
 			RAPIER.RigidBodyDesc.dynamic()
 				.setTranslation(x, y, 0)
@@ -211,11 +214,29 @@ export async function createHeadlessBoard(
 			RAPIER.ColliderDesc.ball(ballRadius).setRestitution(BALL_RESTITUTION).setFriction(FRICTION),
 			body
 		);
-		body.setLinvel({ x: -speed, y: board.launch.vy, z: 0 }, true);
+		body.setLinvel({ x: velocity.x, y: velocity.y, z: 0 }, true);
 
 		const handle: BallHandle = { id: nextBallId++, body };
 		balls.add(handle);
 		return handle;
+	}
+
+	function dropBall(point: Vec2, velocity: Vec2 = { x: 0, y: 0 }): BallHandle {
+		return createBall(point.x, point.y, velocity);
+	}
+
+	function throwBall(
+		power: number,
+		throwOptions: { speedScale?: number; dx?: number; dy?: number } = {}
+	): BallHandle {
+		const clamped = Math.min(Math.max(power, 0), 1);
+		const speed =
+			(board.launch.minSpeed + (board.launch.maxSpeed - board.launch.minSpeed) * clamped) *
+			(throwOptions.speedScale ?? 1);
+		const x = board.launch.point.x + (throwOptions.dx ?? 0);
+		const y = board.launch.point.y + (throwOptions.dy ?? 0);
+
+		return createBall(x, y, { x: -speed, y: board.launch.vy });
 	}
 
 	/** 風車の角速度（rad/s）。掃過円の内側だけを回る。 */
@@ -256,20 +277,6 @@ export async function createHeadlessBoard(
 		return null;
 	}
 
-	function nearestBottomPocket(point: Vec2): BoardElement | null {
-		let best: BoardElement | null = null;
-		let bestDistance = Infinity;
-		for (const pocket of bottomPockets) {
-			if (pocket.shape.type !== 'circle') continue;
-			const d = Math.hypot(point.x - pocket.shape.center.x, point.y - pocket.shape.center.y);
-			if (d < bestDistance) {
-				bestDistance = d;
-				best = pocket;
-			}
-		}
-		return best;
-	}
-
 	function resetWindmills() {
 		windmillAngle = 0;
 		for (const mill of windmills) {
@@ -286,7 +293,7 @@ export async function createHeadlessBoard(
 		speed,
 		remove,
 		pocketAt,
-		nearestBottomPocket,
+		dropBall,
 		resetWindmills,
 		destroy: () => {
 			world.free();

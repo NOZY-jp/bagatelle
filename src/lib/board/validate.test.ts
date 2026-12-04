@@ -135,6 +135,32 @@ describe('静的検証', () => {
 		expect(codes(withElements([peg('peg-outside', 1880, 700)]))).toContain('out-of-bounds');
 	});
 
+	test('意図したバリア（受け皿の仕切り）が穴の口を塞ぐと pocket-wall-clearance', () => {
+		const bottom = BOARD.elements.find(
+			(element) => element.kind === 'pocket' && element.pocketRole === 'bottom' && element.shape.type === 'circle'
+		);
+		if (!bottom || bottom.shape.type !== 'circle') throw new Error('底穴がない');
+		const center = bottom.shape.center;
+		const blocker: BoardElement = {
+			id: 'tray-blocker',
+			kind: 'wall',
+			shape: {
+				type: 'polygon',
+				points: [
+					{ x: center.x - 80, y: center.y - 80 },
+					{ x: center.x + 80, y: center.y - 80 },
+					{ x: center.x, y: center.y - 10 }
+				]
+			},
+			motion: { type: 'static' },
+			solid: true,
+			label: '口を塞ぐ仕切り'
+		};
+		const issues = validateStatic(withElements([blocker]));
+		const issue = issues.find((i) => i.ids.includes('tray-blocker'));
+		expect(issue?.code).toBe('pocket-wall-clearance');
+	});
+
 	test('放出点のまわりの釘は launch-clearance', () => {
 		expect(codes(withElements([peg('peg-at-launch', 1600, 500)]))).toContain('launch-clearance');
 	});

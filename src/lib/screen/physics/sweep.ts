@@ -39,6 +39,15 @@ const MONOTONIC_TOLERANCE = 6;
 /** 進入線は釘に触れ得る高さより、これだけ上で測る（px）。 */
 const ENTRY_MARGIN = 10;
 
+/**
+ * 受け皿の帯（この y より下）で玉が静止していないかを別に数える。
+ * 受け皿の仕切りや谷で玉が止まると、穴に入れずにそのまま残る。
+ */
+const TRAY_ZONE_Y = 860;
+
+/** 受け皿の帯でこれ以上静止したら「受け皿で止まった」とみなす（秒）。 */
+const TRAY_STATIC_LIMIT = 2;
+
 export type SweepThrow = {
 	index: number;
 	power: number;
@@ -54,6 +63,8 @@ export type SweepThrow = {
 	pocketId: string | null;
 	seconds: number;
 	maxStaticSeconds: number;
+	/** 受け皿の帯（y>860）で連続して静止した最長時間（秒）。 */
+	trayStaticSeconds: number;
 	outOfBounds: boolean;
 	wallPass: boolean;
 	laneReturn: boolean;
@@ -69,6 +80,10 @@ export type SweepReport = {
 	lost: number;
 	/** 8 秒以上動かなかった投球の数（ナッジなし）。 */
 	stuck: number;
+	/** 受け皿の帯で 2 秒以上静止した投球の数。 */
+	trayStuck: number;
+	/** 受け皿の帯での最長静止時間（秒）。 */
+	maxTrayStaticSeconds: number;
 	timedOut: number;
 	outOfBounds: number;
 	wallPasses: number;
@@ -230,7 +245,7 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 	// 最初の列の「触れ得る高さ」よりさらに上で測る。ここなら必ず自由飛行で、
 	// 釘に触れた後の跳ね返りで進入 x が汚れない。
 	const entryY =
-		rowsBelow.length > 0 ? rowsBelow[0] - contactDistance - ENTRY_MARGIN : board.trayCaptureY;
+		rowsBelow.length > 0 ? rowsBelow[0] - contactDistance - ENTRY_MARGIN : board.dimensions.height;
 
 	// 可動役物（風車の掃過円）。進入線より前に触れたら測定が汚れるので数える。
 	const sweepers = board.elements
@@ -256,6 +271,8 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 	const firstContactXs: number[] = [];
 	let lost = 0;
 	let stuck = 0;
+	let trayStuck = 0;
+	let maxTrayStaticSeconds = 0;
 	let timedOut = 0;
 	let outOfBounds = 0;
 	let wallPasses = 0;
@@ -283,6 +300,8 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 		let steps = 0;
 		let staticRun = 0;
 		let throwMaxStatic = 0;
+		let trayStaticRun = 0;
+		let throwTrayStatic = 0;
 		let throwWallPass = false;
 		let throwOutOfBounds = false;
 		let throwLaneReturn = false;
@@ -334,21 +353,20 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 				capturedPocket = pocket.id;
 				break;
 			}
-			if (point.y > board.trayCaptureY) {
-				const near = physics.nearestBottomPocket(point);
-				if (near) {
-					capturedPocket = near.id;
-					break;
-				}
-			}
-
 			previous = point;
 
-			if (physics.speed(handle) < STILL_SPEED) {
+			const still = physics.speed(handle) < STILL_SPEED;
+			if (still) {
 				staticRun += fixedDt;
 				throwMaxStatic = Math.max(throwMaxStatic, staticRun);
 			} else {
 				staticRun = 0;
+			}
+			if (still && point.y >= TRAY_ZONE_Y) {
+				trayStaticRun += fixedDt;
+				throwTrayStatic = Math.max(throwTrayStatic, trayStaticRun);
+			} else {
+				trayStaticRun = 0;
 			}
 		}
 
@@ -360,6 +378,8 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 			timedOut++;
 		}
 		if (throwMaxStatic >= staticLimit) stuck++;
+		if (throwTrayStatic >= TRAY_STATIC_LIMIT) trayStuck++;
+		maxTrayStaticSeconds = Math.max(maxTrayStaticSeconds, throwTrayStatic);
 		if (throwOutOfBounds) outOfBounds++;
 		if (throwWallPass) wallPasses++;
 		if (throwLaneReturn) laneReturns++;
@@ -388,6 +408,7 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 				pocketId: capturedPocket,
 				seconds,
 				maxStaticSeconds: throwMaxStatic,
+				trayStaticSeconds: throwTrayStatic,
 				outOfBounds: throwOutOfBounds,
 				wallPass: throwWallPass,
 				laneReturn: throwLaneReturn,
@@ -421,6 +442,8 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 		missingPockets,
 		lost,
 		stuck,
+		trayStuck,
+		maxTrayStaticSeconds,
 		timedOut,
 		outOfBounds,
 		wallPasses,
@@ -439,6 +462,7 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 			missingPockets.length === 0 &&
 			lost === 0 &&
 			stuck === 0 &&
+			trayStuck === 0 &&
 			outOfBounds === 0 &&
 			wallPasses === 0 &&
 			laneReturns === 0 &&
@@ -466,6 +490,9 @@ export function formatSweepReport(report: SweepReport): string {
 	);
 	lines.push(
 		`異常: 未捕捉${report.lost} 詰まり${report.stuck} 盤外${report.outOfBounds} 壁抜け${report.wallPasses} レーン戻り${report.laneReturns}`
+	);
+	lines.push(
+		`受け皿: 2秒以上静止${report.trayStuck}件 最長静止${report.maxTrayStaticSeconds.toFixed(2)}s（帯 y>860）`
 	);
 	lines.push(
 		`進入x: 順位相関${report.spearman.toFixed(4)}（${report.spearmanSamples}投） 単調性違反${report.monotonicViolations}件 ` +

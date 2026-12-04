@@ -102,6 +102,10 @@ function wallSegments(board: Board): { id: string; a: Vec2; b: Vec2; half: numbe
 			for (const [a, b] of polylineSegments(element.shape.points)) {
 				segments.push({ id: element.id, a, b, half: element.shape.thickness / 2 });
 			}
+		} else if (element.shape.type === 'polygon') {
+			for (const [a, b] of polylineSegments(element.shape.points, true)) {
+				segments.push({ id: element.id, a, b, half: 0 });
+			}
 		}
 	}
 	return segments;

@@ -24,10 +24,6 @@ describe('ヘッドレス物理', () => {
 				captured = pocket.id;
 				break;
 			}
-			if (point.y > BOARD.trayCaptureY) {
-				captured = physics.nearestBottomPocket(point)?.id ?? null;
-				break;
-			}
 			if (point.y < 250) maxOut = true;
 		}
 		physics.remove(handle);
@@ -49,13 +45,65 @@ describe('ヘッドレス物理', () => {
 		closed.destroy();
 	});
 
-	test('底穴は受け皿の判定線より下の玉を必ず引き取る', async () => {
+	test('底穴の口に落ちた玉はその底穴で捕捉される（判定線を使わない）', async () => {
 		const physics = await createHeadlessBoard(BOARD, { tulipOpen: true });
-		const bottoms = bottomPockets(BOARD).map((pocket) => pocket.id);
-		for (const x of [140, 400, 760, 900, 1100, 1500]) {
-			const nearest = physics.nearestBottomPocket({ x, y: BOARD.trayCaptureY + 1 });
-			expect(nearest).not.toBeNull();
-			expect(bottoms).toContain(nearest?.id ?? '');
+		const fixedDt = BOARD.dimensions.fixedDt;
+		for (const pocket of bottomPockets(BOARD)) {
+			if (pocket.shape.type !== 'circle') continue;
+			// 上の列の穴（中穴・増玉穴）に触れない高さから落とす。
+			const handle = physics.dropBall({ x: pocket.shape.center.x + 20, y: pocket.shape.center.y - 70 });
+			let captured: string | null = null;
+			for (let step = 0; step < 480; step++) {
+				physics.step();
+				const hit = physics.pocketAt(physics.position(handle));
+				if (hit) {
+					captured = hit.id;
+					break;
+				}
+			}
+			physics.remove(handle);
+			expect(captured).toBe(pocket.id);
+			expect(fixedDt).toBeGreaterThan(0);
+		}
+		physics.destroy();
+	});
+
+	test('受け皿のV字の頂点に玉は止まらない（そのまま底穴へ転がる）', async () => {
+		const physics = await createHeadlessBoard(BOARD, { tulipOpen: true });
+		const fixedDt = BOARD.dimensions.fixedDt;
+		const dividers = BOARD.elements.filter(
+			(element) => element.id.startsWith('tray-divider-') && element.shape.type === 'polygon'
+		);
+		expect(dividers.length).toBeGreaterThan(0);
+
+		for (const divider of dividers) {
+			if (divider.shape.type !== 'polygon') continue;
+			const apex = divider.shape.points[0];
+			for (const dx of [0, 2, -2]) {
+				// 頂点の 70px 上から落とす（上の穴の口には触れない高さ）。
+				const handle = physics.dropBall({ x: apex.x + dx, y: apex.y - 70 });
+				let captured: string | null = null;
+				let staticRun = 0;
+				let maxStatic = 0;
+				for (let step = 0; step < 480; step++) {
+					physics.step();
+					const point = physics.position(handle);
+					const hit = physics.pocketAt(point);
+					if (physics.speed(handle) < 8) {
+						staticRun += fixedDt;
+						maxStatic = Math.max(maxStatic, staticRun);
+					} else {
+						staticRun = 0;
+					}
+					if (hit) {
+						captured = hit.id;
+						break;
+					}
+				}
+				physics.remove(handle);
+				expect(captured).not.toBeNull();
+				expect(maxStatic).toBeLessThan(2);
+			}
 		}
 		physics.destroy();
 	});

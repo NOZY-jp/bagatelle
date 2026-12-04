@@ -98,6 +98,13 @@ export function isFreePoint(
 			continue;
 		}
 
+		if (element.shape.type === 'polygon') {
+			// 受け皿の仕切りなど、面で塞ぐバリア。膨らませた形の外側だけが自由空間になる。
+			if (pointInPolygon(point, element.shape.points)) return false;
+			if (distancePointPolygonBoundary(point, element.shape.points) < ballRadius) return false;
+			continue;
+		}
+
 		if (element.shape.type === 'segment' || element.shape.type === 'polyline') {
 			const segments =
 				element.shape.type === 'segment'

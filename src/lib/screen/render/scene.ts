@@ -346,19 +346,11 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 			if (primitive.closed) g.closePath();
 			g.lineJoin = 'round';
 			g.lineCap = 'round';
-			if (primitive.style === 'tray') {
-				// V 字の受け皿。谷と底の間を薄い木色で塗って、溝として見せる。
-				const floor = board.dimensions.height - board.dimensions.commentaryHeight;
-				const first = primitive.points[0];
-				const last = primitive.points[primitive.points.length - 1];
-				g.beginPath();
-				g.moveTo(first.x, floor);
-				for (const point of primitive.points) g.lineTo(point.x, point.y);
-				g.lineTo(last.x, floor);
-				g.closePath();
-				g.fillStyle = 'rgba(139, 90, 43, 0.16)';
+			if (primitive.style === 'barrier') {
+				// 受け皿の仕切り。物理形状と同じ三角を木で塗り、真鍮の縁を付ける。
+				g.fillStyle = '#a9743a';
 				g.fill();
-				g.lineWidth = primitive.thickness;
+				g.lineWidth = 3;
 				g.strokeStyle = BRASS;
 				g.stroke();
 				continue;

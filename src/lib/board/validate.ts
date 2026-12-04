@@ -110,6 +110,11 @@ function wallClearance(board: Board, point: Vec2, radius: number): number {
 
 	for (const element of board.elements) {
 		if (element.kind !== 'wall') continue;
+		if (element.shape.type === 'polygon') {
+			const distance = distancePointPolygonBoundary(point, element.shape.points);
+			best = Math.min(best, pointInPolygon(point, element.shape.points) ? -radius : distance - radius);
+			continue;
+		}
 		const segments =
 			element.shape.type === 'segment'
 				? [[element.shape.from, element.shape.to] as [Vec2, Vec2]]
@@ -125,6 +130,40 @@ function wallClearance(board: Board, point: Vec2, radius: number): number {
 	}
 
 	return best;
+}
+
+/**
+ * 意図したバリア（受け皿の仕切りなど）が穴の口を塞いでいないか。
+ * 玉の中心が口の中心に置けること（玉半径以上離れていること）を要求する。
+ */
+function checkBarriers(board: Board): ValidationIssue[] {
+	const issues: ValidationIssue[] = [];
+	const { ballRadius } = board.dimensions;
+
+	for (const element of board.elements) {
+		if (element.kind !== 'wall' || !element.solid || element.shape.type !== 'polygon') continue;
+		for (const pocket of board.elements) {
+			if (pocket.kind !== 'pocket' && pocket.kind !== 'tulip') continue;
+			if (pocket.shape.type !== 'circle') continue;
+			const inside = pointInPolygon(pocket.shape.center, element.shape.points);
+			const gap = inside
+				? -pocket.shape.radius
+				: distancePointPolygonBoundary(pocket.shape.center, element.shape.points);
+			if (gap < ballRadius) {
+				issues.push(
+					issue(
+						'pocket-wall-clearance',
+						[pocket.id, element.id],
+						anchor(pocket),
+						`${pocket.id} の口が ${element.id} に塞がれている（口の中心まで ${round2(gap)}px、必要 ${ballRadius}px）`,
+						{ gap: round2(gap), required: ballRadius }
+					)
+				);
+			}
+		}
+	}
+
+	return issues;
 }
 
 /** 点から矩形までの距離（矩形の中なら 0）。 */
@@ -374,7 +413,12 @@ function checkLaunchPoint(board: Board): ValidationIssue[] {
 
 /** 静的検証だけ（到達性を含まない）。 */
 export function validateStatic(board: Board): ValidationIssue[] {
-	return [...checkPlacement(board, board.elements), ...checkPairs(board), ...checkLaunchPoint(board)];
+	return [
+		...checkPlacement(board, board.elements),
+		...checkPairs(board),
+		...checkLaunchPoint(board),
+		...checkBarriers(board)
+	];
 }
 
 export type ValidateOptions = {

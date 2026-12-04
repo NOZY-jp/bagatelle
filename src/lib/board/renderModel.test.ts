@@ -59,10 +59,20 @@ describe('描画モデル', () => {
 		}
 	});
 
-	test('受け皿は見た目だけの折れ線（物理形状を作らない）', () => {
-		const tray = BOARD.elements.find((element) => element.kind === 'tray');
-		expect(tray?.solid).toBe(false);
-		const primitive = toRenderModel(BOARD).primitives.find((p) => p.id === 'tray');
-		expect(primitive?.type).toBe('polyline');
+	test('受け皿の仕切りは物理形状で、描画は閉じた多角形', () => {
+		const dividers = BOARD.elements.filter(
+			(element) => element.id.startsWith('tray-divider-') && element.shape.type === 'polygon'
+		);
+		expect(dividers.length).toBeGreaterThan(0);
+		const model = toRenderModel(BOARD);
+		for (const divider of dividers) {
+			expect(divider.solid).toBe(true);
+			const primitive = model.primitives.find((p) => p.id === divider.id);
+			expect(primitive?.type).toBe('polyline');
+			if (primitive?.type === 'polyline') {
+				expect(primitive.closed).toBe(true);
+				expect(primitive.style).toBe('barrier');
+			}
+		}
 	});
 });

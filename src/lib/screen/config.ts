@@ -100,6 +100,7 @@ export type BoardLayout = {
 	pegRadius: number;
 	wallThickness: number;
 	gravityY: number;
+	gravityX: number;
 	/** 放出点（ワールド座標）。 */
 	launchPoint: Vec2;
 	launchVy: number;
@@ -132,6 +133,7 @@ export function createBoardLayout(board: Board = BOARD): BoardLayout {
 		pegRadius: board.dimensions.pegRadius,
 		wallThickness: board.dimensions.wallThickness,
 		gravityY: GRAVITY_Y,
+		gravityX: board.dimensions.gravityX,
 		launchPoint: toWorld(board.launch.point),
 		launchVy: -board.launch.vy,
 		minSpeed: board.launch.minSpeed,

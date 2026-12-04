@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { BOARD, LAYOUT, bottomPockets, buildBoard, pocketElements } from './data';
-import { pointInPolygon } from './geometry';
+import { BOARD, CLEARANCE, LAYOUT, bottomPockets, buildBoard, pocketElements } from './data';
+import { distancePointPolygonBoundary, pointInPolygon } from './geometry';
 
 describe('盤面データ', () => {
 	test('寸法は設計書（docs/game-design.md 4.2）のとおり', () => {
@@ -56,10 +56,45 @@ describe('盤面データ', () => {
 		}
 	});
 
-	test('受け皿の判定線は底穴の帯より上にある', () => {
-		for (const pocket of bottomPockets(BOARD)) {
-			if (pocket.shape.type !== 'circle') continue;
-			expect(BOARD.trayCaptureY).toBeLessThan(pocket.shape.center.y);
+	test('受け皿のV字の仕切りは物理形状で、穴の口を塞がない', () => {
+		const dividers = BOARD.elements.filter(
+			(element) => element.kind === 'wall' && element.shape.type === 'polygon'
+		);
+		// 穴と穴の間が 6 か所、両端の斜路が 2 か所。
+		expect(dividers).toHaveLength(bottomPockets(BOARD).length - 1 + 2);
+		for (const divider of dividers) {
+			expect(divider.solid).toBe(true);
+			expect(divider.shape.type).toBe('polygon');
+			if (divider.shape.type !== 'polygon') continue;
+			for (const pocket of bottomPockets(BOARD)) {
+				if (pocket.shape.type !== 'circle') continue;
+				expect(pointInPolygon(pocket.shape.center, divider.shape.points)).toBe(false);
+				expect(
+					distancePointPolygonBoundary(pocket.shape.center, divider.shape.points)
+				).toBeGreaterThanOrEqual(CLEARANCE.pocketToWall);
+			}
+		}
+	});
+
+	test('仕切りの頂点は底穴の口の中心より下で、斜面は45°以上', () => {
+		const bottom = bottomPockets(BOARD);
+		const dividers = BOARD.elements.filter(
+			(element) => element.id.startsWith('tray-divider-') && element.shape.type === 'polygon'
+		);
+		expect(dividers).toHaveLength(bottom.length - 1);
+		for (const divider of dividers) {
+			if (divider.shape.type !== 'polygon') continue;
+			const [apex, right, left] = divider.shape.points;
+			for (const pocket of bottom) {
+				if (pocket.shape.type !== 'circle') continue;
+				// 頂点（y が最も小さい点）は口の中心より下（y が大きい）。
+				expect(apex.y).toBeGreaterThan(pocket.shape.center.y);
+			}
+			const dx = Math.abs(right.x - apex.x);
+			const dy = right.y - apex.y;
+			expect((Math.atan2(dy, dx) * 180) / Math.PI).toBeGreaterThanOrEqual(45);
+			expect(left.y).toBe(right.y);
+			expect(left.x).toBeLessThan(apex.x);
 		}
 	});
 

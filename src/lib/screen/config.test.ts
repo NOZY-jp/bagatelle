@@ -68,6 +68,7 @@ describe('設計座標とワールド座標', () => {
 		expect(layout.pegs).toHaveLength(pegs.length);
 		expect(layout.ballRadius).toBe(BOARD.dimensions.ballRadius);
 		expect(layout.gravityY).toBe(-BOARD.dimensions.gravity);
+		expect(layout.gravityX).toBe(BOARD.dimensions.gravityX);
 		// 外周 + レーンの仕切り + フード
 		expect(layout.walls).toHaveLength(3);
 		expect(layout.walls[0]).toHaveLength(BOARD.bounds.length);

@@ -49,7 +49,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 
 	await RAPIER.init();
 
-	const world = new RAPIER.World({ x: 0, y: layout.gravityY, z: 0 });
+	const world = new RAPIER.World({ x: layout.gravityX, y: layout.gravityY, z: 0 });
 	world.timestep = FIXED_DT;
 
 	// Rapier の線速度の上限は 400 * lengthUnit。設計 px をそのまま使うため、
@@ -95,6 +95,23 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 	// 外周・アーチ・レーンの仕切りとフードは、すべて同じ壁として扱う
 	for (const line of walls) {
 		for (let i = 0; i < line.length - 1; i++) addSegment(line[i], line[i + 1]);
+	}
+
+	// 受け皿の仕切りのような面で塞ぐバリア。凸包の固定 body にする。
+	for (const element of layout.board.elements) {
+		if (element.kind !== 'wall' || !element.solid || element.shape.type !== 'polygon') continue;
+		const hull = RAPIER.ColliderDesc.convexHull(
+			new Float32Array(element.shape.points.flatMap((point) => [toWorld(point).x, toWorld(point).y, 0]))
+		);
+		if (!hull) continue;
+		const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+		world.createCollider(
+			hull
+				.setRestitution(RESTITUTION_WALL)
+				.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
+				.setFriction(0.05),
+			body
+		);
 	}
 
 	const bodies = new Map<number, RAPIER.RigidBody>();

@@ -65,6 +65,11 @@ export type BoardDimensions = {
 	wallThickness: number;
 	/** 設計座標での重力加速度（px/s²）。 */
 	gravity: number;
+	/**
+	 * 盤面の左右の傾きによる横方向の重力（px/s²、正で右）。
+	 * 0.13° 程度。玉が刃（受け皿の仕切り・釘）の頂点で静止しないための実機の傾き。
+	 */
+	gravityX: number;
 	/** 台の傾き（度）。重力はこの傾きの成分として与える。 */
 	tableTiltDeg: number;
 	/** 物理の固定刻み（秒）。 */
@@ -93,10 +98,5 @@ export type Board = {
 	 */
 	bounds: Vec2[];
 	launch: LaunchSpec;
-	/**
-	 * 受け皿の判定線。玉の中心がこの y を下回ったら、最も近い底穴に割り当てる。
-	 * 取りこぼしを出さないための最後の受け皿。
-	 */
-	trayCaptureY: number;
 	elements: BoardElement[];
 };
