@@ -20,11 +20,11 @@
 
 ## 3. データの流れ
 
-図は常駐 Node と SSE を使う構成。Vercel に載せる場合の取得経路は[実行環境](infra.md)を参照。
+図は常駐 Bun と SSE を使う構成。Vercel に載せる場合の取得経路は[実行環境](infra.md)を参照。
 
 ```mermaid
 flowchart LR
-  P["スマホ<br>発射台・投球状態"] -->|"発射 POST"| S["SvelteKit<br>権限・受付・中継"]
+  P["スマホ<br>発射台・投球状態"] -->|"発射 POST"| S["SvelteKit / Bun<br>権限・受付・中継"]
   S -->|"SSE で発射を通知"| D["運営スクリーン<br>Rapier + Three.js"]
   D -->|"玉を生成したことを通知"| S
   P -->|"自分の投球状態を確認"| S

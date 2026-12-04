@@ -18,10 +18,11 @@
 | 層 | 採用する方式 |
 | --- | --- |
 | アプリ | SvelteKit 3 |
+| サーバー実行・依存管理 | Bun 1.4 系。依存は `bun.lock` で固定 |
 | スクリーンの描画 | Three.js |
 | スクリーンの物理 | Rapier（`@dimforge/rapier3d-compat`） |
 | スマホの発射台 | 自前の簡易物理と Canvas 2D |
-| リアルタイム | 投球は HTTP POST。常駐 Node 案では画面に素の SSE（`text/event-stream`）で通知 |
+| リアルタイム | 投球は HTTP POST。常駐 Bun 構成では画面に素の SSE（`text/event-stream`）で通知 |
 | 参加 | QR から匿名参加。運営スクリーンは別途認証 |
 
 ## 設計方針
@@ -33,4 +34,4 @@
 
 ## 配備
 
-自宅サーバーに置く場合は、`adapter-node` で常駐する Node と名前付き Cloudflare Tunnel を使う案を優先する。Vercel を選ぶ場合は、常駐 Node のメモリ上にある配信状態を外に出す構成が必要。最終的な配備先と公開URLは未決定。 [構成と選定条件](docs/infra.md)
+自宅サーバーに置く場合は、`@sveltejs/adapter-bun` で常駐する Bun と名前付き Cloudflare Tunnel を使う案を優先する。Vercel を選ぶ場合は、`@sveltejs/adapter-vercel` で Bun ランタイムを指定し、投球状態を外部ストアで共有する。最終的な配備先と公開URLは未決定。 [構成と選定条件](docs/infra.md)
