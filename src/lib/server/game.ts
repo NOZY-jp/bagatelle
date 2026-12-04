@@ -32,6 +32,9 @@ import {
 	type PlayerCookieJar,
 	type PlayerView
 } from './player';
+import { currentBalls, commitBalls, resetBalances } from './balances';
+import { parsePlayerCookie, PLAYER_COOKIE } from './player';
+import { runExclusive } from './playerQueue';
 import { getThrow, publishThrow, settleExpiredThrows } from './throws';
 
 /** 投球 ID の形（UUID 相当。長さと文字だけを見る）。 */
@@ -89,9 +92,24 @@ export function payoutForPocket(pocketId: string, hot: boolean): number {
 	return Math.max(0, Math.trunc(payoutFor(pocket, hot ? element.id : null)));
 }
 
-/** 玉数の保留（払い出し・失効の返却）を Cookie に反映したプレイヤーを返す。 */
+/**
+ * いまのプレイヤー。玉数はプロセス内の正本（`balances.ts`）を読み、表に無ければ Cookie から戻す。
+ * Cookie は再起動をまたぐ控えで、稼働中は古い Cookie の値で上書きしない。
+ */
+function currentPlayer(jar: PlayerCookieJar): Player {
+	const cookiePlayer = loadPlayer(jar);
+	return { id: cookiePlayer.id, balls: currentBalls(cookiePlayer.id, cookiePlayer.balls) };
+}
+
+/** 玉数を確定する（正本と Cookie の両方）。 */
+function commitPlayer(jar: PlayerCookieJar, player: Player): Player {
+	const balls = commitBalls(player.id, player.balls);
+	return savePlayer(jar, { id: player.id, balls });
+}
+
+/** 玉数の保留（払い出し・失効の返却）を玉数へ反映したプレイヤーを返す。 */
 function syncPlayer(jar: PlayerCookieJar, now: number): Player {
-	const player = loadPlayer(jar);
+	const player = currentPlayer(jar);
 
 	// 画面が玉を出さなかった投球を失効させ、返却を保留へ入れる（同じ投球で 1 回だけ）。
 	for (const expired of settleExpiredThrows(now)) {
@@ -104,7 +122,7 @@ function syncPlayer(jar: PlayerCookieJar, now: number): Player {
 	const pending = takePending(player.id, now);
 	if (pending.gain === 0 && pending.refund === 0) return player;
 
-	return savePlayer(jar, addBalls(player, pending.gain + pending.refund));
+	return commitPlayer(jar, addBalls(player, pending.gain + pending.refund));
 }
 
 /**
@@ -145,7 +163,7 @@ export function requestThrow(
 		return { ok: false, code: 'no-balls', balls: 0 };
 	}
 
-	const spent = savePlayer(jar, spendBall(player));
+	const spent = commitPlayer(jar, spendBall(player));
 
 	publishThrow({
 		id: throwId,
@@ -178,7 +196,7 @@ export function resetPlayer(jar: PlayerCookieJar, now = Date.now()): ResetOutcom
 	const player = syncPlayer(jar, now);
 	if (player.balls > 0) return { ok: true, reset: false, balls: player.balls };
 
-	const refilled = savePlayer(jar, { id: player.id, balls: STARTING_BALLS });
+	const refilled = commitPlayer(jar, { id: player.id, balls: STARTING_BALLS });
 	return { ok: true, reset: true, balls: refilled.balls };
 }
 
@@ -207,14 +225,7 @@ export function acceptCapture(input: CaptureInput, now = Date.now()): CaptureOut
 	// 本文の `playerId` は画面の自己申告。食い違っても記録（受付時の ID）を正とする。
 
 	const payout = payoutForPocket(pocketId, input.hot === true);
-	const applied = addPendingPayoutOnce(
-		record.playerId,
-		throwId,
-		Math.trunc(ballId),
-		pocketId,
-		payout,
-		now
-	);
+	const applied = addPendingPayoutOnce(record.playerId, throwId, Math.trunc(ballId), payout, now);
 
 	if (applied.added > 0) recordOutcome(record.playerId, throwId, `+${payoutSpeech(applied.added)}`, now);
 	else if (!applied.duplicate) recordOutcome(record.playerId, throwId, payoutSpeech(0), now);
@@ -222,7 +233,36 @@ export function acceptCapture(input: CaptureInput, now = Date.now()): CaptureOut
 	return { ok: true, added: applied.added, duplicate: applied.duplicate, playerId: record.playerId };
 }
 
-/** テスト用: 保留と履歴をすべて空にする。 */
+/**
+ * Cookie を読み書きする API を、プレイヤー単位で直列化して実行する。
+ *
+ * 電話は 1 秒ごとの `GET /api/me` と投球の `POST /api/throw` を並行に送る。同じプレイヤーの
+ * 処理が交差すると保留の消費と Cookie の書き込みが入れ替わるため、`/api/me`・`/api/throw`・
+ * `/api/reset`・`/api/capture` をここに通す。Cookie がまだ無い（初回）ときは直列化する相手が
+ * いないのでそのまま実行する。
+ */
+export async function withPlayer<T>(
+	jar: PlayerCookieJar,
+	run: () => T | Promise<T>
+): Promise<T> {
+	const id = parsePlayerCookie(jar.get(PLAYER_COOKIE))?.id;
+	if (!id) return run();
+	return runExclusive(id, run);
+}
+
+/** 捕捉を、宛先プレイヤー単位で直列化して受理する（`/api/capture` 用）。 */
+export async function acceptCaptureExclusive(
+	input: CaptureInput,
+	now = Date.now()
+): Promise<CaptureOutcome> {
+	const throwId = typeof input.throwId === 'string' ? input.throwId.trim() : '';
+	const playerId = THROW_ID_PATTERN.test(throwId) ? getThrow(throwId, now)?.playerId : undefined;
+	if (!playerId) return acceptCapture(input, now);
+	return runExclusive(playerId, () => acceptCapture(input, now));
+}
+
+/** テスト用: 保留・履歴・玉数の正本をすべて空にする。 */
 export function resetGame(): void {
 	resetBallStore();
+	resetBalances();
 }

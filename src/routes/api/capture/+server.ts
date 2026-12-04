@@ -1,5 +1,5 @@
 import type { RequestHandler } from './$types';
-import { acceptCapture } from '../../../lib/server/game';
+import { acceptCaptureExclusive } from '../../../lib/server/game';
 import { jsonResponse } from '../../../lib/server/json';
 
 /**
@@ -19,7 +19,8 @@ export const POST: RequestHandler = async ({ request }) => {
 		return jsonResponse({ ok: false, error: 'JSON が不正です' }, 400);
 	}
 
-	const result = acceptCapture(body);
+	// 宛先プレイヤー単位で直列化する（同じ玉の再送が二重に加算されないように）。
+	const result = await acceptCaptureExclusive(body);
 	return jsonResponse({
 		ok: result.ok,
 		added: result.added,

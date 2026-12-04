@@ -1,5 +1,5 @@
 import type { RequestHandler } from './$types';
-import { pollPlayer } from '../../../lib/server/game';
+import { pollPlayer, withPlayer } from '../../../lib/server/game';
 import { jsonResponse } from '../../../lib/server/json';
 
 /**
@@ -10,7 +10,8 @@ import { jsonResponse } from '../../../lib/server/json';
  * 保留の払い出しと失効の返却を Cookie の玉数に足し、Cookie を更新してから返す。
  * `recent` は直近 3 投の結果（新しい順）。
  */
-export const GET: RequestHandler = ({ cookies }) => {
-	const state = pollPlayer(cookies);
+export const GET: RequestHandler = async ({ cookies }) => {
+	// 投球（/api/throw）と同じプレイヤーの処理を直列化してから読む。
+	const state = await withPlayer(cookies, () => pollPlayer(cookies));
 	return jsonResponse(state);
 };

@@ -5,12 +5,19 @@
  * `pending[playerId]` に溜めておき、電話の `/api/me` が来たときにまとめて玉数へ足す。
  * 逆に、10 秒たっても玉が出なかった投球の返却も同じ保留に入れて、`/api/me` で戻す。
  *
- * すべてメモリだけ。サーバー再起動で数球消えるのは許容（§9.2）。**無制限には増やさない**:
- * 60 秒で捨て、キーの数にも上限を置く。
+ * すべてメモリだけ。サーバー再起動で数球消えるのは許容（§9.2）。**無制限には増やさない**が、
+ * 成立した払い出し（保留の残高）は**時間では捨てない**。電話が 60 秒以上ポーリングしなくても、
+ * 次に `/api/me` が来たときに受け取れる。捨てるのは次の 2 つだけ:
+ *
+ *   - 捕捉の冪等キー（同じ捕捉の再送を見分けるためだけの記録。60 秒で十分）
+ *   - 保留を持つプレイヤーが上限を超えたとき（古い順＝最後に触っていない順に追い出す）
  */
 
-/** 保留と冪等キーの寿命（ms）。 */
-export const PENDING_TTL_MS = 60_000;
+/** 冪等キーの寿命（ms）。保留の残高には使わない。 */
+export const IDEMPOTENCY_TTL_MS = 60_000;
+
+/** 電話に見せる「直近の結果」の寿命（ms）。表示だけなので 60 秒で消えてよい。 */
+export const RECENT_TTL_MS = 60_000;
 
 /** 冪等キーの上限（超えたら古い順に捨てる）。 */
 export const MAX_IDEMPOTENCY_KEYS = 500;
@@ -43,14 +50,12 @@ const pending = new Map<string, PendingBalls>();
 const idempotency = new Map<string, number>();
 const recent = new Map<string, RecentOutcome[]>();
 
-/** 捕捉の再送を見分けるキー。`playerId`＋`throwId`＋`ballId`＋`pocketId`。 */
-export function captureKey(
-	playerId: string,
-	throwId: string,
-	ballId: number,
-	pocketId: string
-): string {
-	return `capture|${playerId}|${throwId}|${ballId}|${pocketId}`;
+/**
+ * 捕捉の再送を見分けるキー。`playerId`＋`throwId`＋`ballId`。
+ * **穴 ID は入れない**: 1 つの玉は 1 回しか払い出さない。同じ玉を別の穴で送り直しても加算しない。
+ */
+export function captureKey(playerId: string, throwId: string, ballId: number): string {
+	return `capture|${playerId}|${throwId}|${ballId}`;
 }
 
 /** 失効の返却を見分けるキー。同じ投球で 2 回戻さない。 */
@@ -75,25 +80,25 @@ function remember(key: string, now: number): void {
 
 function pruneIdempotency(now: number): void {
 	for (const [key, at] of idempotency) {
-		if (idempotency.size <= MAX_IDEMPOTENCY_KEYS && now - at < PENDING_TTL_MS) continue;
+		if (idempotency.size <= MAX_IDEMPOTENCY_KEYS && now - at < IDEMPOTENCY_TTL_MS) continue;
 		idempotency.delete(key);
 	}
 }
 
 /**
- * 捕捉の払い出しを、同じ捕捉で 1 回だけ保留に足す（冪等）。
- * 同じ `playerId`＋`throwId`＋`ballId`＋`pocketId` の再送は 0 を返す。
+ * 捕捉の払い出しを、同じ玉で 1 回だけ保留に足す（冪等）。
+ * 同じ `playerId`＋`throwId`＋`ballId` の再送は、穴 ID が違っても 0 を返す。
+ * 払い出しの額は最初に受理したときの `payout`（呼び出し側が穴から計算した値）で決まる。
  */
 export function addPendingPayoutOnce(
 	playerId: string,
 	throwId: string,
 	ballId: number,
-	pocketId: string,
 	payout: number,
 	now = Date.now()
 ): { added: number; duplicate: boolean } {
 	if (payout <= 0) return { added: 0, duplicate: false };
-	if (seen(captureKey(playerId, throwId, ballId, pocketId), now)) {
+	if (seen(captureKey(playerId, throwId, ballId), now)) {
 		return { added: 0, duplicate: true };
 	}
 	addPending(playerId, { gain: payout, refund: 0 }, now);
@@ -114,18 +119,25 @@ function addPending(
 ): void {
 	const current = pending.get(playerId);
 	const entry = current ?? { gain: 0, refund: 0, at: now };
+	// 挿入順を「最後に触った順」に更新する（上限を超えたとき古い順に追い出す）。
+	pending.delete(playerId);
 	pending.set(playerId, {
 		gain: entry.gain + delta.gain,
 		refund: entry.refund + delta.refund,
 		at: now
 	});
-	prunePending(now);
+	evictOldestPending();
 }
 
-function prunePending(now: number): void {
-	for (const [playerId, entry] of pending) {
-		if (pending.size <= MAX_PENDING_PLAYERS && now - entry.at < PENDING_TTL_MS) continue;
-		pending.delete(playerId);
+/**
+ * 保留の残高は時間で捨てない。上限を超えたときだけ、最後に触っていないプレイヤーから追い出す。
+ * 追い出しはサーバー再起動と同じ扱い（その払い出しは失われる。§9.2 で許容）。
+ */
+function evictOldestPending(): void {
+	while (pending.size > MAX_PENDING_PLAYERS) {
+		const oldest = pending.keys().next();
+		if (oldest.done) break;
+		pending.delete(oldest.value);
 	}
 }
 
@@ -134,7 +146,7 @@ export function takePending(
 	playerId: string,
 	now = Date.now()
 ): { gain: number; refund: number } {
-	prunePending(now);
+	void now;
 	const entry = pending.get(playerId);
 	pending.delete(playerId);
 	return { gain: entry?.gain ?? 0, refund: entry?.refund ?? 0 };
@@ -158,7 +170,7 @@ function pruneRecent(now: number): void {
 			recent.delete(playerId);
 			continue;
 		}
-		const fresh = list.filter((entry) => now - entry.at < PENDING_TTL_MS).slice(0, MAX_RECENT);
+		const fresh = list.filter((entry) => now - entry.at < RECENT_TTL_MS).slice(0, MAX_RECENT);
 		if (fresh.length === 0) recent.delete(playerId);
 		else if (fresh.length !== list.length) recent.set(playerId, fresh);
 	}

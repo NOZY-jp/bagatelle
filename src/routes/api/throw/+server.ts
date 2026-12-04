@@ -1,6 +1,6 @@
 import type { RequestHandler } from './$types';
 import { jsonResponse } from '../../../lib/server/json';
-import { requestThrow } from '../../../lib/server/game';
+import { requestThrow, withPlayer } from '../../../lib/server/game';
 
 /**
  * 電話の投球（§9.2）。玉数を 1 減らして Cookie を更新し、SSE で画面へ配る。
@@ -18,10 +18,13 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 		return jsonResponse({ ok: false, error: 'JSON が不正です' }, 400);
 	}
 
-	const result = requestThrow(cookies, {
-		throwId: typeof body.throwId === 'string' ? body.throwId : '',
-		power: Number(body.power)
-	});
+	// 同じプレイヤーの `/api/me` と交差しないよう、Cookie の読み書きを直列化する。
+	const result = await withPlayer(cookies, () =>
+		requestThrow(cookies, {
+			throwId: typeof body.throwId === 'string' ? body.throwId : '',
+			power: Number(body.power)
+		})
+	);
 
 	if (!result.ok) {
 		if (result.code === 'no-balls') {

@@ -1,5 +1,5 @@
 import type { RequestHandler } from './$types';
-import { resetPlayer } from '../../../lib/server/game';
+import { resetPlayer, withPlayer } from '../../../lib/server/game';
 import { jsonResponse } from '../../../lib/server/json';
 
 /**
@@ -9,7 +9,7 @@ import { jsonResponse } from '../../../lib/server/json';
  *
  * 玉数が残っているうちに呼ばれても増やさない（補充で無限に遊べないようにする）。
  */
-export const POST: RequestHandler = ({ cookies }) => {
-	const result = resetPlayer(cookies);
+export const POST: RequestHandler = async ({ cookies }) => {
+	const result = await withPlayer(cookies, () => resetPlayer(cookies));
 	return jsonResponse(result);
 };

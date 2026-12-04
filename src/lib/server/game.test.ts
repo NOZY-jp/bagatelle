@@ -7,7 +7,8 @@ import {
 	pollPlayer,
 	requestThrow,
 	resetGame,
-	resetPlayer
+	resetPlayer,
+	withPlayer
 } from './game';
 import { markSpawned, resetThrows, subscribeToThrows, THROW_TIMEOUT_MS, type Throw } from './throws';
 
@@ -146,6 +147,25 @@ describe('捕捉と払い出し（§9.3）', () => {
 		expect(pollPlayer(jar, at(4000)).balls).toBe(10);
 	});
 
+	test('同じ玉を別の穴 ID で送り直しても加算しない（冪等キーは穴を含まない）', () => {
+		requestThrow(jar, { throwId: newThrowId(25), power: 0.5 }, at(0));
+		const throwId = newThrowId(25);
+
+		const first = acceptCapture({ throwId, ballId: 1, pocketId: 'pocket-mid-1', hot: false }, at(1000));
+		const second = acceptCapture(
+			{ throwId, ballId: 1, pocketId: 'pocket-bonus-left', hot: false },
+			at(1100)
+		);
+		const third = acceptCapture({ throwId, ballId: 1, pocketId: 'pocket-bonus-right', hot: false }, at(1200));
+
+		expect(first.added).toBe(1);
+		expect(second.added).toBe(0);
+		expect(second.duplicate).toBe(true);
+		expect(third.added).toBe(0);
+		// 投球1個から払い出されるのは 1 球だけ（10 - 1 + 1）
+		expect(pollPlayer(jar, at(2000)).balls).toBe(10);
+	});
+
 	test('同じ捕捉の再送は加算しない（冪等）', () => {
 		requestThrow(jar, { throwId: newThrowId(21), power: 0.5 }, at(0));
 		const input = {
@@ -202,7 +222,7 @@ describe('捕捉と払い出し（§9.3）', () => {
 		expect(pollPlayer(jar, at(1000)).balls).toBe(10);
 	});
 
-	test('払い出しの保留は 60 秒で捨て、無限に増えない', () => {
+	test('保留の払い出しは時間で消えない（60 秒放置しても /api/me で受け取れる）', () => {
 		requestThrow(jar, { throwId: newThrowId(24), power: 0.5 }, at(0));
 		markSpawned(newThrowId(24));
 		acceptCapture(
@@ -210,8 +230,61 @@ describe('捕捉と払い出し（§9.3）', () => {
 			at(1000)
 		);
 
-		// 61 秒後に初めてポーリングしたら、古い保留は捨てている（玉は増えない）
-		expect(pollPlayer(jar, at(61_000)).balls).toBe(9);
+		// 電話が 61 秒ポーリングしなくても、成立した払い出しは残る（設計 §9.2 の受取まで保持）。
+		expect(pollPlayer(jar, at(61_000)).balls).toBe(10);
+		// もっと放置しても同じ。
+		expect(pollPlayer(jar, at(600_000)).balls).toBe(10);
+		// 受け取ったあとは 0 に戻る（二重に増えない）。
+		expect(pollPlayer(jar, at(601_000)).balls).toBe(10);
+	});
+});
+
+describe('並行リクエスト（§9.2 の read-modify-write）', () => {
+	test('並行した /api/me と /api/throw で玉数が消えない（同じ古い Cookie から始めても 9）', async () => {
+		// 9 球 + 保留 +1 の状態を作る。
+		const thrown = requestThrow(jar, { throwId: newThrowId(900), power: 0.5 }, at(0));
+		expect(thrown.ok && thrown.balls).toBe(9);
+		markSpawned(newThrowId(900));
+		acceptCapture(
+			{ throwId: newThrowId(900), ballId: 1, pocketId: 'pocket-mid-1', hot: false },
+			at(1000)
+		);
+
+		// 同じ（古い）Cookie を持つ 2 つのリクエスト。電話の 1 秒ポーリングと投球はこの形で並ぶ。
+		const stale = jar.read(PLAYER_COOKIE);
+		expect(stale).toContain(':9');
+		const jarMe = createTestJar({ [PLAYER_COOKIE]: stale ?? '' });
+		const jarThrow = createTestJar({ [PLAYER_COOKIE]: stale ?? '' });
+
+		const [me, next] = await Promise.all([
+			withPlayer(jarMe, () => pollPlayer(jarMe, at(2000))),
+			withPlayer(jarThrow, () =>
+				requestThrow(jarThrow, { throwId: newThrowId(901), power: 0.5 }, at(2000))
+			)
+		]);
+
+		expect(me.balls).toBeGreaterThanOrEqual(8);
+		expect(next.ok).toBe(true);
+		// 保留 +1 と投球 -1 が両方効いて、最後は必ず 9（10 - 1 + 1 - 1）。
+		expect(pollPlayer(jarMe, at(3000)).balls).toBe(9);
+		expect(pollPlayer(jarThrow, at(3000)).balls).toBe(9);
+	});
+
+	test('同じ投球 ID の並行再送でも二重に減らない', async () => {
+		const throwId = newThrowId(910);
+		const jarA = createTestJar();
+		const base = loadPlayer(jarA);
+		const cookie = jarA.read(PLAYER_COOKIE) ?? '';
+		void base;
+
+		const jarB = createTestJar({ [PLAYER_COOKIE]: cookie });
+		const [a, b] = await Promise.all([
+			withPlayer(jarA, () => requestThrow(jarA, { throwId, power: 0.5 }, at(0))),
+			withPlayer(jarB, () => requestThrow(jarB, { throwId, power: 0.5 }, at(0)))
+		]);
+
+		expect(a.ok && b.ok).toBe(true);
+		expect(pollPlayer(jarA, at(1000)).balls).toBe(9);
 	});
 });
 
