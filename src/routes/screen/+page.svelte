@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { createPegLayout } from '../../lib/screen/config';
+	import { createBoardLayout } from '../../lib/screen/config';
 
 	let canvas: HTMLCanvasElement | undefined = $state();
 	let count = $state(0);
+	let received = $state(0);
+	let connected = $state(false);
 	let status: 'loading' | 'ready' | 'error' = $state('loading');
 	let message = $state('');
 
@@ -29,9 +31,10 @@
 				if (disposed) return;
 
 				const start = viewport();
-				const pegs = createPegLayout(start.width, start.height);
-				const scene = createBoardScene(element, pegs, start);
-				const world = await createBoardWorld(pegs);
+				const layout = createBoardLayout(start.width, start.height);
+
+				const scene = createBoardScene(element, layout, start);
+				const world = await createBoardWorld(layout);
 				if (disposed) {
 					scene.destroy();
 					world.destroy();
@@ -48,6 +51,30 @@
 
 				const observer = new ResizeObserver(() => scene.resize(viewport()));
 				observer.observe(element);
+
+				// サーバーからの投球を SSE で受ける
+				const source = new EventSource('/api/stream');
+				source.addEventListener('open', () => {
+					connected = true;
+				});
+				source.addEventListener('error', () => {
+					connected = false;
+				});
+				const onThrow = (event: MessageEvent<string>) => {
+					try {
+						const data = JSON.parse(event.data) as {
+							power: number;
+							angle: number;
+							randomness?: number;
+						};
+						world.launch(data.power, data.angle, data.randomness ?? 0);
+						received += 1;
+						count = world.ballCount();
+					} catch {
+						// 壊れたイベントは捨てる
+					}
+				};
+				source.addEventListener('throw', onThrow);
 
 				let frame = 0;
 				let last = performance.now();
@@ -74,6 +101,7 @@
 				cleanup = () => {
 					cancelAnimationFrame(frame);
 					observer.disconnect();
+					source.close();
 					element.removeEventListener('pointerdown', onPointerDown);
 					world.destroy();
 					scene.destroy();
@@ -99,8 +127,11 @@
 	<canvas bind:this={canvas}></canvas>
 
 	<div class="hud">
-		<p class="hint">クリックした位置から玉が落ちます</p>
+		<p class="hint">クリックで玉を落とす / スマホから投球できます</p>
 		<p class="count" data-testid="ball-count">玉 {count} 個</p>
+		<p class="count" data-testid="throw-count">
+			受信 {received} 件 / {connected ? '接続中' : '未接続'}
+		</p>
 	</div>
 
 	{#if status !== 'ready'}
@@ -118,7 +149,7 @@
 	.board {
 		position: fixed;
 		inset: 0;
-		background: #0b0e14;
+		background: #ffffff;
 		overflow: hidden;
 	}
 
@@ -136,7 +167,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
-		color: #c9d1e0;
+		color: #2b2b2b;
 		font: 14px/1.5 system-ui, sans-serif;
 		pointer-events: none;
 	}
@@ -156,8 +187,8 @@
 		inset: 0;
 		display: grid;
 		place-items: center;
-		color: #c9d1e0;
+		color: #2b2b2b;
 		font: 15px/1.6 system-ui, sans-serif;
-		background: rgba(11, 14, 20, 0.85);
+		background: rgba(255, 255, 255, 0.85);
 	}
 </style>

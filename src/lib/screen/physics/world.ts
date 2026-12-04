@@ -4,16 +4,16 @@
  */
 import RAPIER from '@dimforge/rapier3d-compat';
 import {
-	BALL_RADIUS,
+	applyThrowSpread,
 	FIXED_DT,
-	GRAVITY_Y,
 	MAX_BALLS,
 	MAX_FRAME_DT,
 	MAX_SUBSTEPS,
-	PEG_RADIUS,
 	RESTITUTION_BALL,
 	RESTITUTION_PEG,
+	RESTITUTION_WALL,
 	SPAWN_SPREAD,
+	type BoardLayout,
 	type Vec2
 } from '../config';
 
@@ -21,6 +21,11 @@ export type BallState = { id: number; x: number; y: number };
 
 export type BoardWorld = {
 	spawn(x: number, y: number): BallState | null;
+	/**
+	 * 画面右下のレーンから投球する。power は 0..1、angle は 0 = 真上、正で左向き（ラジアン）。
+	 * randomness は 0..1 で、1 のとき角度 ±14°・強さ ±15% のぶれを加える。
+	 */
+	launch(power: number, angle: number, randomness?: number): BallState | null;
 	step(dt: number): void;
 	cull(width: number, height: number): void;
 	balls(): BallState[];
@@ -28,10 +33,12 @@ export type BoardWorld = {
 	destroy(): void;
 };
 
-export async function createBoardWorld(pegs: Vec2[]): Promise<BoardWorld> {
+export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld> {
+	const { pegs, walls, ballRadius, pegRadius, wallThickness } = layout;
+
 	await RAPIER.init();
 
-	const world = new RAPIER.World({ x: 0, y: GRAVITY_Y, z: 0 });
+	const world = new RAPIER.World({ x: 0, y: layout.gravityY, z: 0 });
 	world.timestep = FIXED_DT;
 
 	// Rapier の線速度の上限は 400 * lengthUnit。盤面をピクセル座標で扱うため、
@@ -39,23 +46,51 @@ export async function createBoardWorld(pegs: Vec2[]): Promise<BoardWorld> {
 	// 既定（1）のままだと速度が 400 px/s で頭打ちになり、重力が効かず慣性も出ない。
 	world.integrationParameters.lengthUnit = 100;
 
+	/** 2 点間を細い直方体でつないで固定の壁にする。 */
+	function addSegment(from: Vec2, to: Vec2) {
+		const dx = to.x - from.x;
+		const dy = to.y - from.y;
+		const length = Math.hypot(dx, dy);
+		if (length === 0) return;
+
+		const angle = Math.atan2(dy, dx);
+		const body = world.createRigidBody(
+			RAPIER.RigidBodyDesc.fixed()
+				.setTranslation((from.x + to.x) / 2, (from.y + to.y) / 2, 0)
+				.setRotation({ x: 0, y: 0, z: Math.sin(angle / 2), w: Math.cos(angle / 2) })
+		);
+		world.createCollider(
+			RAPIER.ColliderDesc.cuboid(length / 2, wallThickness / 2, wallThickness / 2)
+				.setRestitution(RESTITUTION_WALL)
+				// Min 合成にして、玉側の反発係数に引き上げられないようにする
+				.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
+				.setFriction(0.05),
+			body
+		);
+	}
+
 	for (const peg of pegs) {
 		const body = world.createRigidBody(
 			RAPIER.RigidBodyDesc.fixed().setTranslation(peg.x, peg.y, 0)
 		);
 		world.createCollider(
-			RAPIER.ColliderDesc.ball(PEG_RADIUS)
+			RAPIER.ColliderDesc.ball(pegRadius)
 				.setRestitution(RESTITUTION_PEG)
 				.setFriction(0.05),
 			body
 		);
 	}
 
+	// 外周・天井のアーチ・縦レールはすべて同じ壁として扱う
+	for (const line of walls) {
+		for (let i = 0; i < line.length - 1; i++) addSegment(line[i], line[i + 1]);
+	}
+
 	const bodies = new Map<number, RAPIER.RigidBody>();
 	let nextId = 1;
 	let accumulator = 0;
 
-	function spawn(x: number, y: number): BallState | null {
+	function addBall(x: number, y: number, vx: number, vy: number): BallState | null {
 		if (bodies.size >= MAX_BALLS) return null;
 
 		const id = nextId++;
@@ -68,16 +103,32 @@ export async function createBoardWorld(pegs: Vec2[]): Promise<BoardWorld> {
 				.setLinearDamping(0.05)
 		);
 		world.createCollider(
-			RAPIER.ColliderDesc.ball(BALL_RADIUS)
+			RAPIER.ColliderDesc.ball(ballRadius)
 				.setRestitution(RESTITUTION_BALL)
 				.setFriction(0.05),
 			body
 		);
 
-		body.setLinvel({ x: (Math.random() - 0.5) * SPAWN_SPREAD, y: 0, z: 0 }, true);
+		body.setLinvel({ x: vx, y: vy, z: 0 }, true);
 
 		bodies.set(id, body);
 		return { id, x, y };
+	}
+
+	function spawn(x: number, y: number): BallState | null {
+		return addBall(x, y, (Math.random() - 0.5) * SPAWN_SPREAD, 0);
+	}
+
+	function launch(power: number, angle: number, randomness = 0): BallState | null {
+		const x = layout.track.start.x;
+		const y = layout.track.start.y;
+
+		// ぶれ幅は randomness に比例させる（0 なら今までどおり一定）
+		const jittered = applyThrowSpread(power, angle, randomness);
+		const speed = layout.launchSpeed * jittered.power;
+
+		// angle = 0 で真上、正の値で左へ
+		return addBall(x, y, -Math.sin(jittered.angle) * speed, Math.cos(jittered.angle) * speed);
 	}
 
 	function step(dt: number) {
@@ -97,7 +148,7 @@ export async function createBoardWorld(pegs: Vec2[]): Promise<BoardWorld> {
 
 	/** 盤面の外に出た玉を取り除く。 */
 	function cull(width: number, height: number) {
-		const margin = BALL_RADIUS * 4;
+		const margin = ballRadius * 4;
 		const left = -width / 2 - margin;
 		const right = width / 2 + margin;
 		const bottom = -height / 2 - margin;
@@ -123,6 +174,7 @@ export async function createBoardWorld(pegs: Vec2[]): Promise<BoardWorld> {
 
 	return {
 		spawn,
+		launch,
 		step,
 		cull,
 		balls,
