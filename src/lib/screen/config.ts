@@ -5,8 +5,8 @@
 
 export type Vec2 = { x: number; y: number };
 
-export const BALL_RADIUS = 20;
-export const PEG_RADIUS = 9;
+export const BALL_RADIUS = 30;
+export const PEG_RADIUS = 12;
 
 /** 重力（px/s²）。 */
 export const GRAVITY_Y = -2600;
