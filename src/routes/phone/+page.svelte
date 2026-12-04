@@ -3,6 +3,7 @@
 
 	let angleDeg = $state(10);
 	let powerPct = $state(70);
+	let randomPct = $state(0);
 	let status = $state('向きと強さを決めて、下の面をタップしてください');
 	let busy = $state(false);
 	let sent = $state(0);
@@ -11,7 +12,11 @@
 		if (busy) return;
 		busy = true;
 		try {
-			const result = await fire({ angle: (angleDeg * Math.PI) / 180, power: powerPct / 100 });
+			const result = await fire({
+				angle: (angleDeg * Math.PI) / 180,
+				power: powerPct / 100,
+				randomness: randomPct / 100
+			});
 			sent += 1;
 			status = `送信しました（#${result.id}）`;
 		} catch (error) {
@@ -56,6 +61,22 @@
 			/>
 			<output>{powerPct}%</output>
 		</label>
+
+		<label class="row">
+			<span>ぶれ</span>
+			<input
+				type="range"
+				min="0"
+				max="100"
+				step="1"
+				bind:value={randomPct}
+				data-testid="randomness"
+			/>
+			<output>{randomPct}%</output>
+		</label>
+		<p class="note" data-testid="randomness-note">
+			ぶれ {randomPct}%（100% で角度 ±14°・強さ ±15%）
+		</p>
 	</div>
 
 	<button class="fire" onclick={launch} disabled={busy} data-testid="fire">
@@ -112,6 +133,12 @@
 	.row output {
 		text-align: right;
 		font-variant-numeric: tabular-nums;
+	}
+
+	.note {
+		margin: 0;
+		font-size: 13px;
+		opacity: 0.6;
 	}
 
 	input[type='range'] {

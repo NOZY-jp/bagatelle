@@ -3,6 +3,10 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
+	// ngrok 経由で一時公開するときに Host ヘッダーで弾かれないようにする
+	server: {
+		allowedHosts: ['.ngrok-free.app', '.ngrok-free.dev', '.ngrok.app', '.ngrok.io']
+	},
 	plugins: [
 		sveltekit({
 			// /phone から /screen へ投球を送るために remote function（command）を使う

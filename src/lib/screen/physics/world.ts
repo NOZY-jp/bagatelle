@@ -4,6 +4,7 @@
  */
 import RAPIER from '@dimforge/rapier3d-compat';
 import {
+	applyThrowSpread,
 	FIXED_DT,
 	MAX_BALLS,
 	MAX_FRAME_DT,
@@ -20,8 +21,11 @@ export type BallState = { id: number; x: number; y: number };
 
 export type BoardWorld = {
 	spawn(x: number, y: number): BallState | null;
-	/** 画面右下のレーンから投球する。power は 0..1、angle は 0 = 真上、正で左向き（ラジアン）。 */
-	launch(power: number, angle: number): BallState | null;
+	/**
+	 * 画面右下のレーンから投球する。power は 0..1、angle は 0 = 真上、正で左向き（ラジアン）。
+	 * randomness は 0..1 で、1 のとき角度 ±14°・強さ ±15% のぶれを加える。
+	 */
+	launch(power: number, angle: number, randomness?: number): BallState | null;
 	step(dt: number): void;
 	cull(width: number, height: number): void;
 	balls(): BallState[];
@@ -58,6 +62,8 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		world.createCollider(
 			RAPIER.ColliderDesc.cuboid(length / 2, wallThickness / 2, wallThickness / 2)
 				.setRestitution(RESTITUTION_WALL)
+				// Min 合成にして、玉側の反発係数に引き上げられないようにする
+				.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
 				.setFriction(0.05),
 			body
 		);
@@ -113,13 +119,16 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		return addBall(x, y, (Math.random() - 0.5) * SPAWN_SPREAD, 0);
 	}
 
-	function launch(power: number, angle: number): BallState | null {
+	function launch(power: number, angle: number, randomness = 0): BallState | null {
 		const x = layout.track.start.x;
 		const y = layout.track.start.y;
-		const speed = layout.launchSpeed * Math.min(Math.max(power, 0), 1);
+
+		// ぶれ幅は randomness に比例させる（0 なら今までどおり一定）
+		const jittered = applyThrowSpread(power, angle, randomness);
+		const speed = layout.launchSpeed * jittered.power;
 
 		// angle = 0 で真上、正の値で左へ
-		return addBall(x, y, -Math.sin(angle) * speed, Math.cos(angle) * speed);
+		return addBall(x, y, -Math.sin(jittered.angle) * speed, Math.cos(jittered.angle) * speed);
 	}
 
 	function step(dt: number) {

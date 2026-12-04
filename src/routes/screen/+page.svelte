@@ -62,8 +62,12 @@
 				});
 				const onThrow = (event: MessageEvent<string>) => {
 					try {
-						const data = JSON.parse(event.data) as { power: number; angle: number };
-						world.launch(data.power, data.angle);
+						const data = JSON.parse(event.data) as {
+							power: number;
+							angle: number;
+							randomness?: number;
+						};
+						world.launch(data.power, data.angle, data.randomness ?? 0);
 						received += 1;
 						count = world.ballCount();
 					} catch {

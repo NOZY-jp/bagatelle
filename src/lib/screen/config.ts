@@ -13,12 +13,18 @@ export const DESIGN_WIDTH = 1920;
 export const DESIGN_HEIGHT = 1080;
 
 /** 図面上の寸法。 */
-export const BALL_RADIUS_DESIGN = 30;
+export const BALL_RADIUS_DESIGN = 45;
 export const PEG_RADIUS_DESIGN = 9;
 export const WALL_THICKNESS_DESIGN = 16;
 
-/** 重力（図面座標での px/s²）。画面サイズに比例させる。 */
-export const GRAVITY_Y = -2600;
+/** 台の傾き（度）。盤面は垂直ではなく、この角度だけ傾いた台として扱う。 */
+export const TABLE_TILT_DEG = 30;
+
+/**
+ * 重力（図面座標での px/s²）。画面サイズに比例させる。
+ * 傾いた台上の加速度は g·sin(傾き) なので、鉛直の 2600 に sin(傾き) を掛ける。
+ */
+export const GRAVITY_Y = -2600 * Math.sin((TABLE_TILT_DEG * Math.PI) / 180);
 
 /** 物理の固定刻み。 */
 export const FIXED_DT = 1 / 120;
@@ -33,15 +39,48 @@ export const MAX_FRAME_DT = 0.2;
 export const MAX_BALLS = 300;
 
 /**
- * 反発係数。Rapier の合成規則は平均なので、玉と壁の実効値は
- * (RESTITUTION_BALL + RESTITUTION_WALL) / 2 = 0.3 になる。
+ * 反発係数。Rapier は既定で 2 つの係数の平均を取るが、壁は Min で合成しているので
+ * 玉と壁の実効値は min(0.2, 0) = 0 になる（跳ね返らず、沿って滑る）。
  */
-export const RESTITUTION_BALL = 0.4;
-export const RESTITUTION_WALL = 0.2;
+export const RESTITUTION_BALL = 0.2;
+export const RESTITUTION_WALL = 0;
 export const RESTITUTION_PEG = 0.5;
 
 /** 強さ 1 のときの初速（図面座標での px/s）。 */
 export const LAUNCH_SPEED = 2600;
+
+/** 発射角の上限（ラジアン）。0 = 真上、正で左向き。 */
+export const MAX_LAUNCH_ANGLE = Math.PI / 2;
+
+/**
+ * 投球のぶれ幅。`randomness` 0..1 を掛けて使う。1 のとき角度は ±14°、強さは ±15%。
+ * `/phone` のスライダーで 0 にすれば今までどおりの一定の投球になる。
+ */
+export const THROW_ANGLE_JITTER = (14 * Math.PI) / 180;
+export const THROW_POWER_JITTER = 0.15;
+
+export const MIN_LAUNCH_POWER = 0.05;
+
+/**
+ * 投球の強さと角度にぶれを加え、盤面の範囲に丸める。
+ * randomness 0 なら引数をそのまま返す（乱数は呼ばない）。
+ */
+export function applyThrowSpread(
+	power: number,
+	angle: number,
+	randomness: number,
+	random: () => number = Math.random
+): { power: number; angle: number } {
+	const spread = Math.min(Math.max(Number.isFinite(randomness) ? randomness : 0, 0), 1);
+
+	const jitterAngle = spread > 0 ? (random() * 2 - 1) * spread * THROW_ANGLE_JITTER : 0;
+	const jitterPower = spread > 0 ? (random() * 2 - 1) * spread * THROW_POWER_JITTER : 0;
+
+	return {
+		angle: Math.min(Math.max(angle + jitterAngle, 0), MAX_LAUNCH_ANGLE),
+		power: Math.min(Math.max(power + jitterPower, MIN_LAUNCH_POWER), 1)
+	};
+}
 
 /** クリックで落とすときの横方向の初期速度の幅（px/s）。 */
 export const SPAWN_SPREAD = 40;
@@ -51,29 +90,21 @@ type Cubic = { from: Vec2; c1: Vec2; c2: Vec2; to: Vec2 };
 
 /**
  * 天井のアーチ（Figma の Ellipse 2）。
- * 中央 x=1218 の頂点から右壁 x=1912 / y=604.5 へ下る。
+ * 中央 x=1320 の頂点から右壁 x=1912 / y=600 へ下る（半径 592 の四分円）。
  */
 const RIGHT_CEILING: Cubic[] = [
-	{ from: { x: 1218, y: 8 }, c1: { x: 1309.29, y: 8 }, c2: { x: 1399.66, y: 23.4843 }, to: { x: 1483.96, y: 53.5495 } },
-	{ from: { x: 1483.96, y: 53.5495 }, c1: { x: 1568.25, y: 83.6147 }, c2: { x: 1644.77, y: 127.658 }, to: { x: 1709.17, y: 183.116 } },
-	{ from: { x: 1709.17, y: 183.116 }, c1: { x: 1773.57, y: 238.572 }, c2: { x: 1824.58, y: 304.342 }, to: { x: 1859.35, y: 376.635 } },
-	{ from: { x: 1859.35, y: 376.635 }, c1: { x: 1894.13, y: 448.923 }, c2: { x: 1912, y: 526.347 }, to: { x: 1912, y: 604.5 } }
+	{ from: { x: 1320, y: 8 }, c1: { x: 1397.74, y: 8 }, c2: { x: 1474.72, y: 23.3123 }, to: { x: 1546.55, y: 53.063 } },
+	{ from: { x: 1546.55, y: 53.063 }, c1: { x: 1618.37, y: 82.8137 }, c2: { x: 1683.63, y: 126.42 }, to: { x: 1738.61, y: 181.392 } },
+	{ from: { x: 1738.61, y: 181.392 }, c1: { x: 1793.58, y: 236.365 }, c2: { x: 1837.19, y: 301.626 }, to: { x: 1866.94, y: 373.451 } },
+	{ from: { x: 1866.94, y: 373.451 }, c1: { x: 1896.69, y: 445.276 }, c2: { x: 1912, y: 522.257 }, to: { x: 1912, y: 600 } }
 ];
 
-/** 天井のアーチ（Figma の Ellipse 70）。中央 x=695 から左壁へ下る。 */
+/** 天井のアーチ（Figma の Ellipse 70）。中央 x=600 から左壁 x=8 / y=600 へ下る。 */
 const LEFT_CEILING: Cubic[] = [
-	{ from: { x: 695.001, y: 8 }, c1: { x: 603.711, y: 8 }, c2: { x: 513.336, y: 23.4843 }, to: { x: 429.045, y: 53.5495 } },
-	{ from: { x: 429.045, y: 53.5495 }, c1: { x: 344.754, y: 83.6147 }, c2: { x: 268.235, y: 127.658 }, to: { x: 203.832, y: 183.116 } },
-	{ from: { x: 203.832, y: 183.116 }, c1: { x: 139.431, y: 238.572 }, c2: { x: 88.4206, y: 304.342 }, to: { x: 53.646, y: 376.635 } },
-	{ from: { x: 53.646, y: 376.635 }, c1: { x: 18.874, y: 448.923 }, c2: { x: 1, y: 526.347 }, to: { x: 1, y: 604.5 } }
-];
-
-/**
- * 右の内側ガイド（Figma の Ellipse 4）。
- * 天井から縦レールの上端 (1778, 605) へつながり、玉が発射レーンへ戻るのを防ぐ。
- */
-const INNER_GUIDE: Cubic[] = [
-	{ from: { x: 1712.77, y: 395.455 }, c1: { x: 1755.55, y: 459.261 }, c2: { x: 1778, y: 531.527 }, to: { x: 1778, y: 605 } }
+	{ from: { x: 600.001, y: 8 }, c1: { x: 522.259, y: 8 }, c2: { x: 445.277, y: 23.3123 }, to: { x: 373.452, y: 53.063 } },
+	{ from: { x: 373.452, y: 53.063 }, c1: { x: 301.627, y: 82.8137 }, c2: { x: 236.366, y: 126.42 }, to: { x: 181.393, y: 181.392 } },
+	{ from: { x: 181.393, y: 181.392 }, c1: { x: 126.421, y: 236.365 }, c2: { x: 82.8143, y: 301.626 }, to: { x: 53.0634, y: 373.451 } },
+	{ from: { x: 53.0634, y: 373.451 }, c1: { x: 23.3126, y: 445.276 }, c2: { x: 8, y: 522.257 }, to: { x: 8, y: 600 } }
 ];
 
 /** Figma の円（釘）。重複していた円は 1 つにまとめてある。 */
@@ -159,8 +190,7 @@ export function createBoardLayout(width: number, height: number): BoardLayout {
 		walls: [
 			...WALLS_DESIGN.map(([from, to]) => [toWorld(from), toWorld(to)]),
 			sampleCubics(RIGHT_CEILING).map(toWorld),
-			sampleCubics(LEFT_CEILING).map(toWorld),
-			sampleCubics(INNER_GUIDE).map(toWorld)
+			sampleCubics(LEFT_CEILING).map(toWorld)
 		],
 		track: { start: toWorld(TRACK_DESIGN) }
 	};
