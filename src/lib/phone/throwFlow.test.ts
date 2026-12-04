@@ -41,6 +41,23 @@ describe('投球状態の遷移（電話）', () => {
 		expect(update.main).toBe('success');
 	});
 
+	test('連続するポーリングで、失効の後に成功へ戻らない', () => {
+		// 1 回目で失効、2 回目は別の投球が成功。主表示は 2 回目で「成功」に変わるが、
+		// 失効した投球が結果欄に残り、その回の主表示が失効だったことを取り違えない。
+		const first = applyThrowStatuses(['a', 'b'], { a: 'expired' });
+		expect(first.main).toBe('expired');
+		expect(first.remaining).toEqual(['b']);
+
+		const second = applyThrowStatuses(first.remaining, { b: 'spawned' });
+		expect(second.main).toBe('success');
+		expect(second.events).toEqual([{ id: 'b', result: 'spawned' }]);
+
+		// 2 回目の応答に a: expired が再び現れても、保留に無いので状態を戻さない。
+		const third = applyThrowStatuses(second.remaining, { a: 'expired' });
+		expect(third.main).toBe('none');
+		expect(third.remaining).toEqual([]);
+	});
+
 	test('保留が空なら何も起きない', () => {
 		const update = applyThrowStatuses([], { a: 'expired' });
 		expect(update.remaining).toEqual([]);
