@@ -8,6 +8,7 @@ import {
 	FIXED_DT,
 	GRAVITY_Y,
 	MAX_BALLS,
+	MAX_FRAME_DT,
 	MAX_SUBSTEPS,
 	PEG_RADIUS,
 	RESTITUTION_BALL,
@@ -33,6 +34,11 @@ export async function createBoardWorld(pegs: Vec2[]): Promise<BoardWorld> {
 	const world = new RAPIER.World({ x: 0, y: GRAVITY_Y, z: 0 });
 	world.timestep = FIXED_DT;
 
+	// Rapier の線速度の上限は 400 * lengthUnit。盤面をピクセル座標で扱うため、
+	// 1 単位 = 100 と宣言して上限を 40000 px/s に上げる。
+	// 既定（1）のままだと速度が 400 px/s で頭打ちになり、重力が効かず慣性も出ない。
+	world.integrationParameters.lengthUnit = 100;
+
 	for (const peg of pegs) {
 		const body = world.createRigidBody(
 			RAPIER.RigidBodyDesc.fixed().setTranslation(peg.x, peg.y, 0)
@@ -40,7 +46,7 @@ export async function createBoardWorld(pegs: Vec2[]): Promise<BoardWorld> {
 		world.createCollider(
 			RAPIER.ColliderDesc.ball(PEG_RADIUS)
 				.setRestitution(RESTITUTION_PEG)
-				.setFriction(0.2),
+				.setFriction(0.05),
 			body
 		);
 	}
@@ -75,9 +81,10 @@ export async function createBoardWorld(pegs: Vec2[]): Promise<BoardWorld> {
 	}
 
 	function step(dt: number) {
-		// タブが裏に回ったときの巨大な dt で暴れないように切る
-		accumulator += Math.min(dt, 0.1);
+		// 経過時間は 0.2 秒で切る（タブ復帰時の暴走を防ぐ）
+		accumulator += Math.min(Math.max(dt, 0), MAX_FRAME_DT);
 
+		// 重いフレームでも実時間に追いつくまで回す。上限に達したら残りは捨てる
 		let steps = 0;
 		while (accumulator >= FIXED_DT && steps < MAX_SUBSTEPS) {
 			world.step();

@@ -5,8 +5,8 @@
 
 export type Vec2 = { x: number; y: number };
 
-export const BALL_RADIUS = 12;
-export const PEG_RADIUS = 7;
+export const BALL_RADIUS = 20;
+export const PEG_RADIUS = 9;
 
 /** 重力（px/s²）。 */
 export const GRAVITY_Y = -2600;
@@ -14,8 +14,11 @@ export const GRAVITY_Y = -2600;
 /** 物理の固定刻み。 */
 export const FIXED_DT = 1 / 120;
 
-/** 1 フレームで進める物理ステップの上限（重いときに破綻させない）。 */
-export const MAX_SUBSTEPS = 6;
+/** 1 フレームで進める物理ステップの上限。0.2 秒ぶんまで追いつけるようにする。 */
+export const MAX_SUBSTEPS = 24;
+
+/** 1 フレームで受け付ける経過時間の上限（タブ復帰時の暴走を防ぐ）。 */
+export const MAX_FRAME_DT = 0.2;
 
 /** 同時に存在できる玉の上限。 */
 export const MAX_BALLS = 300;
