@@ -42,8 +42,6 @@ export type HeadlessBoard = {
 	position(handle: BallHandle): Vec2;
 	/** 玉の速さ（px/s）。 */
 	speed(handle: BallHandle): number;
-	/** 玉を少しだけ揺らす（静止の解除）。 */
-	nudge(handle: BallHandle, impulse: Vec2): void;
 	remove(handle: BallHandle): void;
 	/** その座標で玉の中心が穴の口の内側に入っている穴。 */
 	pocketAt(point: Vec2): BoardElement | null;
@@ -239,10 +237,6 @@ export async function createHeadlessBoard(
 		return Math.hypot(velocity.x, velocity.y);
 	}
 
-	function nudge(handle: BallHandle, impulse: Vec2) {
-		handle.body.applyImpulse({ x: impulse.x, y: impulse.y, z: 0 }, true);
-	}
-
 	function remove(handle: BallHandle) {
 		world.removeRigidBody(handle.body);
 		balls.delete(handle);
@@ -285,7 +279,6 @@ export async function createHeadlessBoard(
 		step,
 		position,
 		speed,
-		nudge,
 		remove,
 		pocketAt,
 		nearestBottomPocket,

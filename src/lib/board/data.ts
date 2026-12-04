@@ -130,45 +130,45 @@ export type LayoutSpec = {
 };
 
 /**
- * 実盤面の配置。座標は検証器と掃引の実測で決めた（scripts/sweep.ts）。
- * 帯（y）を共有する要素どうしは横に並べ、帯をまたぐ要素は縦の間隔で規則を満たす。
+ * 実盤面の配置。
  *
- * 設計書 4.1 は釘を 4 列（y=400/540/680/820）としているが、この盤面では 2 列にした。
- * 放出点 (1640, 460) から左へ飛ぶ玉の通り道は上から下への斜めの帯になり、
- * 上側の列に釘を密に置くと玉がすぐ右へ跳ね返されて右端に溜まる（掃引で実測）。
- * 通過帯に置く釘を絞り、代わりに風車で散らす形にして、全穴へ届くようにしている。
- * 4 列に戻す場合はこの LAYOUT を変えて `bun test` と `bun run test:sweep` で確かめる（#12）。
+ * 釘は設計書 4.1 の 4 列（y=400/540/680/820、横 148、stagger 74）。最上列は
+ * 浅いアーチの内側に入る範囲だけになる（アーチが低い左右の端は置けない）。
+ * 穴の座標は検証器と掃引の実測で決めた（scripts/sweep.ts）。
+ * 座標を動かしたら `bun test`（静的検証・到達性）と `bun run test:sweep`（500 投）で確かめる。
  */
 export const LAYOUT: LayoutSpec = {
 	pegRows: [
-		{ y: 560, firstX: 130, count: 11 },
-		{ y: 680, firstX: 204, count: 10 }
+		{ y: 400, firstX: 812, count: 3 },
+		{ y: 540, firstX: 130, count: 11 },
+		{ y: 680, firstX: 204, count: 10 },
+		{ y: 820, firstX: 130, count: 11 }
 	],
 	pegSpacing: 148,
 	windmills: [
-		{ id: 'windmill-left', x: 380, y: 560 },
-		{ id: 'windmill-right', x: 1350, y: 560 }
+		{ id: 'windmill-left', x: 100, y: 620 },
+		{ id: 'windmill-right', x: 1650, y: 620 }
 	],
 	windmillRadius: 65,
 	tulip: { id: 'tulip-center', x: 780, y: 700, radius: 70 },
 	pockets: [
-		// 増玉穴（+2）。左右の奥。
-		{ id: 'pocket-bonus-left', x: 360, y: 765, radius: 60, payout: 2, role: 'bonus' },
-		{ id: 'pocket-bonus-right', x: 960, y: 765, radius: 60, payout: 2, role: 'bonus' },
 		// 中穴（+1）。当たり穴はこのうち 1 つ（#14）。
-		{ id: 'pocket-mid-1', x: 520, y: 765, radius: 54, payout: 1, role: 'mid' },
-		{ id: 'pocket-mid-2', x: 1120, y: 765, radius: 54, payout: 1, role: 'mid' },
-		{ id: 'pocket-mid-3', x: 1280, y: 765, radius: 54, payout: 1, role: 'mid' },
-		{ id: 'pocket-mid-4', x: 1460, y: 765, radius: 54, payout: 1, role: 'mid' },
-		// 底穴（受け皿）。中央だけ +1 球。
-		{ id: 'pocket-bottom-1', x: 140, y: 925, radius: 56, payout: 0, role: 'bottom' },
-		{ id: 'pocket-bottom-2', x: 333, y: 925, radius: 56, payout: 0, role: 'bottom' },
-		{ id: 'pocket-bottom-3', x: 566, y: 925, radius: 56, payout: 0, role: 'bottom' },
-		{ id: 'pocket-bottom-4', x: 759, y: 925, radius: 56, payout: 0, role: 'bottom' },
-		{ id: 'pocket-bottom-center', x: 912, y: 925, radius: 56, payout: 1, role: 'bottom' },
-		{ id: 'pocket-bottom-5', x: 1065, y: 925, radius: 56, payout: 0, role: 'bottom' },
-		{ id: 'pocket-bottom-6', x: 1298, y: 925, radius: 56, payout: 0, role: 'bottom' }
-	]
+		{ id: 'pocket-mid-1', x: 200, y: 765, radius: 54, payout: 1, role: 'mid' },
+		{ id: 'pocket-mid-2', x: 520, y: 765, radius: 54, payout: 1, role: 'mid' },
+		{ id: 'pocket-mid-3', x: 1250, y: 765, radius: 54, payout: 1, role: 'mid' },
+		{ id: 'pocket-mid-4', x: 1450, y: 765, radius: 54, payout: 1, role: 'mid' },
+		// 増玉穴（+2）。
+		{ id: 'pocket-bonus-left', x: 360, y: 765, radius: 60, payout: 2, role: 'bonus' },
+		{ id: 'pocket-bonus-right', x: 1040, y: 765, radius: 60, payout: 2, role: 'bonus' },
+		// 底穴（受け皿）。中央だけ +1 球。受け皿の穴は意図して隣り合う（間隔 112px）。
+		{ id: 'pocket-bottom-1', x: 760, y: 925, radius: 56, payout: 0, role: 'bottom' },
+		{ id: 'pocket-bottom-center', x: 872, y: 925, radius: 56, payout: 1, role: 'bottom' },
+		{ id: 'pocket-bottom-2', x: 984, y: 925, radius: 56, payout: 0, role: 'bottom' },
+		{ id: 'pocket-bottom-3', x: 1096, y: 925, radius: 56, payout: 0, role: 'bottom' },
+		{ id: 'pocket-bottom-4', x: 1208, y: 925, radius: 56, payout: 0, role: 'bottom' },
+		{ id: 'pocket-bottom-5', x: 1320, y: 925, radius: 56, payout: 0, role: 'bottom' },
+		{ id: 'pocket-bottom-6', x: 1432, y: 925, radius: 56, payout: 0, role: 'bottom' }
+		]
 };
 
 /** チューリップも含めた穴の一覧。 */

@@ -4,8 +4,11 @@
  * パワーを 0〜100% で均等にサンプリングして投球し、穴ごとの入球数と異常
  * （盤外・壁抜け・レーン戻り・静止・未捕捉）を数える。DOM を使わない。
  *
- * 乱数は発射のばらつき（速度 ±1%、放出位置 ±2px）にだけ使い、穴の判定には使わない。
+ * 乱数は発射のばらつき（速度 ±0.2%、放出位置 ±0.5px）にだけ使い、穴の判定には使わない。
  * シードを固定すれば同じ結果になる。
+ *
+ * 静止の判定には救済（自動ナッジ）を入れない。玉が止まったままなら、それは
+ * 盤面か物理の欠陥として `stuck` に数える。
  */
 import { distancePointPolygonBoundary, pointInPolygon } from '../../board/geometry';
 import type { Board, Vec2 } from '../../board/types';
@@ -26,11 +29,28 @@ export type SweepOptions = {
 	keepThrows?: boolean;
 };
 
+/**
+ * 進入 x の単調性で、これ以下の逆行は発射のぶれとして無視する（px）。
+ * ぶれ（速度 ±0.2%、放出位置 ±0.5px）は進入 x で最大 ±3.6px、隣り合うパワーの差は約 0.7px。
+ * これより大きい逆行は、パワーと進入位置の対応が崩れている。
+ */
+const MONOTONIC_TOLERANCE = 6;
+
+/** 進入線は釘に触れ得る高さより、これだけ上で測る（px）。 */
+const ENTRY_MARGIN = 10;
+
 export type SweepThrow = {
 	index: number;
 	power: number;
-	/** 釘の列に入る前の x 座標。 */
+	/**
+	 * 釘の列に入る前の進入 x（最初の釘の列の手前の線を横切った x。補間値）。
+	 * 全投で取れる（除外しない）。
+	 */
 	entryX: number | null;
+	/** 最初に釘へ触れた x（診断用。列の隙間を抜けた投球では大きく左へ飛ぶ）。 */
+	firstContactX: number | null;
+	/** 最初に触れた相手。 */
+	firstContact: 'peg' | 'other' | 'none';
 	pocketId: string | null;
 	seconds: number;
 	maxStaticSeconds: number;
@@ -47,18 +67,25 @@ export type SweepReport = {
 	captures: Record<string, number>;
 	missingPockets: string[];
 	lost: number;
+	/** 8 秒以上動かなかった投球の数（ナッジなし）。 */
 	stuck: number;
 	timedOut: number;
 	outOfBounds: number;
 	wallPasses: number;
 	laneReturns: number;
-	/** パワーと進入 x の順位相関（-1 に近いほど単調）。 */
-	/** パワーと進入 x の順位相関。釘の列の手前で役物に触れなかった投球だけで測る。 */
+	/** パワーと進入 x の順位相関（全投の実測値。-1 に近いほど単調）。 */
 	spearman: number;
-	/** 順位相関に使った投球数。 */
+	/** 相関に使った投球数（進入 x が取れた投球）。 */
 	spearmanSamples: number;
-	/** 自動ナッジを入れた回数（詰まりの兆候）。 */
-	nudges: number;
+	/** パワー順の隣接で、進入 x が tolerance を超えて右へ戻った回数。 */
+	monotonicViolations: number;
+	/** 進入線より前に釘・役物へ触れた投球（進入 x の測定が汚れている）。 */
+	earlyContacts: number;
+	/** 最初に釘へ触れた x の順位相関と違反件数（診断用。合否には使わない）。 */
+	firstContactSpearman: number;
+	firstContactViolations: number;
+	/** パワー帯ごとの進入 x の中央値（弱 0-33% / 中 33-67% / 強 67-100%）。 */
+	bandMedians: { weak: number | null; mid: number | null; strong: number | null };
 	meanSeconds: number;
 	maxStaticSeconds: number;
 	ok: boolean;
@@ -71,8 +98,6 @@ const DEFAULT_MAX_SECONDS = 10;
 const DEFAULT_STATIC_LIMIT = 8;
 /** これ以下の速さが続いたら「止まっている」とみなす（px/s）。 */
 const STILL_SPEED = 8;
-/** 止まってからこの秒数で自動ナッジ（設計上の救済）。 */
-const NUDGE_AFTER = 1;
 
 /** 再現性のある乱数（mulberry32）。 */
 export function createRandom(seed: number): () => number {
@@ -121,6 +146,14 @@ export function spearman(a: number[], b: number[]): number {
 	return num / Math.sqrt(da * db);
 }
 
+/** 中央値。 */
+export function median(values: number[]): number | null {
+	if (values.length === 0) return null;
+	const sorted = [...values].sort((a, b) => a - b);
+	const middle = Math.floor(sorted.length / 2);
+	return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
+}
+
 /** 玉の中心が壁の内側に入り込んでいないか（壁抜けの検出）。 */
 function checkContainment(board: Board, point: Vec2): { outOfBounds: boolean; wallPass: boolean } {
 	const { ballRadius, wallThickness } = board.dimensions;
@@ -142,6 +175,36 @@ function insideLane(board: Board, point: Vec2): boolean {
 }
 
 /**
+ * 線分 from→to が円（center, radius）に入る最初の位置を返す。
+ * すでに内側なら t=0。円に入らなければ null。
+ */
+function segmentCircleEntry(
+	from: Vec2,
+	to: Vec2,
+	center: Vec2,
+	radius: number
+): { t: number; at: Vec2 } | null {
+	const dx = to.x - from.x;
+	const dy = to.y - from.y;
+	const fx = from.x - center.x;
+	const fy = from.y - center.y;
+	const a = dx * dx + dy * dy;
+	const c = fx * fx + fy * fy - radius * radius;
+
+	if (c <= 0) return { t: 0, at: { ...from } };
+	if (a < 1e-9) return null;
+
+	const b = 2 * (fx * dx + fy * dy);
+	const discriminant = b * b - 4 * a * c;
+	if (discriminant < 0) return null;
+
+	const root = Math.sqrt(discriminant);
+	const t = (-b - root) / (2 * a);
+	if (t < 0 || t > 1) return null;
+	return { t, at: { x: from.x + dx * t, y: from.y + dy * t } };
+}
+
+/**
  * 掃引する。`throws` 投ぶんパワーを均等に割り当てる。
  */
 export async function runSweep(board: Board, options: SweepOptions = {}): Promise<SweepReport> {
@@ -152,24 +215,29 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 	const tulipOpen = options.tulipOpen ?? true;
 	const keepThrows = options.keepThrows ?? true;
 
-	const pegs = board.elements.filter((element) => element.kind === 'peg' && element.shape.type === 'circle');
-	const firstPegY = pegs.length
-		? Math.min(...pegs.map((element) => (element.shape.type === 'circle' ? element.shape.center.y : Infinity)))
-		: board.trayCaptureY;
-	const entryY = firstPegY - board.dimensions.pegRadius - board.dimensions.ballRadius;
+	const { pegRadius, ballRadius, fixedDt } = board.dimensions;
+	const contactDistance = pegRadius + ballRadius;
 
-	// 釘の列に入る前に玉を弾く役物（風車の掃過円）。進入 x の単調性は、
-	// ここに触れずに釘の列へ入った投球だけで測る（発射そのものの性質を見るため）。
+	const pegCenters = board.elements
+		.filter((element) => element.kind === 'peg' && element.shape.type === 'circle')
+		.map((element) => (element.shape.type === 'circle' ? { ...element.shape.center } : { x: 0, y: 0 }));
+
+	// 進入線 = 放出点より下で最初に来る釘の列の、玉の中心が触れる高さ。
+	// この線より上には釘も役物も無い（設計の配置がそれを保証し、掃引が earlyContacts で検査する）。
+	const rowsBelow = [...new Set(pegCenters.filter((peg) => peg.y > board.launch.point.y).map((peg) => peg.y))].sort(
+		(a, b) => a - b
+	);
+	// 最初の列の「触れ得る高さ」よりさらに上で測る。ここなら必ず自由飛行で、
+	// 釘に触れた後の跳ね返りで進入 x が汚れない。
+	const entryY =
+		rowsBelow.length > 0 ? rowsBelow[0] - contactDistance - ENTRY_MARGIN : board.trayCaptureY;
+
+	// 可動役物（風車の掃過円）。進入線より前に触れたら測定が汚れるので数える。
 	const sweepers = board.elements
 		.filter((element) => element.motion.type === 'rotate' && element.shape.type === 'circle')
 		.map((element) => ({
 			center: element.shape.type === 'circle' ? element.shape.center : { x: 0, y: 0 },
-			radius:
-				element.motion.type === 'rotate'
-					? element.motion.sweepRadius
-					: element.shape.type === 'circle'
-						? element.shape.radius
-						: 0
+			radius: element.motion.type === 'rotate' ? element.motion.sweepRadius : 0
 		}));
 
 	const random = createRandom(seed);
@@ -182,65 +250,84 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 	for (const pocket of pockets) captures[pocket.id] = 0;
 
 	const details: SweepThrow[] = [];
+	const powers: number[] = [];
+	const entryXs: number[] = [];
+	const firstContactPowers: number[] = [];
+	const firstContactXs: number[] = [];
 	let lost = 0;
 	let stuck = 0;
 	let timedOut = 0;
 	let outOfBounds = 0;
 	let wallPasses = 0;
 	let laneReturns = 0;
-	const cleanPowers: number[] = [];
-	const cleanEntryXs: number[] = [];
+	let earlyContacts = 0;
 	let totalSeconds = 0;
 	let maxStaticSeconds = 0;
-	let nudgeCount = 0;
 
-	const maxSteps = Math.round(maxSeconds / board.dimensions.fixedDt);
+	const maxSteps = Math.round(maxSeconds / fixedDt);
 
 	for (let index = 0; index < throws; index++) {
 		const power = (index + 0.5) / throws;
 		physics.resetWindmills();
-		// ぶれは発射だけに与える（速度 ±0.3%、放出位置 ±1px）。穴の判定には使わない。
+		// ぶれは発射だけに与える（速度 ±0.2%、放出位置 ±0.5px）。穴の判定には使わない。
 		const handle = physics.throwBall(power, {
-			speedScale: 1 + (random() * 2 - 1) * 0.003,
-			dy: (random() * 2 - 1) * 1
+			speedScale: 1 + (random() * 2 - 1) * 0.002,
+			dy: (random() * 2 - 1) * 0.5
 		});
 
 		let capturedPocket: string | null = null;
 		let entryX: number | null = null;
+		let firstContactX: number | null = null;
+		let firstContact: SweepThrow['firstContact'] = 'none';
+		let throwEarly = false;
 		let steps = 0;
 		let staticRun = 0;
-		let entryDeflected = false;
 		let throwMaxStatic = 0;
 		let throwWallPass = false;
 		let throwOutOfBounds = false;
 		let throwLaneReturn = false;
-
-		let previous: Vec2 | null = null;
+		let previous: Vec2 = physics.position(handle);
 
 		while (steps < maxSteps) {
 			physics.step();
 			steps++;
 			const point = physics.position(handle);
 
-			if (entryX === null) {
-				for (const sweeper of sweepers) {
-					const d = Math.hypot(point.x - sweeper.center.x, point.y - sweeper.center.y);
-					if (d <= sweeper.radius + board.dimensions.ballRadius + 2) entryDeflected = true;
+			if (firstContactX === null) {
+				// 釘への最初の接触（線分と円の交差で厳密に求める）。
+				let best: { t: number; at: Vec2 } | null = null;
+				for (const peg of pegCenters) {
+					const hit = segmentCircleEntry(previous, point, peg, contactDistance);
+					if (hit && (!best || hit.t < best.t)) best = hit;
 				}
-				if (point.y >= entryY) {
-					// 1 ステップの刻み（最大 12.5px）を補間して進入 x を求める。
-					entryX =
-						previous && point.y !== previous.y
-							? previous.x + ((point.x - previous.x) * (entryY - previous.y)) / (point.y - previous.y)
-							: point.x;
+				// 進入線より前に触れたら、進入 x の測定が汚れている（自由飛行でない）。
+				if (best) {
+					firstContactX = best.at.x;
+					firstContact = 'peg';
+					if (entryX === null) throwEarly = true;
+				} else {
+					for (const sweeper of sweepers) {
+						const hit = segmentCircleEntry(previous, point, sweeper.center, sweeper.radius + ballRadius);
+						if (hit) {
+							firstContact = 'other';
+							if (entryX === null) throwEarly = true;
+							break;
+						}
+					}
 				}
+			}
+
+			if (entryX === null && previous.y < entryY && point.y >= entryY) {
+				const span = point.y - previous.y;
+				const t = span > 1e-9 ? (entryY - previous.y) / span : 1;
+				entryX = previous.x + (point.x - previous.x) * t;
 			}
 
 			const done = checkContainment(board, point);
 			if (done.outOfBounds) throwOutOfBounds = true;
 			if (done.wallPass) throwWallPass = true;
 
-			if (steps / 120 > 0.3 && insideLane(board, point)) throwLaneReturn = true;
+			if (steps * fixedDt > 0.3 && insideLane(board, point)) throwLaneReturn = true;
 
 			const pocket = physics.pocketAt(point);
 			if (pocket) {
@@ -258,36 +345,37 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 			previous = point;
 
 			if (physics.speed(handle) < STILL_SPEED) {
-				staticRun += board.dimensions.fixedDt;
+				staticRun += fixedDt;
 				throwMaxStatic = Math.max(throwMaxStatic, staticRun);
-				if (staticRun > NUDGE_AFTER) {
-					// 自動ナッジ（設計 4.4-9 の救済）。乱数は使わない。
-					physics.nudge(handle, { x: (random() * 2 - 1) * 900, y: 1400 });
-					nudgeCount++;
-					staticRun = 0;
-				}
 			} else {
 				staticRun = 0;
 			}
 		}
 
-		const seconds = steps * board.dimensions.fixedDt;
+		const seconds = steps * fixedDt;
 		physics.remove(handle);
 
-		const isTimedOut = capturedPocket === null;
-		if (isTimedOut) lost++;
-		timedOut += isTimedOut ? 1 : 0;
+		if (capturedPocket === null) {
+			lost++;
+			timedOut++;
+		}
 		if (throwMaxStatic >= staticLimit) stuck++;
 		if (throwOutOfBounds) outOfBounds++;
 		if (throwWallPass) wallPasses++;
 		if (throwLaneReturn) laneReturns++;
+		if (throwEarly) earlyContacts++;
 
 		if (capturedPocket) captures[capturedPocket] = (captures[capturedPocket] ?? 0) + 1;
 		totalSeconds += seconds;
 		maxStaticSeconds = Math.max(maxStaticSeconds, throwMaxStatic);
-		if (entryX !== null && !entryDeflected) {
-			cleanPowers.push(power);
-			cleanEntryXs.push(entryX);
+
+		if (entryX !== null) {
+			powers.push(power);
+			entryXs.push(entryX);
+		}
+		if (firstContactX !== null) {
+			firstContactPowers.push(power);
+			firstContactXs.push(firstContactX);
 		}
 
 		if (keepThrows) {
@@ -295,13 +383,15 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 				index,
 				power,
 				entryX,
+				firstContactX,
+				firstContact,
 				pocketId: capturedPocket,
 				seconds,
 				maxStaticSeconds: throwMaxStatic,
 				outOfBounds: throwOutOfBounds,
 				wallPass: throwWallPass,
 				laneReturn: throwLaneReturn,
-				timedOut: isTimedOut
+				timedOut: capturedPocket === null
 			});
 		}
 	}
@@ -309,8 +399,21 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 	physics.destroy();
 
 	const missingPockets = pockets.filter((pocket) => (captures[pocket.id] ?? 0) === 0).map((pocket) => pocket.id);
-	// 進入 x はパワーが強いほど小さい（左）ので、-1 に近いほど単調。
-	const rankCorrelation = cleanEntryXs.length >= 3 ? spearman(cleanPowers, cleanEntryXs) : 0;
+	const rankCorrelation = entryXs.length >= 3 ? spearman(powers, entryXs) : 0;
+
+	let monotonicViolations = 0;
+	for (let i = 1; i < entryXs.length; i++) {
+		if (entryXs[i] > entryXs[i - 1] + MONOTONIC_TOLERANCE) monotonicViolations++;
+	}
+
+	let firstContactViolations = 0;
+	for (let i = 1; i < firstContactXs.length; i++) {
+		if (firstContactXs[i] > firstContactXs[i - 1] + MONOTONIC_TOLERANCE) firstContactViolations++;
+	}
+
+	const band = (from: number, to: number): number | null =>
+		median(powers.flatMap((power, i) => (power >= from && power < to ? [entryXs[i]] : [])));
+
 	const report: SweepReport = {
 		throws,
 		seed,
@@ -323,8 +426,13 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 		wallPasses,
 		laneReturns,
 		spearman: rankCorrelation,
-		spearmanSamples: cleanEntryXs.length,
-		nudges: nudgeCount,
+		spearmanSamples: entryXs.length,
+		monotonicViolations,
+		earlyContacts,
+		firstContactSpearman:
+			firstContactXs.length >= 3 ? spearman(firstContactPowers, firstContactXs) : 0,
+		firstContactViolations,
+		bandMedians: { weak: band(0, 1 / 3), mid: band(1 / 3, 2 / 3), strong: band(2 / 3, 1.01) },
 		meanSeconds: throws > 0 ? totalSeconds / throws : 0,
 		maxStaticSeconds,
 		ok:
@@ -334,6 +442,9 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 			outOfBounds === 0 &&
 			wallPasses === 0 &&
 			laneReturns === 0 &&
+			earlyContacts === 0 &&
+			entryXs.length === throws &&
+			monotonicViolations === 0 &&
 			rankCorrelation <= -0.95,
 		details
 	};
@@ -344,6 +455,7 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 /** 報告を人が読む形にする。 */
 export function formatSweepReport(report: SweepReport): string {
 	const lines: string[] = [];
+	const formatMedian = (value: number | null): string => (value === null ? '-' : value.toFixed(0));
 	lines.push(
 		`${report.throws}投 seed=${report.seed} ok=${report.ok} 平均${report.meanSeconds.toFixed(2)}s 最大静止${report.maxStaticSeconds.toFixed(1)}s`
 	);
@@ -356,7 +468,14 @@ export function formatSweepReport(report: SweepReport): string {
 		`異常: 未捕捉${report.lost} 詰まり${report.stuck} 盤外${report.outOfBounds} 壁抜け${report.wallPasses} レーン戻り${report.laneReturns}`
 	);
 	lines.push(
-		`パワーと進入xの順位相関: ${report.spearman.toFixed(3)}（${report.spearmanSamples}投で測定） 自動ナッジ${report.nudges}回`
+		`進入x: 順位相関${report.spearman.toFixed(4)}（${report.spearmanSamples}投） 単調性違反${report.monotonicViolations}件 ` +
+			`進入線より前の接触${report.earlyContacts}件`
+	);
+	lines.push(
+		`パワー帯の進入x中央値: 弱${formatMedian(report.bandMedians.weak)} 中${formatMedian(report.bandMedians.mid)} 強${formatMedian(report.bandMedians.strong)}`
+	);
+	lines.push(
+		`最初の釘接触x（診断）: 順位相関${report.firstContactSpearman.toFixed(4)} 違反${report.firstContactViolations}件`
 	);
 	if (report.missingPockets.length) lines.push(`未到達の穴: ${report.missingPockets.join(', ')}`);
 	return lines.join('\n');

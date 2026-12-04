@@ -50,6 +50,13 @@ function pocket(
 
 const codes = (board: Board): string[] => validateStatic(board).map((issue) => issue.code);
 
+/** 実盤面の釘のすぐ隣（重なる位置）に置く座標。 */
+function besideExistingPeg(offsetX: number): { x: number; y: number } {
+	const first = BOARD.elements.find((element) => element.kind === 'peg' && element.shape.type === 'circle');
+	if (!first || first.shape.type !== 'circle') throw new Error('盤面に釘がない');
+	return { x: first.shape.center.x + offsetX, y: first.shape.center.y };
+}
+
 describe('静的検証', () => {
 	test('実盤面はすべての規則を通る（到達性を含む）', () => {
 		const result = validateBoard(BOARD);
@@ -66,12 +73,14 @@ describe('静的検証', () => {
 	});
 
 	test('釘同士が重なると peg-overlap', () => {
-		expect(codes(withElements([peg('peg-overlap', 140, 560)]))).toContain('peg-overlap');
+		const at = besideExistingPeg(10);
+		expect(codes(withElements([peg('peg-overlap', at.x, at.y)]))).toContain('peg-overlap');
 	});
 
 	test('釘同士が近すぎると peg-spacing', () => {
 		// 中心距離 100px、表面間 74px < 玉の直径 × 1.10 = 88px
-		const board = withElements([peg('peg-near', 230, 560)]);
+		const at = besideExistingPeg(100);
+		const board = withElements([peg('peg-near', at.x, at.y)]);
 		expect(codes(board)).toContain('peg-spacing');
 	});
 
@@ -120,7 +129,8 @@ describe('静的検証', () => {
 
 describe('壊した盤面のフィクスチャ', () => {
 	test('釘同士が重なる', () => {
-		const board = withElements([peg('broken-peg-overlap', 140, 560)]);
+		const at = besideExistingPeg(10);
+		const board = withElements([peg('broken-peg-overlap', at.x, at.y)]);
 		expect(codes(board)).toContain('peg-overlap');
 	});
 
