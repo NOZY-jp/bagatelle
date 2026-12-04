@@ -8,16 +8,13 @@
 	 * - 2.5 秒のクールダウン中はリングを出す。
 	 * - 盤面（画面）が繋がっていない・失効したときは理由を出し、操作を無効にする。
 	 *
-	 * 玉数は #15 で実装する。ここでは表示だけのプレースホルダ（`?balls=` で 0 の分岐を確認できる）。
+	 * 玉数は Cookie（サーバー）が持ち、`/api/me` の 1 秒ポーリングで受け取る（#15）。
+	 * 投球は `/api/throw`。玉が 0 ならサーバーが受け付けず、ここで「はじめから」を出す。
 	 */
 	import { onMount } from 'svelte';
-	import { dev } from '$app/env';
-	import { fire } from './board.remote';
+	import { playerColor } from '../../lib/board/colors';
 	import { createLauncher, type Launcher } from '../../lib/phone/launcher';
 	import { applyThrowStatuses } from '../../lib/phone/throwFlow';
-
-	/** #15 で Cookie の玉数に置き換える。0 の分岐は今から作っておく。 */
-	const BALLS_PLACEHOLDER = 10;
 
 	/** クールダウン（§5.4 の 2.5 秒）。 */
 	const COOLDOWN_MS = 2500;
@@ -27,9 +24,22 @@
 
 	type Result = { id: string; text: string; tone: 'ok' | 'warn' };
 
+	/** `/api/me` の応答。玉数・色・番号・直近 3 投。 */
+	type Me = {
+		id: string;
+		color: number;
+		number: number;
+		balls: number;
+		recent: { throwId: string; text: string }[];
+	};
+
 	let canvas: HTMLCanvasElement | undefined = $state();
 	let launcher: Launcher | undefined;
-	let balls = $state(BALLS_PLACEHOLDER);
+	let balls = $state(10);
+	let colorIndex = $state(0);
+	let playerNumber = $state(0);
+	/** 直近 3 投の結果（サーバーが返す）。 */
+	let recent = $state<string[]>([]);
 	let power = $state(0);
 	let dragging = $state(false);
 	let status = $state('ハンドルを下へ引いて、離す');
@@ -76,6 +86,23 @@
 		if (left > 0) rafId = requestAnimationFrame(updateCooldown);
 	}
 
+	/** 玉数・色・番号・直近の結果を受け取る（§9.2 の 6）。 */
+	async function refreshMe() {
+		try {
+			const response = await fetch('/api/me', { cache: 'no-store' });
+			if (!response.ok) throw new Error(`HTTP ${response.status}`);
+			const data = (await response.json()) as Me;
+			balls = Math.max(0, Math.floor(data.balls));
+			colorIndex = data.color;
+			playerNumber = data.number;
+			recent = data.recent.slice(0, 3).map((entry) => entry.text);
+		} catch (error) {
+			// 玉数が分からないときは引かせない（減らしたのに反映されない事故を避ける）。
+			connected = false;
+			reason = `玉数を確認できません: ${error instanceof Error ? error.message : String(error)}`;
+		}
+	}
+
 	async function shoot(powerValue: number) {
 		if (!canPull()) {
 			// 引いている途中で接続が切れた・クールダウンに入った。黙って捨てない。
@@ -101,8 +128,37 @@
 		}, 300);
 
 		try {
-			const sent = await fire({ throwId, power: powerValue });
-			if (sent?.duplicate) {
+			const response = await fetch('/api/throw', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ throwId, power: powerValue })
+			});
+			const data = (await response.json()) as {
+				ok?: boolean;
+				error?: string;
+				balls?: number;
+				color?: number;
+				number?: number;
+				duplicate?: boolean;
+			};
+
+			if (response.status === 409) {
+				// 玉数 0。サーバーは受け付けていない（玉は減らない）。
+				balls = 0;
+				pending = pending.filter((id) => id !== throwId);
+				status = '玉がありません';
+				pushResult({ id: throwId, text: '玉がありません', tone: 'warn' });
+				launcher?.setIdle(true);
+				return;
+			}
+			if (!response.ok || !data.ok) {
+				throw new Error(data.error ?? `HTTP ${response.status}`);
+			}
+
+			balls = Math.max(0, Math.floor(data.balls ?? balls));
+			if (Number.isFinite(data.color)) colorIndex = Number(data.color);
+			if (Number.isFinite(data.number)) playerNumber = Number(data.number);
+			if (data.duplicate) {
 				// 再送で届いた同じ投球。二重には出さない（§5.5）。
 				status = '盤面へ送りました（再送）';
 			}
@@ -115,6 +171,9 @@
 	}
 
 	async function poll() {
+		// 玉数・色・番号・直近の結果（毎秒）。画面の接続は別に見る。
+		await refreshMe();
+
 		if (pending.length === 0) {
 			// 保留が無くても接続だけは見る（盤面が落ちたら操作を止める）。
 			try {
@@ -224,15 +283,6 @@
 		if (!canvas) return;
 		launcher = createLauncher(canvas);
 
-		// 開発時だけ、玉 0 の分岐を `?balls=0` で確認できるようにする。
-		if (dev) {
-			const params = new URLSearchParams(window.location.search);
-			if (params.has('balls')) {
-				const requested = Number(params.get('balls'));
-				if (Number.isFinite(requested) && requested >= 0) balls = Math.floor(requested);
-			}
-		}
-
 		const onResize = () => launcher?.resize();
 		window.addEventListener('resize', onResize);
 		const onBlur = () => {
@@ -258,10 +308,21 @@
 	const ringLength = 2 * Math.PI * ringRadius;
 	const ringOffset = $derived(ringLength * (1 - Math.min(cooldownLeft / COOLDOWN_MS, 1)));
 
-	function restart() {
-		// #15 で /api/reset を呼ぶ。今は Cookie の玉数が無いので案内だけ出す。
-		status = '玉の補充は準備中です';
+	async function restart() {
+		// 玉数 0 のときだけサーバーが 10 球に戻す（§9.2 の 8）。
+		try {
+			const response = await fetch('/api/reset', { method: 'POST' });
+			const data = (await response.json()) as { balls?: number; reset?: boolean };
+			if (!response.ok) throw new Error(`HTTP ${response.status}`);
+			balls = Math.max(0, Math.floor(data.balls ?? balls));
+			status = data.reset ? '10球に戻しました' : '玉が残っています';
+			recent = [];
+		} catch (error) {
+			status = `補充できませんでした: ${error instanceof Error ? error.message : String(error)}`;
+		}
 	}
+
+	const colorName = $derived(playerColor(colorIndex).name);
 </script>
 
 <svelte:head>
@@ -282,10 +343,13 @@
 	></canvas>
 
 	<div class="hud top">
-		<p class="balls" data-testid="balls">
-			<span class="balls-label">玉</span>
-			<b>{balls}</b>
-		</p>
+		<div class="mine">
+			<p class="balls" data-testid="balls">
+				<span class="balls-label">玉</span>
+				<b>{balls}</b>
+			</p>
+			<p class="who" data-testid="who">あなたは {colorName} #{playerNumber}</p>
+		</div>
 		<p class="how">
 			{#if cooldownLeft > 0}
 				次の玉まで {Math.ceil(cooldownLeft / 100) / 10} 秒
@@ -334,6 +398,9 @@
 
 	<div class="hud bottom">
 		<p class="status" data-testid="status">{status}</p>
+		{#if recent.length > 0}
+			<p class="recent" data-testid="recent">直近 {recent.join(' / ')}</p>
+		{/if}
 		{#if !connected && reason}
 			<p class="reason" data-testid="reason">{reason}</p>
 		{/if}
@@ -410,11 +477,31 @@
 		gap: 12px;
 	}
 
+	.mine {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+
 	.balls {
 		margin: 0;
 		display: flex;
 		align-items: baseline;
 		gap: 8px;
+	}
+
+	.who {
+		margin: 0;
+		font-size: 13px;
+		opacity: 0.8;
+		letter-spacing: 0.04em;
+	}
+
+	.recent {
+		margin: 0;
+		font-size: 12px;
+		opacity: 0.7;
+		font-variant-numeric: tabular-nums;
 	}
 
 	.balls-label {

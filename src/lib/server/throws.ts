@@ -16,8 +16,14 @@ export type Throw = {
 	id: string;
 	/** 0..1 の強さ。 */
 	power: number;
-	/** プレイヤーの色の番号（0..5）。#16 でプレイヤー ID から決める。 */
+	/** プレイヤーの色の番号（0..5）。`player.ts` の `identityFor` が決める。 */
 	owner: number;
+	/** 投げたプレイヤーの ID（#15。払い出しを Cookie の玉数へ戻すのに使う）。 */
+	playerId?: string;
+	/** 色の番号（`owner` と同じ値。電話と画面で同じ名前を使う）。 */
+	color?: number;
+	/** 玉に描く番号（1..99）。 */
+	number?: number;
 	/** 受付時刻（epoch ms）。 */
 	at: number;
 };
@@ -31,6 +37,12 @@ export const THROW_TIMEOUT_MS = 10_000;
 
 /** 保持する投球の数（古いものから捨てる）。 */
 const MAX_RECORDS = 200;
+
+/**
+ * 投球の記録を保持する時間。失効の判定（10 秒）と払い出しの対応付けが済んだら十分。
+ * 無制限に溜めないための上限（§9.2 の「短い Map」）。
+ */
+export const RECORD_RETENTION_MS = 60_000;
 
 /** 色の数（§4.5 の6色）。 */
 export const OWNER_COLORS = 6;
@@ -74,29 +86,38 @@ export function publishThrow(input: {
 	power: number;
 	/** 同じ ID で強さが違う再送を受け付けるか。既定は拒否（§realtime.md）。 */
 	allowPowerChange?: boolean;
+	/** 投げたプレイヤーの ID（#15）。 */
+	playerId?: string;
+	/** 色の番号。省略すると投球 ID から決める（#13 までの動き）。 */
+	owner?: number;
+	/** 玉に描く番号。 */
+	number?: number;
+	/** 受付時刻（epoch ms）。省略すると現在時刻。テストで時刻を固定するために使う。 */
+	at?: number;
 }): { event: Throw; duplicate: boolean } {
-	const now = Date.now();
+	const now = input.at ?? Date.now();
 	const existing = records.get(input.id);
 
 	if (existing) {
 		if (!input.allowPowerChange && Math.abs(existing.power - input.power) > 1e-6) {
 			throw new Error('同じ投球 ID で強さが違います');
 		}
-		return {
-			duplicate: true,
-			event: { id: existing.id, power: existing.power, owner: existing.owner, at: existing.at }
-		};
+		return { duplicate: true, event: toThrow(existing) };
 	}
 
+	const owner = input.owner ?? ownerFor(input.id);
 	const event: Throw = {
 		id: input.id,
 		power: input.power,
-		owner: ownerFor(input.id),
-		at: now
+		owner,
+		color: owner,
+		at: now,
+		...(input.playerId ? { playerId: input.playerId } : {}),
+		...(input.number !== undefined ? { number: input.number } : {})
 	};
 
 	records.set(event.id, { ...event, status: 'accepted', spawnedAt: null });
-	pruneRecords();
+	pruneRecords(now);
 
 	for (const listener of listeners) {
 		try {
@@ -113,10 +134,49 @@ export function publishThrow(input: {
 export function markSpawned(id: string): boolean {
 	const record = records.get(id);
 	if (!record) return false;
-	// 失効した投球の後追いは記録だけ残す（玉数は #15 で扱う）。
+	// 失効のあとに遅れて届いた確認で状態を戻さない（§realtime.md）。玉は戻したまま。
+	if (record.status === 'expired') return true;
 	record.status = 'spawned';
 	record.spawnedAt = Date.now();
 	return true;
+}
+
+/** 記録を外へ出す形（内部の status は含めない）。 */
+function toThrow(record: ThrowRecord): Throw {
+	return {
+		id: record.id,
+		power: record.power,
+		owner: record.owner,
+		color: record.color ?? record.owner,
+		at: record.at,
+		...(record.playerId ? { playerId: record.playerId } : {}),
+		...(record.number !== undefined ? { number: record.number } : {})
+	};
+}
+
+/** 投球の記録。知らない ID は null（払い出しの宛先を調べるのに使う）。 */
+export function getThrow(id: string, now = Date.now()): Throw | null {
+	const record = records.get(id);
+	if (!record) return null;
+	if (now - record.at >= RECORD_RETENTION_MS) return null;
+	return toThrow(record);
+}
+
+/**
+ * 受付から 10 秒たっても `spawned` が来ていない投球を失効させる。
+ * **失効は 1 回だけ返す**（記録の status を `expired` に変えるので、次の呼び出しでは返らない）。
+ * 玉数の返却は呼び出し側（`ballStore` の保留）が行う。
+ */
+export function settleExpiredThrows(now = Date.now()): Throw[] {
+	const expired: Throw[] = [];
+	for (const record of records.values()) {
+		if (record.status === 'accepted' && now - record.at >= THROW_TIMEOUT_MS) {
+			record.status = 'expired';
+			expired.push(toThrow(record));
+		}
+	}
+	pruneRecords(now);
+	return expired;
 }
 
 /**
@@ -158,8 +218,11 @@ export function subscriberCount(): number {
 	return listeners.size;
 }
 
-/** 記録を古い順に捨てる。 */
-function pruneRecords() {
+/** 記録を古い順に捨てる。60 秒を超えたものも捨てる（無制限に溜めない）。 */
+function pruneRecords(now = Date.now()) {
+	for (const [id, record] of records) {
+		if (now - record.at >= RECORD_RETENTION_MS) records.delete(id);
+	}
 	while (records.size > MAX_RECORDS) {
 		const oldest = records.keys().next();
 		if (oldest.done) break;

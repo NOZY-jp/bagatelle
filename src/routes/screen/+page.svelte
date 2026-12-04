@@ -116,6 +116,8 @@
 
 				// 同じ投球 ID を二度処理しない（§5.5 の冪等。SSE の再送でも玉は 1 個）。
 				const handled = new Set<string>();
+				// 投球 ID → プレイヤー ID（捕捉を払い出しへ送るときの宛先。#15）。
+				const throwPlayers = new Map<string, string>();
 
 				// 盤面が生きていることを知らせる。電話はこれが 12 秒途切れると接続断とみなして
 				// 引く操作を止める（§5.4 の「つながり直しています」）。
@@ -146,6 +148,7 @@
 							id?: string;
 							power: number;
 							owner?: number;
+							playerId?: string;
 						};
 						const throwId = typeof data.id === 'string' ? data.id : '';
 						if (!throwId || handled.has(throwId)) return;
@@ -153,6 +156,13 @@
 						if (handled.size > 500) handled.delete(handled.values().next().value as string);
 
 						const owner = Number.isFinite(data.owner) ? Number(data.owner) : 0;
+						if (typeof data.playerId === 'string' && data.playerId) {
+							throwPlayers.set(throwId, data.playerId);
+							if (throwPlayers.size > 500) {
+								const oldest = throwPlayers.keys().next().value;
+								if (typeof oldest === 'string') throwPlayers.delete(oldest);
+							}
+						}
 						// 盤面が重ければ先に間引く。投球は拒否しない（§9.5）。
 						world.trim(BALL_LIMIT - 1);
 						const shot = world.lift(data.power, owner, throwId);
@@ -192,9 +202,26 @@
 					world.cull();
 					world.trim(BALL_LIMIT);
 
-					// 捕捉（穴に入った玉）を実況に出す。払い出しの累計は world が持つ（#15 で送信）。
+					// 捕捉（穴に入った玉）を実況に出し、払い出しをサーバーへ送る（§9.2 の 4）。
+					// 宛先はサーバーが投球 ID から引く。画面は払い出しを計算しない。
 					for (const capture of world.takeCaptures()) {
 						pushCommentary(formatCaptureLine(capture));
+						if (!capture.throwId) continue;
+						void fetch('/api/capture', {
+							method: 'POST',
+							headers: { 'content-type': 'application/json' },
+							body: JSON.stringify({
+								playerId: throwPlayers.get(capture.throwId) ?? '',
+								throwId: capture.throwId,
+								ballId: capture.ballId,
+								pocketId: capture.pocketId,
+								payout: capture.payout,
+								hot: capture.hot
+							}),
+							keepalive: true
+						}).catch(() => {
+							// 送れなかった払い出しは消える（設計 §9.2 で許容）。
+						});
 					}
 
 					scene.sync(world.view());
