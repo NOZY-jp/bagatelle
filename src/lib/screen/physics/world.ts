@@ -14,7 +14,22 @@
  * 玉は 40 球を超えたら `trim()` が古い玉・底に落ちた玉から間引く（§9.5）。投球は拒否しない。
  */
 import RAPIER from '@dimforge/rapier3d-compat';
+import { HOT_POCKET_ORDER } from '../../board/data';
+import { capturePoints, pocketTargets, type BallProbe, type PocketTarget } from '../../board/capture';
+import {
+	createHotPocketState,
+	hotPocketAfterCapture,
+	hotPocketId,
+	tickHotPocket,
+	type HotPocketState
+} from '../../board/hotPocket';
 import { createLiftPath, releaseVelocity, type LiftPath } from '../../board/launchPath';
+import {
+	addPayout,
+	createPayoutLedger,
+	payoutFor,
+	type PayoutLedger
+} from '../../board/payout';
 import {
 	FIXED_DT,
 	MAX_BALLS,
@@ -37,6 +52,38 @@ export type Owner = number;
 
 export type BallState = { id: number; x: number; y: number };
 
+/**
+ * 捕捉の結果（§9.3）。玉 ID・投球 ID・穴 ID・払い出し。
+ * #15 ではこのイベントをサーバーへ送り、Cookie の玉数に足す。
+ */
+export type CaptureEvent = {
+	ballId: number;
+	/** 投球 ID（サーバーの投球と対応付ける。#15 で使う）。開発用の玉は null。 */
+	throwId: string | null;
+	owner: Owner;
+	pocketId: string;
+	payout: number;
+	/** 当たり穴で入ったか（実況の「当たり!」に使う）。 */
+	hot: boolean;
+};
+
+/** 捕捉した玉の縮小アニメと、飛び出す小さい玉の元データ（描画だけが読む）。 */
+export type CaptureView = {
+	ballId: number;
+	owner: Owner;
+	/** 捕捉した位置（ワールド座標。描画側で設計座標へ直す）。 */
+	at: Vec2;
+	pocketId: string;
+	payout: number;
+	age: number;
+};
+
+/** いまの当たり穴（§3.3）。 */
+export type HotPocketView = { pocketId: string; remaining: number };
+
+/** 画面が持つローカルの払い出し累計（#15 でサーバーの Cookie に接続する）。 */
+export type PayoutTotals = PayoutLedger;
+
 export type BallView = {
 	id: number;
 	x: number;
@@ -58,6 +105,10 @@ export type Flash = { x: number; y: number; owner: Owner; age: number };
 export type BoardView = {
 	balls: BallView[];
 	flashes: Flash[];
+	/** 捕捉した玉（縮小アニメと払い出しの飛翔）。 */
+	captures: CaptureView[];
+	/** いまの当たり穴。 */
+	hot: HotPocketView;
 	/** リフトのシュート（ワールド座標）。描画は常にこれを描く。 */
 	chute: Vec2[];
 	/** 曲がり区間の始点（描画でまっすぐなレールと曲がりを塗り分ける）。 */
@@ -68,9 +119,13 @@ export type BoardWorld = {
 	/** ワールド座標に玉を落とす（開発時のクリック操作用）。 */
 	spawn(x: number, y: number): BallState | null;
 	/** 投球をリフトに乗せる。power は 0..1。玉が上限なら null。 */
-	lift(power: number, owner?: Owner): { id: number; owner: Owner } | null;
+	lift(power: number, owner?: Owner, throwId?: string | null): { id: number; owner: Owner } | null;
 	step(dt: number): void;
 	cull(): void;
+	/** 捕捉イベントを取り出す（取り出したら消える）。実況と #15 の送信に使う。 */
+	takeCaptures(): CaptureEvent[];
+	/** ローカルの払い出し累計（#15 でサーバーの Cookie に置き換える）。 */
+	payoutTotals(): PayoutTotals;
 	/** 盤面の玉が limit を超えたら古い玉から間引く。戻り値は間引いた数。 */
 	trim(limit: number): number;
 	view(): BoardView;
@@ -83,6 +138,8 @@ type Entry = {
 	body: RAPIER.RigidBody;
 	owner: Owner;
 	phase: 'lift' | 'flight';
+	/** 投球 ID（サーバーの投球と対応付ける）。 */
+	throwId: string | null;
 	/** リフトの進み（lift のときだけ）。 */
 	lift: (LiftProgress & { power: number }) | null;
 	/** 出てからの秒数。 */
@@ -93,6 +150,12 @@ type Entry = {
 	/** 間引きの優先度に使う（大きいほど先に消す）。 */
 	bornAt: number;
 };
+
+/**
+ * 捕捉した玉の縮小アニメと飛翔の寿命（秒）。飛翔は 0.14 秒後から 0.62 秒かけるので、
+ * これより長く持つ（飛び終わってから消す）。
+ */
+const CAPTURE_ANIM_SECONDS = 1.1;
 
 /** リフトの玉の衝突グループ（メンバーシップ 0x0002 / フィルタ 0 = 何とも衝突しない）。 */
 const LIFT_COLLISION_GROUPS = 0x0002_0000;
@@ -188,7 +251,24 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 	let accumulator = 0;
 	let elapsed = 0;
 
-	function addDynamicBall(x: number, y: number, v: Vec2, owner: Owner): Entry | null {
+	// 捕捉（§9.3）。穴は盤面定義から作る。チューリップは開いている前提（開閉は #17）。
+	const pockets: PocketTarget[] = pocketTargets(layout.board, { tulipOpen: true });
+	/** 当たり穴の状態（§3.3）。物理の固定刻みで進む。 */
+	let hot: HotPocketState = createHotPocketState(HOT_POCKET_ORDER);
+	/** 縮小アニメ中の玉（物理からは外れている。描画だけが読む）。 */
+	const capturedBalls: CaptureView[] = [];
+	/** まだ取り出していない捕捉イベント。 */
+	let captureQueue: CaptureEvent[] = [];
+	/** ローカルの払い出し累計（#15 でサーバーの Cookie に置き換える）。 */
+	let ledger: PayoutLedger = createPayoutLedger();
+
+	function addDynamicBall(
+		x: number,
+		y: number,
+		v: Vec2,
+		owner: Owner,
+		throwId: string | null = null
+	): Entry | null {
 		if (entries.size >= MAX_BALLS) return null;
 
 		const id = nextId++;
@@ -217,6 +297,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 			id,
 			body,
 			owner,
+			throwId,
 			phase: 'flight',
 			lift: null,
 			age: 0,
@@ -228,7 +309,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 	}
 
 	/** リフトに乗った玉を作る。キネマティックで、何とも衝突しない。 */
-	function addLiftBall(power: number, owner: Owner): Entry | null {
+	function addLiftBall(power: number, owner: Owner, throwId: string | null = null): Entry | null {
 		if (entries.size >= MAX_BALLS) return null;
 
 		// 前の玉との間隔（経路上で 140px）。前が近ければレーン底で待たせる。
@@ -254,6 +335,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 			id,
 			body,
 			owner,
+			throwId,
 			phase: 'lift',
 			lift: {
 				distance: 0,
@@ -291,14 +373,75 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		flashes.push({ x: point.x, y: point.y, owner: entry.owner, age: 0 });
 	}
 
-	function lift(power: number, owner: Owner = 0): { id: number; owner: Owner } | null {
-		const entry = addLiftBall(power, owner);
+	function lift(
+		power: number,
+		owner: Owner = 0,
+		throwId: string | null = null
+	): { id: number; owner: Owner } | null {
+		const entry = addLiftBall(power, owner, throwId);
 		return entry ? { id: entry.id, owner: entry.owner } : null;
 	}
 
 	function spawn(x: number, y: number): BallState | null {
 		const entry = addDynamicBall(x, y, { x: (Math.random() - 0.5) * SPAWN_SPREAD, y: 0 }, nextId % 6);
 		return entry ? { id: entry.id, x, y } : null;
+	}
+
+	/**
+	 * 物理ステップのあとに、盤面の玉の中心から捕捉を決める。
+	 *
+	 * - 同じステップの玉をまとめて判定し、当たり穴の払い出しを全員に適用してから 1 回だけ移す。
+	 * - 捕捉した玉はすぐ物理から外すので、次のステップでは二重に捕捉しない。
+	 */
+	function captureStep() {
+		hot = tickHotPocket(hot, FIXED_DT, HOT_POCKET_ORDER);
+
+		const probes: BallProbe[] = [];
+		for (const entry of entries.values()) {
+			if (entry.phase !== 'flight') continue;
+			probes.push({ ballId: entry.id, point: toDesign(entry.body.translation()) });
+		}
+		if (probes.length === 0) return;
+
+		const hotId = hotPocketId(hot, HOT_POCKET_ORDER);
+		const captures = capturePoints(probes, pockets);
+		if (captures.length === 0) return;
+
+		for (const capture of captures) {
+			const entry = entries.get(capture.ballId);
+			if (!entry) continue;
+			const pocket = capture.pocket;
+			const payout = payoutFor(pocket, hotId);
+			const isHot = pocket.id === hotId;
+
+			entries.delete(entry.id);
+			world.removeRigidBody(entry.body);
+
+			capturedBalls.push({
+				ballId: entry.id,
+				owner: entry.owner,
+				at: toWorld({ x: pocket.x, y: pocket.y }),
+				pocketId: pocket.id,
+				payout,
+				age: 0
+			});
+			captureQueue.push({
+				ballId: entry.id,
+				throwId: entry.throwId,
+				owner: entry.owner,
+				pocketId: pocket.id,
+				payout,
+				hot: isHot
+			});
+			ledger = addPayout(ledger, pocket.id, payout);
+		}
+
+		// 払い出しを全員に適用したあとで、当たり穴を 1 回だけ移す。
+		hot = hotPocketAfterCapture(
+			hot,
+			captures.map((capture) => capture.pocket.id),
+			HOT_POCKET_ORDER
+		);
 	}
 
 	function step(dt: number) {
@@ -330,6 +473,11 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 			if (flashes[i].age >= FLASH_SECONDS) flashes.splice(i, 1);
 		}
 
+		for (let i = capturedBalls.length - 1; i >= 0; i--) {
+			capturedBalls[i].age += frame;
+			if (capturedBalls[i].age >= CAPTURE_ANIM_SECONDS) capturedBalls.splice(i, 1);
+		}
+
 		// 経過時間は 0.2 秒で切る（タブ復帰時の暴走を防ぐ）
 		accumulator += frame;
 
@@ -337,11 +485,22 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		let steps = 0;
 		while (accumulator >= FIXED_DT && steps < MAX_SUBSTEPS) {
 			world.step();
+			captureStep();
 			accumulator -= FIXED_DT;
 			steps++;
 		}
 
 		if (steps === MAX_SUBSTEPS) accumulator = 0;
+	}
+
+	function takeCaptures(): CaptureEvent[] {
+		const events = captureQueue;
+		captureQueue = [];
+		return events;
+	}
+
+	function payoutTotals(): PayoutTotals {
+		return { total: ledger.total, byPocket: { ...ledger.byPocket } };
 	}
 
 	/** 盤面の外に出た玉を取り除く。ワールド座標の範囲は設計座標から決まる。 */
@@ -407,6 +566,8 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		return {
 			balls,
 			flashes: flashes.map((flash) => ({ ...flash })),
+			captures: capturedBalls.map((capture) => ({ ...capture, at: { ...capture.at } })),
+			hot: { pocketId: hotPocketId(hot, HOT_POCKET_ORDER), remaining: hot.remaining },
 			chute: path.samples.map(toWorld),
 			turnStart: toWorld(path.turnStart)
 		};
@@ -417,6 +578,8 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		lift,
 		step,
 		cull,
+		takeCaptures,
+		payoutTotals,
 		trim,
 		view,
 		ballCount: () => entries.size,

@@ -5,6 +5,7 @@
 	import { BOARD } from '../../lib/board/data';
 	import { buildDebugModel } from '../../lib/board/debug';
 	import { playerColor } from '../../lib/board/colors';
+	import { clockLabel, formatCaptureLine } from '../../lib/screen/commentary';
 	import {
 		computeStageSize,
 		createBoardLayout,
@@ -35,9 +36,9 @@
 		commentary = [...commentary.slice(-2), line];
 	}
 
+	/** 実況の時刻。文面は commentary.ts（#16 で差し替える 1 か所）に集める。 */
 	function timeLabel(at = new Date()): string {
-		const pad = (value: number) => String(value).padStart(2, '0');
-		return `${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`;
+		return clockLabel(at);
 	}
 
 	onMount(() => {
@@ -154,7 +155,7 @@
 						const owner = Number.isFinite(data.owner) ? Number(data.owner) : 0;
 						// 盤面が重ければ先に間引く。投球は拒否しない（§9.5）。
 						world.trim(BALL_LIMIT - 1);
-						const shot = world.lift(data.power, owner);
+						const shot = world.lift(data.power, owner, throwId);
 						if (!shot) {
 							pushCommentary(`${timeLabel()} 玉を出せませんでした（盤面が上限）`);
 							return;
@@ -190,6 +191,11 @@
 					world.step(dt);
 					world.cull();
 					world.trim(BALL_LIMIT);
+
+					// 捕捉（穴に入った玉）を実況に出す。払い出しの累計は world が持つ（#15 で送信）。
+					for (const capture of world.takeCaptures()) {
+						pushCommentary(formatCaptureLine(capture));
+					}
 
 					scene.sync(world.view());
 					scene.render();
@@ -432,10 +438,11 @@
 		background: rgba(20, 14, 10, 0.82);
 	}
 
+	/* 3 行が実況フィード（設計 92px）に収まり、下端に文字が触れない高さ。 */
 	.line {
 		margin: 0;
-		min-height: calc(30px * var(--s));
-		font-size: calc(30px * var(--s));
+		min-height: calc(28px * var(--s));
+		font-size: calc(28px * var(--s));
 		line-height: 1;
 		white-space: nowrap;
 		overflow: hidden;

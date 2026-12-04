@@ -10,7 +10,17 @@
  * 静止の判定には救済（自動ナッジ）を入れない。玉が止まったままなら、それは
  * 盤面か物理の欠陥として `stuck` に数える。
  */
+import { HOT_POCKET_ORDER } from '../../board/data';
+import { captureAt, pocketTargets } from '../../board/capture';
 import { distancePointPolygonBoundary, pointInPolygon } from '../../board/geometry';
+import {
+	createHotPocketState,
+	hotPocketAfterCapture,
+	hotPocketId,
+	tickHotPocket,
+	type HotPocketState
+} from '../../board/hotPocket';
+import { payoutFor } from '../../board/payout';
 import type { Board, Vec2 } from '../../board/types';
 import { createHeadlessBoard } from './headless';
 
@@ -76,6 +86,12 @@ export type SweepReport = {
 	seed: number;
 	/** 穴 ID → 入球数。 */
 	captures: Record<string, number>;
+	/** 穴 ID → 払い出しの合計（当たり穴の +2 を含む）。 */
+	payouts: Record<string, number>;
+	/** 払い出しの総計（球）。 */
+	payoutTotal: number;
+	/** 当たり穴で入った玉の数（穴 ID → 件数）。 */
+	hotCaptures: Record<string, number>;
 	missingPockets: string[];
 	lost: number;
 	/** 8 秒以上動かなかった投球の数（ナッジなし）。 */
@@ -273,9 +289,20 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 	const pockets = board.elements.filter(
 		(element) => element.kind === 'pocket' || (element.kind === 'tulip' && tulipOpen)
 	);
+	// 捕捉は画面と同じ純関数で判定する（受け皿の帯では最も近い底穴へ割り当てる）。
+	const targets = pocketTargets(board, { tulipOpen });
 
 	const captures: Record<string, number> = {};
-	for (const pocket of pockets) captures[pocket.id] = 0;
+	const payouts: Record<string, number> = {};
+	const hotCaptures: Record<string, number> = {};
+	for (const pocket of pockets) {
+		captures[pocket.id] = 0;
+		payouts[pocket.id] = 0;
+		hotCaptures[pocket.id] = 0;
+	}
+	let payoutTotal = 0;
+	// 当たり穴は掃引の間ずっと回す（投球ごとに戻さない。#15 の本番も同じ）。
+	let hot: HotPocketState = createHotPocketState(HOT_POCKET_ORDER);
 
 	const details: SweepThrow[] = [];
 	const powers: number[] = [];
@@ -371,9 +398,20 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 
 			if (steps * fixedDt > 0.3 && insideLane(board, point)) throwLaneReturn = true;
 
-			const pocket = physics.pocketAt(point);
+			// 当たり穴の時計は投球に関係なく進む（6 秒で次へ）。
+			hot = tickHotPocket(hot, fixedDt, HOT_POCKET_ORDER);
+
+			// 盤外へ出た玉は捕捉扱いにしない（異常として数える）。
+			const pocket = done.outOfBounds ? null : captureAt(point, targets);
 			if (pocket) {
 				capturedPocket = pocket.id;
+				const hotId = hotPocketId(hot, HOT_POCKET_ORDER);
+				const payout = payoutFor(pocket, hotId);
+				captures[pocket.id] = (captures[pocket.id] ?? 0) + 1;
+				payouts[pocket.id] = (payouts[pocket.id] ?? 0) + payout;
+				payoutTotal += payout;
+				if (pocket.id === hotId) hotCaptures[pocket.id] = (hotCaptures[pocket.id] ?? 0) + 1;
+				hot = hotPocketAfterCapture(hot, [pocket.id], HOT_POCKET_ORDER);
 				break;
 			}
 			previous = point;
@@ -409,7 +447,6 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 		if (throwCeiling) ceilingContacts++;
 		if (throwEarly) earlyContacts++;
 
-		if (capturedPocket) captures[capturedPocket] = (captures[capturedPocket] ?? 0) + 1;
 		totalSeconds += seconds;
 		maxStaticSeconds = Math.max(maxStaticSeconds, throwMaxStatic);
 
@@ -463,6 +500,9 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 		throws,
 		seed,
 		captures,
+		payouts,
+		payoutTotal,
+		hotCaptures,
 		missingPockets,
 		lost,
 		stuck,
@@ -514,6 +554,16 @@ export function formatSweepReport(report: SweepReport): string {
 		`入球: ${Object.entries(report.captures)
 			.map(([id, count]) => `${id}=${count}`)
 			.join(' ')}`
+	);
+	lines.push(
+		`払い出し: 合計${report.payoutTotal}球 ` +
+			Object.entries(report.payouts)
+				.map(([id, total]) => `${id}=${total}`)
+				.join(' ') +
+			`（当たり穴の入球: ${Object.entries(report.hotCaptures)
+				.filter(([, count]) => count > 0)
+				.map(([id, count]) => `${id}=${count}`)
+				.join(' ') || 'なし'}）`
 	);
 	lines.push(
 		`異常: 未捕捉${report.lost} 詰まり${report.stuck} 盤外${report.outOfBounds} 壁抜け${report.wallPasses} レーン戻り${report.laneReturns} 天井接触${report.ceilingContacts}（最高点 y=${report.minY.toFixed(0)}）`

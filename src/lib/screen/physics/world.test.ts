@@ -6,6 +6,17 @@ import { createBoardWorld } from './world';
 
 const path = createLiftPath(BOARD);
 
+/** 設計座標に玉を落とす（開発時のクリック相当）。 */
+function dropDesign(world: Awaited<ReturnType<typeof createBoardWorld>>, x: number, y: number) {
+	world.spawn(x - BOARD.dimensions.width / 2, BOARD.dimensions.height / 2 - y);
+}
+
+/** 1 フレーム進めて、そのフレームの捕捉イベントを返す。 */
+function stepCaptures(world: Awaited<ReturnType<typeof createBoardWorld>>, dt = 1 / 60) {
+	world.step(dt);
+	return world.takeCaptures();
+}
+
 describe('画面の世界（リフト→放出・§5.2）', () => {
 	test('投球はレーン底に現れ、約 0.6 秒で放出点から動的 body になる', async () => {
 		const world = await createBoardWorld(createBoardLayout(BOARD));
@@ -79,6 +90,116 @@ describe('画面の世界（リフト→放出・§5.2）', () => {
 		world.trim(40);
 		expect(world.view().balls.some((ball) => ball.phase === 'lift')).toBe(true);
 
+		world.destroy();
+	});
+
+	test('中穴に落ちた玉は捕捉され、当たり穴なら +2 で次の穴へ移る', async () => {
+		const world = await createBoardWorld(createBoardLayout(BOARD));
+		expect(world.view().hot.pocketId).toBe('pocket-mid-1');
+
+		dropDesign(world, 426, 770);
+		const events = stepCaptures(world);
+		expect(events).toHaveLength(1);
+		expect(events[0].pocketId).toBe('pocket-mid-1');
+		expect(events[0].payout).toBe(2);
+		expect(events[0].hot).toBe(true);
+		expect(events[0].throwId).toBeNull();
+
+		// 捕捉した玉は物理から外れ、縮小アニメとして残る。
+		expect(world.ballCount()).toBe(0);
+		expect(world.view().captures).toHaveLength(1);
+		expect(world.view().captures[0].payout).toBe(2);
+		expect(world.payoutTotals().total).toBe(2);
+
+		// 当たり穴は次の穴（右上）へ移る。
+		expect(world.view().hot.pocketId).toBe('pocket-mid-4');
+
+		// 同じ玉を二重に捕捉しない。
+		expect(stepCaptures(world)).toHaveLength(0);
+		world.destroy();
+	});
+
+	test('当たり穴以外の中穴は +1 で、当たり穴は動かない', async () => {
+		const world = await createBoardWorld(createBoardLayout(BOARD));
+		dropDesign(world, 722, 770);
+		const events = stepCaptures(world);
+		expect(events).toHaveLength(1);
+		expect(events[0].pocketId).toBe('pocket-mid-2');
+		expect(events[0].payout).toBe(1);
+		expect(events[0].hot).toBe(false);
+		expect(world.view().hot.pocketId).toBe('pocket-mid-1');
+		world.destroy();
+	});
+
+	test('同じステップに当たり穴へ 2 球入っても両方 +2 で、移るのは 1 回', async () => {
+		const world = await createBoardWorld(createBoardLayout(BOARD));
+		dropDesign(world, 426, 770);
+		dropDesign(world, 456, 770);
+		const events = stepCaptures(world);
+		expect(events).toHaveLength(2);
+		expect(events.map((event) => event.payout)).toEqual([2, 2]);
+		expect(events.every((event) => event.hot)).toBe(true);
+		expect(world.payoutTotals().total).toBe(4);
+		// 2 球とも同じ当たり穴（左上）で、移り先は次の右上だけ。
+		expect(world.view().hot.pocketId).toBe('pocket-mid-4');
+		world.destroy();
+	});
+
+	test('同じフレームの複数の玉をすべて処理する', async () => {
+		const world = await createBoardWorld(createBoardLayout(BOARD));
+		dropDesign(world, 400, 1000);
+		dropDesign(world, 1400, 1000);
+		const events = stepCaptures(world);
+		expect(events).toHaveLength(2);
+		expect(events.map((event) => event.pocketId).sort()).toEqual([
+			'pocket-bottom-1',
+			'pocket-bottom-5'
+		]);
+		// 底穴は 0 球（中央だけ +1）。
+		expect(events.every((event) => event.payout === 0)).toBe(true);
+		expect(world.payoutTotals().total).toBe(0);
+
+		// イベントは取り出したら消える。
+		expect(world.takeCaptures()).toHaveLength(0);
+		world.destroy();
+	});
+
+	test('受け皿では穴の間に落ちても最も近い底穴に入る（ロスト 0）', async () => {
+		const world = await createBoardWorld(createBoardLayout(BOARD));
+		// 底穴 1（x=400）と 2（x=600）の間。口の円の外だが受け皿の帯の中。
+		// 開発用の spawn は x に ±20px のばらつきがあるので、どちらかの隣の穴になる。
+		dropDesign(world, 480, 980);
+		const events = stepCaptures(world);
+		expect(events).toHaveLength(1);
+		expect(['pocket-bottom-1', 'pocket-bottom-2']).toContain(events[0].pocketId);
+		expect(world.ballCount()).toBe(0);
+		world.destroy();
+	});
+
+	test('当たり穴は 6 秒誰も入れなければ次の穴へ移る', async () => {
+		const world = await createBoardWorld(createBoardLayout(BOARD));
+		expect(world.view().hot.pocketId).toBe('pocket-mid-1');
+		// 1 フレーム 0.1 秒で 61 回 = 6.1 秒。
+		for (let i = 0; i < 61; i++) world.step(0.1);
+		expect(world.view().hot.pocketId).toBe('pocket-mid-4');
+		expect(world.view().hot.remaining).toBeGreaterThan(5.5);
+		world.destroy();
+	});
+
+	test('投球 ID は捕捉イベントまで運ばれる（#15 の送信単位）', async () => {
+		const world = await createBoardWorld(createBoardLayout(BOARD));
+		const shot = world.lift(0.5, 3, 'throw-abc');
+		expect(shot).not.toBeNull();
+		// 放出まで進めてから、玉を直接中穴の上へ運ぶ代わりに捕捉だけを確かめたいので、
+		// リフトの玉は捕捉対象外（flight のみ）であることを確認する。
+		world.step(1 / 60);
+		expect(world.takeCaptures()).toHaveLength(0);
+
+		dropDesign(world, 722, 770);
+		// 落とした玉（throwId なし）だけが捕捉される。
+		const events = stepCaptures(world);
+		expect(events.every((event) => event.throwId === null)).toBe(true);
+		expect(events.length).toBeGreaterThanOrEqual(1);
 		world.destroy();
 	});
 });

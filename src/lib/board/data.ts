@@ -216,6 +216,20 @@ export const LAYOUT: LayoutSpec = {
 	]
 };
 
+/**
+ * 当たり穴の巡回順（§3.3）。初期は左上。左上→右上→右下→左下の順に 6 秒ずつ回す。
+ *
+ * 中穴は横一列（y=770）に 4 つあるので、「左上」は左端、「右上」は右端、
+ * 「右下」は右寄りの 2 番目、「左下」は左寄りの 2 番目として回す。
+ * 当たり穴は中穴の 1 つだけ（`bun test` がこの並びを検査する）。
+ */
+export const HOT_POCKET_ORDER: readonly string[] = [
+	'pocket-mid-1',
+	'pocket-mid-4',
+	'pocket-mid-3',
+	'pocket-mid-2'
+];
+
 /** チューリップも含めた穴の一覧。 */
 function allPockets(layout: LayoutSpec): PocketSpec[] {
 	return [

@@ -9,12 +9,12 @@
  * 釘 銀 #C9CDD3、穴 濃茶 #3A2A1A）。
  */
 import { playerColor, PLAYER_COLORS } from '../../board/colors';
-import { BOARD } from '../../board/data';
+import { BOARD, HOT_POCKET_ORDER } from '../../board/data';
 import type { DebugModel } from '../../board/debug';
 import { toRenderModel, type RenderPrimitive } from '../../board/renderModel';
 import type { Board } from '../../board/types';
 import { DESIGN_HEIGHT, DESIGN_WIDTH } from '../config';
-import type { BallView, BoardView } from '../physics/world';
+import type { BallView, BoardView, HotPocketView } from '../physics/world';
 
 export type Viewport = { width: number; height: number };
 
@@ -51,6 +51,22 @@ const CHUTE_LIGHT = '#f0c173';
 
 /** 放出の閃光の寿命（秒）。world.ts の FLASH_SECONDS と揃える。 */
 const FLASH_SECONDS = 0.32;
+
+/** 当たり穴の光（§3.3）。リングとビームと「+2球」。 */
+const HOT_GOLD = '#ffd35c';
+const HOT_LABEL = '+2球';
+
+/**
+ * 払い出しの小さい玉が吸い込まれる先（設計座標）。ヘッダー右の QR（電話）の中心。
+ * #15 で電話の玉数の位置に置き換える。それまではローカルの累計を内部で持つだけで、
+ * 画面には数字を出さない（点の表示はしない）。
+ */
+const PAYOUT_TARGET = { x: DESIGN_WIDTH - 108, y: 94 };
+/** 捕捉した玉の縮小に使う秒数（world.ts の寿命より短い）。 */
+const CAPTURE_SHRINK_SECONDS = 0.34;
+/** 飛び出す玉が出始めるまでと、飛び終わるまでの秒数。 */
+const FLY_DELAY = 0.14;
+const FLY_SECONDS = 0.62;
 
 /** 玉が出たときのリングの寿命（秒）。§5.4「カップに現れた瞬間にリングが光る」。 */
 const SPAWN_RING_SECONDS = 0.5;
@@ -122,7 +138,24 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 
 	let viewport: Viewport = { width: DESIGN_WIDTH, height: DESIGN_HEIGHT };
 	let debug: DebugModel | null = null;
-	let view: BoardView = { balls: [], flashes: [], chute: [], turnStart: { x: 0, y: 0 } };
+	let view: BoardView = {
+		balls: [],
+		flashes: [],
+		captures: [],
+		hot: { pocketId: HOT_POCKET_ORDER[0], remaining: 0 },
+		chute: [],
+		turnStart: { x: 0, y: 0 }
+	};
+
+	/** 穴の中心と半径（当たり穴の光と払い出しの飛翔に使う）。 */
+	const pocketShapes = new Map<string, { center: { x: number; y: number }; radius: number }>();
+	for (const primitive of model.primitives) {
+		if (primitive.type !== 'circle') continue;
+		if (primitive.style !== 'pocket' && primitive.style !== 'bonus' && primitive.style !== 'tulip') {
+			continue;
+		}
+		pocketShapes.set(primitive.id, { center: { ...primitive.center }, radius: primitive.radius });
+	}
 
 	function drawPocket(g: CanvasRenderingContext2D, primitive: RenderPrimitive) {
 		if (primitive.type !== 'circle') return;
@@ -522,6 +555,160 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 		drawSpawnRing(g, ball, at.x, at.y);
 	}
 
+	/** 角の丸い矩形（当たり穴のラベル）。 */
+	function roundRect(
+		g: CanvasRenderingContext2D,
+		x: number,
+		y: number,
+		width: number,
+		height: number,
+		radius: number
+	) {
+		const r = Math.min(radius, width / 2, height / 2);
+		g.beginPath();
+		g.moveTo(x + r, y);
+		g.lineTo(x + width - r, y);
+		g.quadraticCurveTo(x + width, y, x + width, y + r);
+		g.lineTo(x + width, y + height - r);
+		g.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+		g.lineTo(x + r, y + height);
+		g.quadraticCurveTo(x, y + height, x, y + height - r);
+		g.lineTo(x, y + r);
+		g.quadraticCurveTo(x, y, x + r, y);
+		g.closePath();
+	}
+
+	/** 当たり穴の光るリング・ビーム・「+2球」（§3.3）。 */
+	function drawHotPocket(g: CanvasRenderingContext2D, hot: HotPocketView) {
+		const pocket = pocketShapes.get(hot.pocketId);
+		if (!pocket) return;
+		const { center, radius } = pocket;
+		const seconds = performance.now() / 1000;
+		// 1.05 秒で 1 回、ゆっくり脈打つ。
+		const pulse = 0.5 + 0.5 * Math.sin((seconds / 1.05) * Math.PI * 2);
+
+		g.save();
+
+		// 穴から上へ伸びるビーム（玉の上に薄くかかる）。
+		const height = 250;
+		const beam = g.createLinearGradient(center.x, center.y - height, center.x, center.y);
+		beam.addColorStop(0, 'rgba(255, 211, 92, 0)');
+		beam.addColorStop(0.55, `rgba(255, 211, 92, ${0.07 + 0.07 * pulse})`);
+		beam.addColorStop(1, `rgba(255, 211, 92, ${0.22 + 0.16 * pulse})`);
+		g.beginPath();
+		g.moveTo(center.x - 16, center.y - radius * 0.3);
+		g.lineTo(center.x - 52, center.y - height);
+		g.lineTo(center.x + 52, center.y - height);
+		g.lineTo(center.x + 16, center.y - radius * 0.3);
+		g.closePath();
+		g.fillStyle = beam;
+		g.fill();
+
+		// 光るリング。
+		g.beginPath();
+		g.arc(center.x, center.y, radius + 5 + 5 * pulse, 0, Math.PI * 2);
+		g.strokeStyle = `rgba(255, 214, 102, ${0.55 + 0.4 * pulse})`;
+		g.lineWidth = 6;
+		g.shadowColor = HOT_GOLD;
+		g.shadowBlur = 22 + 20 * pulse;
+		g.stroke();
+		g.shadowBlur = 0;
+
+		// 「+2球」のラベル（穴の上）。
+		g.font = `700 30px ${FONT}`;
+		const labelWidth = 112;
+		const labelHeight = 44;
+		const labelX = center.x - labelWidth / 2;
+		const labelY = center.y - radius - 76;
+		g.fillStyle = 'rgba(38, 22, 8, 0.9)';
+		roundRect(g, labelX, labelY, labelWidth, labelHeight, 10);
+		g.fill();
+		g.strokeStyle = HOT_GOLD;
+		g.lineWidth = 2;
+		roundRect(g, labelX, labelY, labelWidth, labelHeight, 10);
+		g.stroke();
+		g.fillStyle = HOT_GOLD;
+		g.textAlign = 'center';
+		g.textBaseline = 'middle';
+		g.fillText(HOT_LABEL, center.x, labelY + labelHeight / 2 + 1);
+
+		g.restore();
+	}
+
+	/** 捕捉した玉の縮小と、穴から飛び出す払い出しの玉（§3.3・§9.3）。 */
+	function drawCaptures(g: CanvasRenderingContext2D) {
+		for (const capture of view.captures) {
+			const at = designPoint(capture.at);
+
+			// 穴に入った瞬間の輪。
+			if (capture.age < 0.36) {
+				const t = capture.age / 0.36;
+				g.save();
+				g.beginPath();
+				g.arc(at.x, at.y, BALL_RADIUS * (0.7 + 0.9 * t), 0, Math.PI * 2);
+				g.strokeStyle = capture.payout > 0 ? HOT_GOLD : 'rgba(247, 241, 230, 0.8)';
+				g.globalAlpha = 0.8 * (1 - t);
+				g.lineWidth = 5;
+				g.stroke();
+				g.restore();
+			}
+
+			// 玉が縮みながら穴へ吸い込まれる。
+			if (capture.age <= CAPTURE_SHRINK_SECONDS) {
+				const t = capture.age / CAPTURE_SHRINK_SECONDS;
+				const size = spriteSize * (1 - 0.72 * t);
+				g.save();
+				g.globalAlpha = 1 - 0.9 * t;
+				g.drawImage(
+					ballSprites[capture.owner % ballSprites.length],
+					at.x - size / 2,
+					at.y - size / 2,
+					size,
+					size
+				);
+				g.restore();
+			}
+
+			// 払い出しの数だけ小さい玉が飛び出し、電話（QR）の方へ吸い込まれる。
+			if (capture.payout <= 0) continue;
+			const count = Math.min(capture.payout, 3);
+			const color = playerColor(capture.owner).hex;
+			const radius = Math.max(10, BALL_RADIUS * 0.34);
+
+			for (let index = 0; index < count; index++) {
+				const startedAt = FLY_DELAY + index * 0.09;
+				const t = (capture.age - startedAt) / FLY_SECONDS;
+				if (t < 0 || t > 1) continue;
+				const eased = t * t * (3 - 2 * t);
+				// 上に膨らむ放物線で、右上の電話へ。
+				const controlX = (at.x + PAYOUT_TARGET.x) / 2;
+				const controlY = Math.min(at.y, PAYOUT_TARGET.y) - 210;
+				const x = (1 - eased) ** 2 * at.x + 2 * (1 - eased) * eased * controlX + eased ** 2 * PAYOUT_TARGET.x;
+				const y = (1 - eased) ** 2 * at.y + 2 * (1 - eased) * eased * controlY + eased ** 2 * PAYOUT_TARGET.y;
+				const shrink = 1 - 0.45 * eased;
+
+				g.save();
+				g.globalAlpha = t < 0.82 ? 1 : (1 - t) / 0.18;
+				const gradient = g.createRadialGradient(
+					x - radius * 0.3,
+					y - radius * 0.35,
+					radius * 0.15,
+					x,
+					y,
+					radius
+				);
+				gradient.addColorStop(0, '#ffffff');
+				gradient.addColorStop(0.45, color);
+				gradient.addColorStop(1, 'rgba(20, 14, 10, 0.9)');
+				g.beginPath();
+				g.arc(x, y, radius * shrink, 0, Math.PI * 2);
+				g.fillStyle = gradient;
+				g.fill();
+				g.restore();
+			}
+		}
+	}
+
 	/** 放出の閃光（プレイヤーの色）。 */
 	function drawFlashes(g: CanvasRenderingContext2D) {
 		for (const flash of view.flashes) {
@@ -569,10 +756,19 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 				drawBall(context, ball);
 			}
 
+			drawCaptures(context);
 			drawFlashes(context);
+			drawHotPocket(context, view.hot);
 		},
 		destroy: () => {
-			view = { balls: [], flashes: [], chute: [], turnStart: { x: 0, y: 0 } };
+			view = {
+				balls: [],
+				flashes: [],
+				captures: [],
+				hot: { pocketId: HOT_POCKET_ORDER[0], remaining: 0 },
+				chute: [],
+				turnStart: { x: 0, y: 0 }
+			};
 			layer.width = 0;
 			layer.height = 0;
 		}

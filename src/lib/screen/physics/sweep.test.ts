@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { BOARD, bottomPockets } from '../../board/data';
+import { pocketTargets } from '../../board/capture';
 import { createHeadlessBoard, initRapier } from './headless';
 import { createRandom, runSweep, spearman } from './sweep';
 
@@ -142,5 +143,18 @@ describe('短い掃引（通常の bun test 用）', () => {
 		const b = await runSweep(BOARD, { throws: 12, seed: 99, keepThrows: false });
 		expect(a.captures).toEqual(b.captures);
 		expect(a.spearman).toBe(b.spearman);
+	}, 120_000);
+
+	test('払い出しは穴の定義どおり（中穴 +1、当たりだけ +2、底穴 0/中央 +1、増玉 +2、チューリップ +3）', async () => {
+		const report = await runSweep(BOARD, { throws: 48, seed: 7, keepThrows: false });
+		for (const pocket of pocketTargets(BOARD)) {
+			const hits = report.captures[pocket.id] ?? 0;
+			const hot = report.hotCaptures[pocket.id] ?? 0;
+			// 当たり穴のときだけ +2 に置き換わる（それ以外は穴の定義の値）。
+			expect(report.payouts[pocket.id]).toBe(hits * pocket.payout + hot * (2 - pocket.payout));
+		}
+		expect(report.payoutTotal).toBe(
+			Object.values(report.payouts).reduce((sum, value) => sum + value, 0)
+		);
 	}, 120_000);
 });
