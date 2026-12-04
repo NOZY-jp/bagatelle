@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { createCeiling, createPegLayout } from '../../lib/screen/config';
+	import { createGuides, createPegLayout } from '../../lib/screen/config';
 
 	let canvas: HTMLCanvasElement | undefined = $state();
 	let count = $state(0);
@@ -32,12 +32,12 @@
 
 				const start = viewport();
 				const pegs = createPegLayout(start.width, start.height);
-				const ceiling = createCeiling(start.width, start.height);
+				const guides = createGuides(start.width, start.height);
 
-				const scene = createBoardScene(element, pegs, ceiling, start);
+				const scene = createBoardScene(element, pegs, guides, start);
 				const world = await createBoardWorld({
 					pegs,
-					ceiling,
+					guides,
 					width: start.width,
 					height: start.height
 				});

@@ -2,13 +2,7 @@
  * 盤面の描画。ワールド座標（px、原点は中央、y は上向き）をそのまま正射影で写す。
  */
 import * as THREE from 'three';
-import {
-	BALL_RADIUS,
-	LAUNCH_INSET_X,
-	LAUNCH_INSET_Y,
-	PEG_RADIUS,
-	type Vec2
-} from '../config';
+import { BALL_RADIUS, PEG_RADIUS, type Guide, type Vec2 } from '../config';
 import type { BallState } from '../physics/world';
 
 export type Viewport = { width: number; height: number };
@@ -23,13 +17,14 @@ export type BoardScene = {
 const BACKGROUND = 0x0b0e14;
 const PEG_COLOR = 0xd8dde8;
 const BALL_COLOR = 0x4cc9f0;
-const CEILING_COLOR = 0x1b2436;
+const CURVE_COLOR = 0xc9d1e0;
+const RAIL_COLOR = 0xe8873a;
 const LAUNCHER_COLOR = 0x51607a;
 
 export function createBoardScene(
 	canvas: HTMLCanvasElement,
 	pegs: Vec2[],
-	ceiling: Vec2[],
+	guides: Guide,
 	viewport: Viewport
 ): BoardScene {
 	const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -62,32 +57,39 @@ export function createBoardScene(
 	pegMesh.instanceMatrix.needsUpdate = true;
 	scene.add(pegMesh);
 
-	// 丸まった天井。円弧の点列を、画面上端まで埋めた面として描く。
-	let ceilingGeometry: THREE.ShapeGeometry | null = null;
-	let ceilingMaterial: THREE.MeshBasicMaterial | null = null;
-	let ceilingMesh: THREE.Mesh | null = null;
+	// カーブとレールを線で描く
+	const guideGroup = new THREE.Group();
+	const lineMaterials: THREE.LineBasicMaterial[] = [];
+	const lineGeometries: THREE.BufferGeometry[] = [];
 
-	if (ceiling.length >= 2) {
-		const topY = viewport.height / 2 + 400;
-		const shape = new THREE.Shape();
-		shape.moveTo(ceiling[0].x, topY);
-		for (const point of ceiling) shape.lineTo(point.x, point.y);
-		shape.lineTo(ceiling[ceiling.length - 1].x, topY);
-		shape.closePath();
+	function addLine(points: Vec2[], color: number) {
+		if (points.length < 2) return;
+		const positions = new Float32Array(points.length * 3);
+		points.forEach((point, index) => {
+			positions[index * 3] = point.x;
+			positions[index * 3 + 1] = point.y;
+			positions[index * 3 + 2] = 0.4;
+		});
 
-		ceilingGeometry = new THREE.ShapeGeometry(shape);
-		ceilingMaterial = new THREE.MeshBasicMaterial({ color: CEILING_COLOR });
-		ceilingMesh = new THREE.Mesh(ceilingGeometry, ceilingMaterial);
-		scene.add(ceilingMesh);
+		const geometry = new THREE.BufferGeometry();
+		geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+		const material = new THREE.LineBasicMaterial({ color });
+		lineGeometries.push(geometry);
+		lineMaterials.push(material);
+		guideGroup.add(new THREE.Line(geometry, material));
 	}
+
+	for (const curve of guides.curves) addLine(curve, CURVE_COLOR);
+	for (const rail of guides.rails) addLine(rail, RAIL_COLOR);
+	scene.add(guideGroup);
 
 	// 発射位置の目印
 	const launcherGeometry = new THREE.RingGeometry(PEG_RADIUS + 6, PEG_RADIUS + 12, 28);
 	const launcherMaterial = new THREE.MeshBasicMaterial({ color: LAUNCHER_COLOR });
 	const launcherMesh = new THREE.Mesh(launcherGeometry, launcherMaterial);
 	launcherMesh.position.set(
-		viewport.width / 2 - LAUNCH_INSET_X,
-		-viewport.height / 2 + LAUNCH_INSET_Y,
+		guides.track.start.x,
+		guides.track.start.y + BALL_RADIUS * 1.5,
 		0
 	);
 	scene.add(launcherMesh);
@@ -136,9 +138,8 @@ export function createBoardScene(
 			pegMesh.dispose();
 			pegGeometry.dispose();
 			pegMaterial.dispose();
-			ceilingMesh?.removeFromParent();
-			ceilingGeometry?.dispose();
-			ceilingMaterial?.dispose();
+			for (const geometry of lineGeometries) geometry.dispose();
+			for (const material of lineMaterials) material.dispose();
 			launcherGeometry.dispose();
 			launcherMaterial.dispose();
 			ballGeometry.dispose();

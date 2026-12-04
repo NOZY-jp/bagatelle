@@ -7,8 +7,6 @@ import {
 	BALL_RADIUS,
 	FIXED_DT,
 	GRAVITY_Y,
-	LAUNCH_INSET_X,
-	LAUNCH_INSET_Y,
 	LAUNCH_SPEED,
 	MAX_BALLS,
 	MAX_FRAME_DT,
@@ -18,6 +16,7 @@ import {
 	RESTITUTION_PEG,
 	SPAWN_SPREAD,
 	WALL_THICKNESS,
+	type Guide,
 	type Vec2
 } from '../config';
 
@@ -25,7 +24,7 @@ export type BallState = { id: number; x: number; y: number };
 
 export type BoardWorldOptions = {
 	pegs: Vec2[];
-	ceiling: Vec2[];
+	guides: Guide;
 	width: number;
 	height: number;
 };
@@ -42,7 +41,7 @@ export type BoardWorld = {
 };
 
 export async function createBoardWorld(options: BoardWorldOptions): Promise<BoardWorld> {
-	const { pegs, ceiling } = options;
+	const { pegs, guides } = options;
 
 	await RAPIER.init();
 
@@ -55,7 +54,7 @@ export async function createBoardWorld(options: BoardWorldOptions): Promise<Boar
 	world.integrationParameters.lengthUnit = 100;
 
 	/** 2 点間を細い直方体でつないで固定の壁にする。 */
-	function addSegment(from: Vec2, to: Vec2) {
+	function addSegment(from: Vec2, to: Vec2, restitution = 0.5) {
 		const dx = to.x - from.x;
 		const dy = to.y - from.y;
 		const length = Math.hypot(dx, dy);
@@ -69,7 +68,7 @@ export async function createBoardWorld(options: BoardWorldOptions): Promise<Boar
 		);
 		world.createCollider(
 			RAPIER.ColliderDesc.cuboid(length / 2, WALL_THICKNESS / 2, WALL_THICKNESS / 2)
-				.setRestitution(0.5)
+				.setRestitution(restitution)
 				.setFriction(0.05),
 			body
 		);
@@ -87,9 +86,12 @@ export async function createBoardWorld(options: BoardWorldOptions): Promise<Boar
 		);
 	}
 
-	// 丸まった天井
-	for (let i = 0; i < ceiling.length - 1; i++) {
-		addSegment(ceiling[i], ceiling[i + 1]);
+	// カーブ（玉を流す壁）は反発を強めに、外周レールは控えめに
+	for (const line of guides.curves) {
+		for (let i = 0; i < line.length - 1; i++) addSegment(line[i], line[i + 1], 0.8);
+	}
+	for (const line of guides.rails) {
+		for (let i = 0; i < line.length - 1; i++) addSegment(line[i], line[i + 1], 0.45);
 	}
 
 	const bodies = new Map<number, RAPIER.RigidBody>();
@@ -126,8 +128,8 @@ export async function createBoardWorld(options: BoardWorldOptions): Promise<Boar
 	}
 
 	function launch(power: number, angle: number): BallState | null {
-		const x = options.width / 2 - LAUNCH_INSET_X;
-		const y = -options.height / 2 + LAUNCH_INSET_Y;
+		const x = guides.track.start.x;
+		const y = guides.track.start.y + BALL_RADIUS * 1.5;
 		const speed = LAUNCH_SPEED * Math.min(Math.max(power, 0), 1);
 
 		// angle = 0 で真上、正の値で左へ

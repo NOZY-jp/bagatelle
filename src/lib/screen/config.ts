@@ -29,91 +29,64 @@ export const RESTITUTION_PEG = 0.6;
 /** 出現時の横方向の初期速度の幅（px/s）。真下に落ち続けるのを避ける。 */
 export const SPAWN_SPREAD = 40;
 
-/** 釘の間隔は玉の大きさに対する比率で決める（玉が素通りしない密度にする）。 */
-const PEG_GAP_X_RATIO = 4.2;
-const PEG_GAP_Y_RATIO = 3.8;
-
-/** 右端の釘を置かない発射レーンの幅。 */
-export const LANE_WIDTH = 240;
-
-/** 発射位置（画面右下からの内側の距離）。レーンの中に置く。 */
-export const LAUNCH_INSET_X = LANE_WIDTH / 2;
-export const LAUNCH_INSET_Y = 90;
-
-/** 強さ 1 のときの初速（px/s）。 */
-export const LAUNCH_SPEED = 2400;
-
-/** 天井の円弧。側面側と中央の高さを画面の高さに対する比率で決める。 */
-const CEILING_SIDE_RATIO = 0.1;
-const CEILING_PEAK_RATIO = 0.42;
-/** 弧が届く横幅の比率。 */
-const CEILING_SPAN_RATIO = 0.96;
-
-/** 天井の厚み。 */
+/** 壁の厚み（px）。 */
 export const WALL_THICKNESS = 12;
 
-/** 発射レーンの左側の壁の x 座標。 */
-export function laneWallX(width: number): number {
-	return width / 2 - LANE_WIDTH;
-}
+/** 強さ 1 のときの初速（px/s）。 */
+export const LAUNCH_SPEED = 2600;
 
-/**
- * 釘の配置。玉の直径に対して十分に密な千鳥格子にする。
- * 右端の発射レーンには釘を置かない。
- */
-export function createPegLayout(width: number, height: number): Vec2[] {
-	const gapX = BALL_RADIUS * PEG_GAP_X_RATIO;
-	const gapY = BALL_RADIUS * PEG_GAP_Y_RATIO;
+/** 盤面のガイド。 */
+export type Guide = {
+	/** 黒い細線のカーブ（玉を跳ね返す壁）。 */
+	curves: Vec2[][];
+	/** 橙のレール（外周と発射位置の右側）。 */
+	rails: Vec2[][];
+	/** 玉の発射位置。 */
+	track: { start: Vec2 };
+};
 
-	// 外周の余白を詰めて、端を狙って撃っても釘に当たるようにする
-	const marginX = Math.max(BALL_RADIUS * 2.2, width * 0.03);
-	const usableWidth = Math.max(laneWallX(width) - marginX, gapX);
+const toWorld = (rx: number, ry: number, width: number, height: number): Vec2 => ({
+	x: (rx - 0.5) * width,
+	y: (0.5 - ry) * height
+});
 
-	const top = height * 0.26;
-	const bottom = -height * 0.32;
-
-	const cols = Math.max(2, Math.floor(usableWidth / gapX) + 1);
-	const rows = Math.max(3, Math.floor((top - bottom) / gapY) + 1);
-
-	const stepX = usableWidth / (cols - 1);
-	const stepY = (top - bottom) / (rows - 1);
-
-	const pegs: Vec2[] = [];
-	for (let row = 0; row < rows; row++) {
-		const staggered = row % 2 === 1;
-		const count = staggered ? cols - 1 : cols;
-		const startX = staggered ? -usableWidth / 2 + stepX / 2 : -usableWidth / 2;
-
-		for (let col = 0; col < count; col++) {
-			const x = startX + col * stepX;
-			if (x > laneWallX(width) - PEG_RADIUS * 2) continue;
-			pegs.push({ x, y: top - row * stepY });
-		}
-	}
-
-	return pegs;
-}
-
-/** 天井の円弧の点列（左から右）。当たり判定と描画の両方で使う。 */
-export function createCeiling(width: number, height: number): Vec2[] {
-	const half = (width * CEILING_SPAN_RATIO) / 2;
-	const sideY = height * CEILING_SIDE_RATIO;
-	const peakY = height * CEILING_PEAK_RATIO;
-	const steps = 40;
-
+/** 2 次ベジェを点列にする。 */
+function bezier(from: Vec2, control: Vec2, to: Vec2, steps = 32): Vec2[] {
 	const points: Vec2[] = [];
 	for (let i = 0; i <= steps; i++) {
-		const x = -half + (2 * half * i) / steps;
-		// 端で sideY、中央で peakY になるコサインの弧
-		const t = (x / half) * (Math.PI / 2);
-		points.push({ x, y: sideY + (peakY - sideY) * Math.cos(t) });
+		const t = i / steps;
+		const u = 1 - t;
+		points.push({
+			x: u * u * from.x + 2 * u * t * control.x + t * t * to.x,
+			y: u * u * from.y + 2 * u * t * control.y + t * t * to.y
+		});
 	}
-
 	return points;
 }
 
-/** 円弧上の x における y（点列の線形補間）。 */
-export function ceilingYAt(points: Vec2[], x: number): number {
+/**
+ * 盤面のガイド形状。
+ * 黒いカーブは (25%,14%) から (85%,53%) へ下り、終端で縦向きに急になる。
+ * 玉は右下から打ち上げられ、カーブに当たって左へ流れ、釘の間へ落ちる。
+ */
+export function createGuides(width: number, height: number): Guide {
+	const p = (rx: number, ry: number) => toWorld(rx, ry, width, height);
+
+	const curve = bezier(p(0.25, 0.14), p(0.72, 0.18), p(0.85, 0.53));
+
+	// 外周のレール: 上辺と、カーブの終端から下へ伸びる右辺
+	const topRail = [p(-0.02, 0.1), p(0.85, 0.1)];
+	const rightRail = [p(0.85, 0.1), p(0.85, 0.53), p(0.85, 1.02)];
+
+	return {
+		curves: [curve],
+		rails: [topRail, rightRail],
+		track: { start: p(0.8, 1.0) }
+	};
+}
+
+/** 折れ線の x における y（線形補間）。 */
+export function polylineYAt(points: Vec2[], x: number): number {
 	if (points.length === 0) return 0;
 	if (x <= points[0].x) return points[0].y;
 
@@ -127,4 +100,51 @@ export function ceilingYAt(points: Vec2[], x: number): number {
 	}
 
 	return points[points.length - 1].y;
+}
+
+/**
+ * 釘の配置。玉の直径に対して密な千鳥格子。
+ * 黒いカーブより上と、右端の発射位置には置かない。
+ */
+export function createPegLayout(width: number, height: number): Vec2[] {
+	const gapX = BALL_RADIUS * 3.4;
+	const gapY = BALL_RADIUS * 3.0;
+
+	const guides = createGuides(width, height);
+	const curve = guides.curves[0];
+
+	const marginX = Math.max(BALL_RADIUS * 2.2, width * 0.03);
+	const leftLimit = -width / 2 + marginX;
+	const rightLimit = toWorld(0.7, 0, width, height).x;
+
+	const top = height * 0.38;
+	const bottom = -height * 0.32;
+
+	const cols = Math.max(2, Math.floor((rightLimit - leftLimit) / gapX) + 1);
+	const rows = Math.max(3, Math.floor((top - bottom) / gapY) + 1);
+
+	const stepX = cols > 1 ? (rightLimit - leftLimit) / (cols - 1) : 0;
+	const stepY = (top - bottom) / (rows - 1);
+
+	const pegs: Vec2[] = [];
+
+	for (let row = 0; row < rows; row++) {
+		const staggered = row % 2 === 1;
+		const count = staggered ? cols - 1 : cols;
+		const startX = staggered ? leftLimit + stepX / 2 : leftLimit;
+
+		for (let col = 0; col < count; col++) {
+			const x = startX + col * stepX;
+			const y = top - row * stepY;
+
+			// カーブの下側だけに置く
+			if (x >= curve[0].x && x <= curve[curve.length - 1].x) {
+				if (y > polylineYAt(curve, x) - BALL_RADIUS * 1.4) continue;
+			}
+
+			pegs.push({ x, y });
+		}
+	}
+
+	return pegs;
 }
