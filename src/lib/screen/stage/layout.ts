@@ -28,8 +28,10 @@ export const STUCK_CENTER_Y = BOARD_THICKNESS + 0.004;
 export const CUP_TOP_Y = STUCK_CENTER_Y - BALL_RADIUS;
 /** 受け皿の板厚（見えないので薄くてよい）。 */
 export const CUP_HEIGHT = 0.02;
-/** 受け皿の半径の余白（口より少し広い）。 */
-const CUP_MARGIN = 0.014;
+/** 受け皿の上端を板の上面よりどれだけ下げるか（床コライダーの開口縁と干渉させない）。 */
+export const CUP_RIM_DROP = 0.012;
+/** 受け皿の内壁を穴の口よりわずかに内側に寄せる余白（開口縁より外へ張り出さない）。 */
+const CUP_RIM_INSET = 0.002;
 
 /** この高さより下へ落ちた玉は盤の下へ抜けたものとして消す。 */
 export const FALL_KILL_Y = -1.4;
@@ -75,7 +77,7 @@ export function stageLayout(stage: StageDefinition): StageLayout {
 	const cups = stage.holes.map((hole) => ({
 		x: hole.x,
 		z: hole.z,
-		radius: hole.radius + CUP_MARGIN
+		radius: Math.max(BALL_RADIUS + 0.01, hole.radius - CUP_RIM_INSET)
 	}));
 
 	return { cups, pocket };

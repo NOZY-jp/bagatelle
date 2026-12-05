@@ -35,6 +35,8 @@ export type StageScene = {
 	sync(balls: StageBall[]): void;
 	/** 発射の溜め（0..1）。レーンの中の玉のあたりが光る。 */
 	setCharge(value: number): void;
+	/** 穴の暗い底の表示を物理の受け皿状態と同期する（全埋め解除中は非表示）。 */
+	setHoleBottomsVisible(visible: boolean): void;
 	/** 切り替え時のリセット（描いている玉を消す）。 */
 	reset(): void;
 	render(dt: number): void;
@@ -511,6 +513,7 @@ export function createStageScene(
 		metalness: 0.05
 	});
 	disposables.push(recessMat, lipMat);
+	const holeBottoms: THREE.Mesh[] = [];
 	for (const hole of stage.holes) {
 		// 開口の内側を一段暗い土台（ライナー）で縁取る。板の切り口の木口は
 		// 明るい面として残し、その下が暗いので「本当に開いている」と読める。
@@ -523,6 +526,7 @@ export function createStageScene(
 		const bottom = new THREE.Mesh(bottomGeo, recessMat);
 		bottom.position.set(hole.x, BOARD_THICKNESS - depth, hole.z);
 		holeGroup.add(bottom);
+		holeBottoms.push(bottom);
 		disposables.push(bottomGeo);
 
 		const wallGeo = new THREE.CylinderGeometry(
@@ -920,6 +924,9 @@ export function createStageScene(
 		},
 		setCharge(value: number) {
 			chargeTarget = Math.min(1, Math.max(0, value));
+		},
+		setHoleBottomsVisible(visible: boolean) {
+			for (const bottom of holeBottoms) bottom.visible = visible;
 		},
 		dispose() {
 			ballMeshes.clear();
