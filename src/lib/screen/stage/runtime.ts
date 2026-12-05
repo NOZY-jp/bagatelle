@@ -19,6 +19,7 @@ import {
 	type RoundState
 } from '../rules';
 import type { StageDefinition } from '../stages/types';
+import type { LaneSpec } from './arch';
 import { STUCK_CENTER_Y, StagePhysics } from './physics';
 import { createStageScene, type StageScene } from './scene';
 
@@ -43,16 +44,29 @@ export type StageRuntime = {
 	launch(power?: number, aim?: number): boolean;
 	/** 盤面の好きな位置に玉を落とす（クリック・検証用）。 */
 	drop(x: number, z: number, vx?: number, vz?: number): void;
+	/** 画面座標（clientX/clientY）→ 板面座標。盤の外なら null。 */
+	boardPointAt(clientX: number, clientY: number): { x: number; z: number } | null;
 	/** 穴の真上に玉を落とす（穴埋めの検証用）。 */
 	dropIntoHole(index: number): void;
 	/** 全埋めの演出が終わるのを待たずに加算まで進める（検証用）。 */
 	finishClear(): void;
+	/** 発射の溜め（0..1）。レーンの下の玉が光って溜まりを示す。 */
+	setPull(value: number): void;
 	/** 画面の大きさが変わったとき（カメラを寄せ直す）。 */
 	resize(viewport: { width: number; height: number }): void;
 	setMuted(muted: boolean): void;
 	state(): ScreenState;
+	/** 検証用: 盤の玉（レーンの中の玉を含む）とレーンの寸法。 */
+	debugBalls(): {
+		balls: Array<{ id: number; x: number; y: number; z: number; stuck: boolean }>;
+		lane: LaneSpec;
+		queuedInLane: number;
+	};
 	dispose(): void;
 };
+
+/** 全埋め 1 回ぶんの受け渡し。 */
+export type EscapeEvent = { count: number; likes: number; ball: number };
 
 export type RuntimeOptions = {
 	canvas: HTMLCanvasElement;
@@ -61,6 +75,12 @@ export type RuntimeOptions = {
 	/** 切り替え前のいいね！総数（盤面全体の総数なので持ち越す）。 */
 	initialLikes?: number;
 	onState?: (state: ScreenState) => void;
+	/**
+	 * 全埋めで穴から抜けた玉が盤の下へ落ちた瞬間に 1 回。
+	 * `/screen` はこの通知だけをサーバーへ送り、`/likes` が count 個を
+	 * 枠へ落とす（玉 1 個ずつの通知ではない）。
+	 */
+	onEscape?: (event: EscapeEvent) => void;
 };
 
 export async function createStageRuntime(options: RuntimeOptions): Promise<StageRuntime> {
@@ -70,7 +90,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 	let round = createRound(stage);
 	if (options.initialLikes) round = { ...round, likes: options.initialLikes };
 	const stock = createStock(stage.rules);
-	let message = 'クリックで玉を落とす / Space 長押しで発射';
+	let message = '長押しで溜めて離す / Space 長押しで発射';
 	let lastPayout: number | null = null;
 
 	const scene: StageScene = createStageScene(canvas, stage, viewport);
@@ -116,6 +136,17 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 					? `ポケット${pocket + 1} で +${payout} 球`
 					: `ポケット${pocket + 1} はハズレ`;
 			push();
+		},
+		onEscape: (ball) => {
+			// 全埋め 1 回につき 1 件だけ外へ知らせる（玉 1 個ずつ送ると、
+			// 枠側で「上から降ってくる」間隔がばらけて団子になる）。
+			if (reportedEscape) return;
+			reportedEscape = true;
+			options.onEscape?.({
+				count: stage.holes.length,
+				likes: stage.holes.length * stage.rules.likesPerHole,
+				ball
+			});
 		}
 	});
 
@@ -141,22 +172,32 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 	}
 
 	let clearing = false;
+	/** この全埋めの受け渡しをもう知らせたか。 */
+	let reportedEscape = false;
 
+	/**
+	 * 全埋めの開始。
+	 *
+	 * 受け皿を抜くだけで、玉はあとは**本物の物理**が運ぶ: 穴の中へ落ち、
+	 * 板の裏へ抜けて盤の下で消える。ワープも整列もない。
+	 * 抜けきったら `onEscape` で 1 回だけ外へ知らせ、`/likes` が同じ数だけ
+	 * 玉を枠へ落とす。加算は全部が抜けきってから（`finishClear`）。
+	 */
 	function startClear(): void {
 		if (clearing) return;
 		clearing = true;
-		// ハマった玉の位置を控えてから、物理の玉を裏へ落とす。
-		const positions = stage.holes.map((hole) => ({ x: hole.x, z: hole.z }));
-		scene.celebrate(positions, () => {
-			finishClear();
-		});
+		reportedEscape = false;
 		physics.releaseHoles();
+		scene.setHoleBottomsVisible(physics.holeCupsEnabled());
+		message = '全埋め！ 玉が盤の下へ抜けています';
 		push();
 	}
 
 	function finishClear(): void {
 		if (!clearing) return;
 		clearing = false;
+		physics.restoreHoles();
+		scene.setHoleBottomsVisible(physics.holeCupsEnabled());
 		round = releaseCleared(round, stage.rules.likesPerHole);
 		message = `いいね！ +${round.lastAward}`;
 		push();
@@ -195,6 +236,8 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		last = now;
 		physics.step(dt);
 		physics.prune();
+		if (clearing && physics.clearComplete()) finishClear();
+		scene.setHoleBottomsVisible(physics.holeCupsEnabled());
 		scene.sync(physics.balls());
 		scene.render(dt);
 		frame = requestAnimationFrame(loop);
@@ -208,8 +251,12 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 	return {
 		launch,
 		drop,
+		boardPointAt: (clientX, clientY) => scene.boardPointAt(clientX, clientY),
 		dropIntoHole,
 		finishClear,
+		setPull(value) {
+			scene.setCharge(value);
+		},
 		resize(next) {
 			scene.resize(next);
 		},
@@ -218,6 +265,19 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 			boardAudio.setMuted(muted);
 		},
 		state: snapshot,
+		debugBalls() {
+			return {
+				balls: physics.balls().map((ball) => ({
+					id: ball.id,
+					x: ball.x,
+					y: ball.y,
+					z: ball.z,
+					stuck: ball.stuck
+				})),
+				lane: physics.arch.lane,
+				queuedInLane: physics.laneBalls().length
+			};
+		},
 		dispose() {
 			cancelAnimationFrame(frame);
 			physics.dispose();
