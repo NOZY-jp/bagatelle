@@ -75,7 +75,7 @@ try {
 	await page.screenshot({ path: `${shots}/02-drawn.png` });
 	await page.waitForTimeout(350);
 	assert.equal((await state()).remaining, '7');
-	// Push sharply upward and keep the native touch active through viewport exit.
+	// Push sharply upward and keep the native touch active through roof transfer.
 	await touch('touchMove', 300, 680);
 	await page.waitForTimeout(250);
 	console.log('held flick', await state());

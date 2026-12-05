@@ -16,6 +16,7 @@ import {
 	keepClear,
 	lanePockets,
 	pocketRow,
+	segmentZone,
 	staggerGrid
 } from './parts';
 import { archClearance, archLayout, archOuterEdge } from '../stage/arch';
@@ -32,8 +33,10 @@ const BUMPERS = [
 		id: 'band-top',
 		label: '上のバー',
 		tint: '#c07a2a',
-		a: { x: -0.62, z: -1.5 },
-		b: { x: 0.62, z: -1.5 }
+		// 水平なバーは玉を上で受け止め、跳ねが収まると永久に支えてしまう。
+		// 左下がりに張り、弾いた後の玉をレーンから離れる方へ流す。
+		a: { x: -0.62, z: -1.15 },
+		b: { x: 0.62, z: -1.85 }
 	}),
 	bumper3({
 		id: 'band-left',
@@ -71,7 +74,7 @@ const BOARD = {
 	wallHeight: 0.34,
 	slopeDeg: 18,
 	launch: { x: 1.62, z: -2.5 },
-	launchSpeed: { min: 2.6, max: 6.6 }
+	launchSpeed: { min: 4.8, max: 6 }
 } as const;
 
 /** レーンとポケットの取り合いは寸法から決める。 */
@@ -81,6 +84,8 @@ const POCKETS = lanePockets(BOARD, ARCH);
 const ZONES = [
 	...HOLES.map(holeZone),
 	...BUMPERS.flatMap(bumperZone),
+	// 弾いた玉がバーと釘に挟まらず、斜面に沿って抜ける余白。
+	segmentZone(BUMPERS[0].points[0], BUMPERS[0].points[1], 0.32),
 	circleZone(0, 1.75, 0.45),
 	// 発射レーンと、その下の待機位置。
 	circleZone(ARCH.lane.centreX, ARCH.lane.startZ, 0.55)
@@ -110,7 +115,9 @@ export const RUBBER_BOARD: StageDefinition = defineStage({
 				z < 1.14 &&
 				keepClear(x, z, ZONES) &&
 				// 右のレーンと曲げ木アーチには釘を置かない（アーチは玉を運ぶ道）。
-				x < ARCH.lane.wallX - 0.06 &&
+				x < ARCH.lane.wallX - 0.3 &&
+				// 弱打がアーチから下りる右側を空け、釘でレーンへ打ち戻さない。
+				!(x > 0.85 && z < 0.5) &&
 				(archOuterEdge(ARCH, x) === null || z > archOuterEdge(ARCH, x)! + 0.09) &&
 				archClearance(ARCH, x, z) > 0.25
 		})

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { STAGES } from '../stages';
+import { PhoneSession, PHONE } from '../../phone/session';
 import { BALL_RADIUS, BOARD_THICKNESS, type StageDefinition } from '../stages/types';
 import { FALL_KILL_Y } from './layout';
 import { STUCK_CENTER_Y, StagePhysics } from './physics';
@@ -152,7 +153,52 @@ describe('下部ポケット（docs/game-rules.md §4）', () => {
 	});
 });
 
+test('上部の輪ゴムは玉を支え続けず、下の盤面へ流す', async () => {
+	const stage = STAGES.find((candidate) => candidate.id === 'rubber-board')!;
+	const physics = await StagePhysics.create({ stage });
+	const ball = physics.addBall(0.2, -1.95);
+	let descended = false;
+	for (let i = 0; i < 12 * 60; i++) {
+		physics.step(STEP);
+		const current = physics.ballById(ball.id);
+		if (!current) break;
+		descended ||= current.z > 0;
+	}
+	expect(descended).toBe(true);
+	physics.dispose();
+});
+
 describe('右の隠されたレーン（完成形）', () => {
+	for (const stage of STAGES)
+		for (const pull of [1, 1.2, PHONE.pull])
+			test(`${stage.id}: phone pull ${pull} leaves the arch and rolls down`, async () => {
+				const phone = new PhoneSession();
+				const advance = (seconds: number) => {
+					for (let i = 0; i < seconds * 240; i++) phone.step(1 / 240);
+				};
+				advance(2);
+				phone.begin(); phone.draw(PHONE.pull); phone.end(true); advance(5);
+				let power = -1;
+				phone.onExit = (value) => { power = value; };
+				phone.begin(); phone.draw(pull); advance(1.5); phone.end(); advance(3);
+				expect(power).toBeGreaterThan(0);
+				const physics = await StagePhysics.create({ stage });
+				const ball = physics.launch(power, 0);
+				let entered = false, descended = false;
+				let highest = 0;
+				for (let i = 0; i < 12 * 60; i++) {
+					physics.step(STEP);
+					const current = physics.ballById(ball.id);
+					if (!current) break;
+					highest = Math.max(highest, current.y);
+					entered ||= current.z < physics.arch.lane.z1;
+					descended ||= entered && current.x < physics.arch.lane.wallX - 0.1 && current.z > 0;
+				}
+				expect(entered).toBe(true);
+				expect(descended).toBe(true);
+				expect(highest).toBeLessThan(BOARD_THICKNESS + BALL_RADIUS + 0.05);
+				physics.dispose();
+			});
 	test('発射はレーンの下端から奥へ弾き上げ、蓋の下を抜けてアーチへ乗る', async () => {
 		const stage = STAGES[0];
 		const physics = await StagePhysics.create({ stage });
@@ -193,7 +239,9 @@ describe('右の隠されたレーン（完成形）', () => {
 	});
 
 	test('力を弱く撃つとレーンの底で静かに回収される（盤面には出ない）', async () => {
-		const stage = STAGES[0];
+		// A deliberately underpowered lane still recovers a returning marble.
+		const original = STAGES[0];
+		const stage = { ...original, board: { ...original.board, launchSpeed: { min: 2.6, max: 6 } } };
 		const physics = await StagePhysics.create({ stage });
 		const ball = physics.launch(0, 0);
 		let gone = false;

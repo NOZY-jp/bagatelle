@@ -97,7 +97,7 @@ export function createPhoneRuntime(options: {
 		scene.add(mesh);
 		return mesh;
 	}
-	// The long board and side rails continue above the viewport; there is no top rim.
+	// The board and covered lane continue upward beyond the viewport.
 	const base = timber(6, 0.32, 19, 3, -0.16, 2.8);
 	const baseWood = createCraftWoodMaterial({
 		offset: new THREE.Vector3(0.4, 2.1, 4.5),
@@ -122,6 +122,12 @@ export function createPhoneRuntime(options: {
 		dividerX, railHeight / 2, (PHONE.mouthBottom + boardBottom) / 2);
 	timber(dividerX - 0.35, railHeight, railWidth,
 		(dividerX + 0.35) / 2, railHeight / 2, boardBottom - railWidth / 2);
+	// Bridge both rails with the same wood as /screen's hidden launch lane.
+	// The underside clears the marble; the end grain makes the entrance visible.
+	timber(PHONE.laneWidth + railWidth * 2, PHONE.coverThickness,
+		PHONE.coverEdge - boardTop, PHONE.laneX,
+		PHONE.coverClearance + PHONE.coverThickness / 2,
+		(boardTop + PHONE.coverEdge) / 2);
 	const rod = timber(
 		PHONE.laneWidth - 0.04,
 		0.6,
@@ -356,10 +362,6 @@ export function createPhoneRuntime(options: {
 		camera.lookAt(3, 0, centerZ);
 		camera.updateProjectionMatrix();
 		camera.updateMatrixWorld();
-		// Project the visible top onto the board, including the slight camera tilt.
-		raycaster.setFromCamera(new THREE.Vector2(0, 1), camera);
-		raycaster.ray.intersectPlane(plane, point);
-		session.exitZ = point.z - PHONE.radius - 0.12;
 		renderer.setPixelRatio(
 			Math.min(window.devicePixelRatio, 2, Math.sqrt(1_300_000 / (w * h)))
 		);

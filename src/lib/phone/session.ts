@@ -12,7 +12,13 @@ export const PHONE = {
 	face: 7.8,
 	pull: 1.65,
 	rodLength: 2.9,
-	exit: -1.4,
+	// Keep a generous visible run-up, with a fixed roof before the viewport edge.
+	coverEdge: 3.2,
+	coverClearance: 0.76,
+	coverThickness: 0.18,
+	// /screen maps energy to 4.8..6 m/s; the minimum pays for its hidden climb.
+	transferCurve: 1.25,
+	maxTransferSpeed: 18.5,
 	stock: 8,
 	gravity: 18,
 	loadPull: 0.78,
@@ -31,7 +37,8 @@ export type StockBall = {
 };
 export type PhonePhase = 'ready' | 'drawing' | 'loading' | 'returning' | 'flying';
 export class PhoneSession {
-	exitZ: number = PHONE.exit;
+	// Transfer only after the trailing edge is safely beneath the wooden roof.
+	readonly exitZ = PHONE.coverEdge - PHONE.radius - 0.04;
 	phase: PhonePhase = 'ready';
 	pull = 0;
 	velocity = 0;
@@ -48,7 +55,6 @@ export class PhoneSession {
 	private released = false;
 	private cancelled = false;
 	private accumulator = 0;
-	private shotPower = 0;
 	private targetPull = 0;
 	private loadedThisGesture = false;
 	private launched = false;
@@ -77,7 +83,6 @@ export class PhoneSession {
 		this.cancelled = false;
 		this.targetPull = this.pull;
 		this.loadedThisGesture = !!this.ball;
-		this.shotPower = 0;
 		return true;
 	}
 	draw(value: number) {
@@ -248,8 +253,11 @@ export class PhoneSession {
 			this.ball.vx *= Math.exp(-2 * dt);
 			this.ball.velocity += PHONE.gravity * dt;
 			this.ball.z += this.ball.velocity * dt;
-			if (this.ball.z < this.exitZ) {
-				const power = this.shotPower;
+			if (this.ball.z < this.exitZ && this.ball.velocity < 0) {
+				// Preserve the energy left after climbing to the roof. /screen also
+				// interpolates squared speed, so weak shots stay weak on that board.
+				const energy = Math.min(1, (this.ball.velocity / PHONE.maxTransferSpeed) ** 2);
+				const power = energy ** PHONE.transferCurve;
 				this.ball = null;
 				this.launched = false;
 				if (this.phase === 'flying') this.phase = 'ready';
@@ -267,10 +275,6 @@ export class PhoneSession {
 					this.launched = true;
 					this.counts.shots++;
 				}
-				if (this.ball.velocity < 0)
-					this.shotPower = Math.max(
-						this.shotPower, Math.min(1, Math.abs(this.ball.velocity) / 22)
-					);
 				if (Math.abs(this.ball.velocity) < 0.05 && faceVelocity === 0) {
 					this.launched = false;
 					if (this.phase === 'flying') this.phase = 'ready';

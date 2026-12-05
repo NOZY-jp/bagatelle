@@ -37,10 +37,9 @@ const BOARD = {
 	wallHeight: 0.34,
 	slopeDeg: 16,
 	launch: { x: 1.52, z: -2.28 },
-	// アーチを上りきって左まで回るには、レーンを抜けた時点で 3.6 m/s 以上
-	// 要る（アーチの頂点は板の面から 1.5 上、重力の板面成分 2.7 m/s² で
-	// 登る）。`/lab/corinth` の実測値（3.6〜5.55）に合わせる。
-	launchSpeed: { min: 2.6, max: 6.6 }
+	// 弱打でも隠しレーンを抜けて盤面へ転がる速度から、左まで回る強打まで。
+	// 玉をレーン下端から打つため、アーチに着くまでの位置エネルギーも要る。
+	launchSpeed: { min: 4.8, max: 6 }
 } as const;
 
 /** レーンとポケットの取り合いは寸法から決める（ステージごとに手で書かない）。 */
@@ -87,6 +86,8 @@ export const FIRST_BOARD: StageDefinition = defineStage({
 				// 穴の間の通り道は残す（穴の口のまわりは holeZone が見ている）。
 				ZONES.every((zone) => zoneDistance(zone, x, z) > 0.02) &&
 				!inLane(x, z) &&
+				// 弱打が下りる出口で、釘が玉を隠しレーンへ打ち戻さない。
+				!(x > 0.85 && z < 0.5) &&
 				!outsideArch(x, z) &&
 				archClearance(layout, x, z) > clearance
 		});

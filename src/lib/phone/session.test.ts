@@ -58,7 +58,7 @@ for (const hz of [30, 60, 120]) {
 		s.draw(PHONE.pull);
 		advance(s, 1.5, hz);
 		s.draw(0);
-		advance(s, 0.2, hz);
+		advance(s, 0.1, hz);
 		expect(s.phase).toBe('drawing');
 		expect(s.ball!.z).toBeLessThan(PHONE.face + s.pull - PHONE.radius - 0.2);
 		expect(s.ball!.velocity).toBeLessThan(-5);
@@ -149,7 +149,7 @@ test('a half stroke loads one marble and leaves room to set launch power', () =>
 for (const hz of [30, 60, 120])
 	test(`a light held flick makes a small hop and returns at ${hz} Hz`, () => {
 		const s = retained();
-		s.begin(); s.draw(0.1);
+		s.begin(); s.draw(0.04);
 		advance(s, 1, hz);
 		const restingZ = s.ball!.z;
 		s.draw(0);
@@ -170,6 +170,34 @@ for (const hz of [30, 60, 120])
 		s.draw(0); advance(s, 2, hz);
 		expect(s.counts.exits).toBe(1);
 	});
+for (const hz of [30, 60, 120])
+	test(`roof transfer keeps weak, medium and strong shots distinct at ${hz} Hz`, () => {
+		const powers = [1, 1.2, PHONE.pull].map((pull) => {
+			const s = retained();
+			let power: number | undefined;
+			s.onExit = (value) => {
+				expect(s.ball).toBeNull();
+				power = value;
+			};
+			s.begin(); s.draw(pull); advance(s, 1.5, hz); s.end();
+			let crossed = false;
+			for (let i = 0; i < 3 * 240; i++) {
+				if (s.ball && s.ball.z >= s.exitZ) expect(power).toBeUndefined();
+				s.step(1 / 240);
+				crossed ||= power !== undefined;
+			}
+			expect(crossed).toBe(true);
+			expect(s.counts.exits).toBe(1);
+			return power!;
+		});
+		expect(powers[0]).toBeGreaterThan(0);
+		expect(powers[0]).toBeLessThan(0.15);
+		expect(powers[1]).toBeGreaterThan(powers[0] + 0.15);
+		expect(powers[1]).toBeLessThan(0.5);
+		expect(powers[2]).toBeGreaterThan(0.9);
+		expect(powers[2]).toBeLessThanOrEqual(1);
+	});
+
 test('weak shot falls back and can be shot again', () => {
 	const s = retained();
 	s.begin(); s.draw(0.2);
