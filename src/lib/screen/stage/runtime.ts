@@ -21,6 +21,7 @@ import {
 } from '../rules';
 import type { StageDefinition } from '../stages/types';
 import type { LaneSpec } from './arch';
+import type { HangingRingState } from './hanging-ring';
 import { STUCK_CENTER_Y, StagePhysics } from './physics';
 import { createStageScene, type StageScene } from './scene';
 
@@ -55,6 +56,10 @@ export type StageRuntime = {
 	setPull(value: number): void;
 	/** 画面の大きさが変わったとき（カメラを寄せ直す）。 */
 	resize(viewport: { width: number; height: number }): void;
+	/** 盤面を初期状態へ戻す（玉・吊りリングの姿勢をリセット）。 */
+	reset(): void;
+	/** 吊りリングの現在状態（検証・ラボ UI 用）。 */
+	hangingRings(): HangingRingState[];
 	setMuted(muted: boolean): void;
 	state(): ScreenState;
 	/** 検証用: 盤の玉（レーンの中の玉を含む）とレーンの寸法。 */
@@ -88,6 +93,8 @@ export type RuntimeOptions = {
 	onEscape?: (event: EscapeEvent) => void;
 };
 
+const INITIAL_MESSAGE = '長押しで溜めて離す / Space 長押しで発射';
+
 export async function createStageRuntime(options: RuntimeOptions): Promise<StageRuntime> {
 	const { canvas, stage } = options;
 	const viewport = options.viewport;
@@ -96,31 +103,30 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 	let round = createRound(stage);
 	if (options.initialLikes) round = { ...round, likes: options.initialLikes };
 	const stock = createStock(stage.rules);
-	let message = '長押しで溜めて離す / Space 長押しで発射';
+	let message = INITIAL_MESSAGE;
 	let lastPayout: number | null = null;
 
-	const scene: StageScene = options.scene ?? createStageScene(canvas, stage, viewport);
-	const marbleAudio = new MarbleAudio();
-	const boardAudio = new CorinthAudio({ volume: 0.8 });
+	let marbleAudio: MarbleAudio | null = null;
+	let boardAudio: CorinthAudio | null = null;
 
 	const physics = await StagePhysics.create({
 		stage,
 		onImpact: (impact) => {
 			switch (impact.surface) {
 				case 'glass':
-					marbleAudio.impact(impact.speed, 0.08, `g:${impact.ball}`);
+					marbleAudio?.impact(impact.speed, 0.08, `g:${impact.ball}`);
 					break;
 				case 'nail':
-					boardAudio.hit('nail', impact.speed, `n:${impact.ball}:${impact.x.toFixed(2)}`, 0.08);
+					boardAudio?.hit('nail', impact.speed, `n:${impact.ball}:${impact.x.toFixed(2)}`, 0.08);
 					break;
 				case 'plastic':
-					boardAudio.hit('plastic', impact.speed, `p:${impact.ball}`);
+					boardAudio?.hit('plastic', impact.speed, `p:${impact.ball}`);
 					break;
 				case 'rubber':
-					boardAudio.hit('wood', impact.speed * 1.1, `r:${impact.ball}`, 0.08);
+					boardAudio?.hit('wood', impact.speed * 1.1, `r:${impact.ball}`, 0.08);
 					break;
 				case 'wood':
-					boardAudio.hit('wood', impact.speed, `w:${impact.ball}`, 0.08);
+					boardAudio?.hit('wood', impact.speed, `w:${impact.ball}`, 0.08);
 					break;
 			}
 		},
@@ -162,6 +168,20 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		}
 	});
 
+	let activeScene: StageScene;
+	let activeMarbleAudio: MarbleAudio;
+	let activeBoardAudio: CorinthAudio;
+	try {
+		activeScene = options.scene ?? createStageScene(canvas, stage, viewport);
+		activeMarbleAudio = new MarbleAudio();
+		activeBoardAudio = new CorinthAudio({ volume: 0.8 });
+	} catch (error) {
+		physics.dispose();
+		throw error;
+	}
+	marbleAudio = activeMarbleAudio;
+	boardAudio = activeBoardAudio;
+
 	function push(): void {
 		options.onState?.(snapshot());
 	}
@@ -200,7 +220,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		clearing = true;
 		reportedEscape = false;
 		physics.releaseHoles();
-		scene.setHoleBottomsVisible(physics.holeCupsEnabled());
+		activeScene.setHoleBottomsVisible(physics.holeCupsEnabled());
 		message = '全埋め！ 玉が盤の下へ抜けています';
 		push();
 	}
@@ -209,7 +229,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		if (!clearing) return;
 		clearing = false;
 		physics.restoreHoles();
-		scene.setHoleBottomsVisible(physics.holeCupsEnabled());
+		activeScene.setHoleBottomsVisible(physics.holeCupsEnabled());
 		round = releaseCleared(round, stage.rules.likesPerHole);
 		message = `いいね！ +${round.lastAward}`;
 		push();
@@ -217,8 +237,8 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 	}
 
 	function launch(power = 0.8, aim = 0, owner?: Pick<Throw, 'id' | 'sessionId' | 'variant'>): boolean {
-		marbleAudio.unlock();
-		boardAudio.unlock();
+		activeMarbleAudio.unlock();
+		activeBoardAudio.unlock();
 		if (!owner?.sessionId && !spendBall(stock)) {
 			message = '手持ちの玉がありません';
 			push();
@@ -231,8 +251,8 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 	}
 
 	function drop(x: number, z: number, vx = 0, vz = 0, owner?: Pick<Throw, 'id' | 'sessionId' | 'variant'>): void {
-		marbleAudio.unlock();
-		boardAudio.unlock();
+		activeMarbleAudio.unlock();
+		activeBoardAudio.unlock();
 		const ball = physics.addBall(x, z, vx, vz, owner?.variant);
 		if (owner?.sessionId) owners.set(ball.id, owner);
 		push();
@@ -244,9 +264,17 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		physics.addBall(hole.x, hole.z, 0, 0.4);
 	}
 
-	marbleAudio.prepare();
-	boardAudio.prepare();
-	if (!options.scene) await scene.prepare();
+	activeMarbleAudio.prepare();
+	activeBoardAudio.prepare();
+	try {
+		if (!options.scene) await activeScene.prepare();
+	} catch (error) {
+		physics.dispose();
+		if (!options.scene) activeScene.dispose();
+		activeMarbleAudio.dispose();
+		activeBoardAudio.dispose();
+		throw error;
+	}
 	let frame = 0;
 	let last = performance.now();
 	const loop = (now: number) => {
@@ -257,33 +285,53 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		const live = new Set(physics.balls().map(ball => ball.id));
 		for (const id of owners.keys()) if (!live.has(id)) owners.delete(id);
 		if (clearing && physics.clearComplete()) finishClear();
-		scene.setHoleBottomsVisible(physics.holeCupsEnabled());
-		scene.sync(physics.renderBalls(), physics.renderSpinnerAngles());
-		scene.setShishiAngles(physics.shishiStates());
-		if (!options.scene) scene.render(dt);
+		activeScene.setHoleBottomsVisible(physics.holeCupsEnabled());
+		activeScene.sync(physics.renderBalls(), physics.renderSpinnerAngles(), physics.hangingRingStates());
+		activeScene.setShishiAngles(physics.shishiStates());
+		if (!options.scene) activeScene.render(dt);
 		frame = requestAnimationFrame(loop);
 	};
 	frame = requestAnimationFrame(loop);
 	push();
 
 	// 動作確認用のフック（ステージの当たり判定・カメラを外から見る）。
-	(window as unknown as { __bagatelleStageScene?: StageScene }).__bagatelleStageScene = scene;
+	(window as unknown as { __bagatelleStageScene?: StageScene }).__bagatelleStageScene = activeScene;
 
 	return {
 		launch,
 		drop,
-		boardPointAt: (clientX, clientY) => scene.boardPointAt(clientX, clientY),
+		boardPointAt: (clientX, clientY) => activeScene.boardPointAt(clientX, clientY),
 		dropIntoHole,
 		finishClear,
 		setPull(value) {
-			scene.setCharge(value);
+			activeScene.setCharge(value);
 		},
 		resize(next) {
-			scene.resize(next);
+			activeScene.resize(next);
+		},
+		reset() {
+			clearing = false;
+			reportedEscape = false;
+			owners.clear();
+			physics.reset();
+			activeScene.reset();
+			activeScene.setCharge(0);
+			activeScene.setHoleBottomsVisible(physics.holeCupsEnabled());
+			activeScene.sync(physics.renderBalls(), physics.renderSpinnerAngles(), physics.hangingRingStates());
+			activeScene.setShishiAngles(physics.shishiStates());
+			round = createRound(stage);
+			if (options.initialLikes) round = { ...round, likes: options.initialLikes };
+			stock.balls = stage.rules.initialBalls;
+			lastPayout = null;
+			message = INITIAL_MESSAGE;
+			push();
+		},
+		hangingRings() {
+			return physics.hangingRingStates();
 		},
 		setMuted(muted: boolean) {
-			marbleAudio.setMuted(muted);
-			boardAudio.setMuted(muted);
+			activeMarbleAudio.setMuted(muted);
+			activeBoardAudio.setMuted(muted);
 		},
 		state: snapshot,
 		debugBalls() {
@@ -305,9 +353,9 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		dispose() {
 			cancelAnimationFrame(frame);
 			physics.dispose();
-			if (!options.scene) scene.dispose();
-			marbleAudio.dispose();
-			boardAudio.dispose();
+			if (!options.scene) activeScene.dispose();
+			activeMarbleAudio.dispose();
+			activeBoardAudio.dispose();
 		}
 	};
 }

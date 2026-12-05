@@ -21,6 +21,8 @@ import { createPinField } from '../../lab/corinth/pins';
 import { makeCausticTexture, makePaperTexture } from '../../lab/marble/textures';
 import { createCraftWoodMaterial } from '../../lab/wood/material';
 import { type StageBall } from './physics';
+import { hangingRingLayout, type HangingRingState } from './hanging-ring';
+import { createHangingRingField } from './hanging-ring-mesh';
 import { HOLE_LINER_INSET, HOLE_SEGMENTS, stageLayout } from './layout';
 import { SPINNER_AXLE_STAND } from './spinner';
 import { createSpinnerField } from './spinner-mesh';
@@ -43,8 +45,12 @@ export type StageScene = {
 	resize(viewport: Viewport): void;
 	/** 画面のクリック位置を板面座標にする（Raycaster。板の傾きも込み）。 */
 	boardPointAt(clientX: number, clientY: number): { x: number; z: number } | null;
-	/** 物理の玉と風車を描く。 */
-	sync(balls: StageBall[], spinnerAngles: readonly number[]): void;
+	/** 物理の玉・風車・吊りリングを描く。 */
+	sync(
+		balls: StageBall[],
+		spinnerAngles: readonly number[],
+		hangingRings?: readonly HangingRingState[]
+	): void;
 	/** 発射の溜め（0..1）。レーンの中の玉のあたりが光る。 */
 	setCharge(value: number): void;
 	/** 鹿威しの羽根を物理の角度に合わせる（rad、逆 T 字が 0）。 */
@@ -85,74 +91,77 @@ function createStudioEnvironment(renderer: THREE.WebGLRenderer): {
 	const envScene = new THREE.Scene();
 	const geometries: THREE.BufferGeometry[] = [];
 	const materials: THREE.Material[] = [];
+	let glowTex: THREE.CanvasTexture | null = null;
 
-	const shellGeo = new THREE.SphereGeometry(26, 40, 28);
-	const shellMat = new THREE.MeshBasicMaterial({
-		color: new THREE.Color(0.16, 0.145, 0.125),
-		side: THREE.BackSide
-	});
-	geometries.push(shellGeo);
-	materials.push(shellMat);
-	envScene.add(new THREE.Mesh(shellGeo, shellMat));
-
-	const glowSize = 128;
-	const glowCanvas = document.createElement('canvas');
-	glowCanvas.width = glowSize;
-	glowCanvas.height = glowSize;
-	const ctx = glowCanvas.getContext('2d');
-	if (!ctx) throw new Error('Could not create studio panel texture');
-	const grad = ctx.createRadialGradient(
-		glowSize / 2,
-		glowSize / 2,
-		0,
-		glowSize / 2,
-		glowSize / 2,
-		glowSize / 2
-	);
-	grad.addColorStop(0, 'rgba(255,255,255,1)');
-	grad.addColorStop(0.55, 'rgba(255,255,255,0.7)');
-	grad.addColorStop(0.85, 'rgba(255,255,255,0.16)');
-	grad.addColorStop(1, 'rgba(255,255,255,0)');
-	ctx.fillStyle = grad;
-	ctx.fillRect(0, 0, glowSize, glowSize);
-	const glowTex = new THREE.CanvasTexture(glowCanvas);
-	glowTex.colorSpace = THREE.SRGBColorSpace;
-
-	const addPanel = (
-		pos: [number, number, number],
-		scale: [number, number],
-		color: THREE.Color,
-		soft = true
-	) => {
-		const geo = new THREE.CircleGeometry(1, 40);
-		const mat = new THREE.MeshBasicMaterial({
-			color,
-			...(soft ? { alphaMap: glowTex, transparent: true, depthWrite: false } : {}),
-			side: THREE.DoubleSide
+	try {
+		const shellGeo = new THREE.SphereGeometry(26, 40, 28);
+		const shellMat = new THREE.MeshBasicMaterial({
+			color: new THREE.Color(0.16, 0.145, 0.125),
+			side: THREE.BackSide
 		});
-		geometries.push(geo);
-		materials.push(mat);
-		const mesh = new THREE.Mesh(geo, mat);
-		mesh.position.set(pos[0], pos[1], pos[2]);
-		mesh.scale.set(scale[0], scale[1], 1);
-		mesh.lookAt(0, 0.3, 0);
-		envScene.add(mesh);
-	};
+		geometries.push(shellGeo);
+		materials.push(shellMat);
+		envScene.add(new THREE.Mesh(shellGeo, shellMat));
 
-	addPanel([-4.6, 10.0, 5.6], [9.0, 6.0], new THREE.Color(2.85, 2.7, 2.48));
-	addPanel([9.0, 5.0, 2.6], [6.2, 4.2], new THREE.Color(1.35, 1.5, 1.75));
-	addPanel([1.6, 4.6, -8.8], [8.0, 3.6], new THREE.Color(2.15, 1.86, 1.5));
-	addPanel([0, -7.0, 0], [15, 15], new THREE.Color(0.82, 0.74, 0.63));
-	addPanel([-2.6, 7.2, 5.0], [0.44, 0.44], new THREE.Color(9.6, 9.3, 8.9), false);
-	addPanel([3.6, 6.0, 4.2], [0.26, 0.26], new THREE.Color(7.8, 8.0, 8.4), false);
+		const glowSize = 128;
+		const glowCanvas = document.createElement('canvas');
+		glowCanvas.width = glowSize;
+		glowCanvas.height = glowSize;
+		const ctx = glowCanvas.getContext('2d');
+		if (!ctx) throw new Error('Could not create studio panel texture');
+		const grad = ctx.createRadialGradient(
+			glowSize / 2,
+			glowSize / 2,
+			0,
+			glowSize / 2,
+			glowSize / 2,
+			glowSize / 2
+		);
+		grad.addColorStop(0, 'rgba(255,255,255,1)');
+		grad.addColorStop(0.55, 'rgba(255,255,255,0.7)');
+		grad.addColorStop(0.85, 'rgba(255,255,255,0.16)');
+		grad.addColorStop(1, 'rgba(255,255,255,0)');
+		ctx.fillStyle = grad;
+		ctx.fillRect(0, 0, glowSize, glowSize);
+		glowTex = new THREE.CanvasTexture(glowCanvas);
+		glowTex.colorSpace = THREE.SRGBColorSpace;
 
-	const rt = pmrem.fromScene(envScene, 0.04);
-	glowTex.dispose();
-	for (const g of geometries) g.dispose();
-	for (const m of materials) m.dispose();
-	pmrem.dispose();
+		const addPanel = (
+			pos: [number, number, number],
+			scale: [number, number],
+			color: THREE.Color,
+			soft = true
+		) => {
+			const geo = new THREE.CircleGeometry(1, 40);
+			const mat = new THREE.MeshBasicMaterial({
+				color,
+				...(soft ? { alphaMap: glowTex, transparent: true, depthWrite: false } : {}),
+				side: THREE.DoubleSide
+			});
+			geometries.push(geo);
+			materials.push(mat);
+			const mesh = new THREE.Mesh(geo, mat);
+			mesh.position.set(pos[0], pos[1], pos[2]);
+			mesh.scale.set(scale[0], scale[1], 1);
+			mesh.lookAt(0, 0.3, 0);
+			envScene.add(mesh);
+		};
 
-	return { texture: rt.texture, dispose: () => rt.dispose() };
+		addPanel([-4.6, 10.0, 5.6], [9.0, 6.0], new THREE.Color(2.85, 2.7, 2.48));
+		addPanel([9.0, 5.0, 2.6], [6.2, 4.2], new THREE.Color(1.35, 1.5, 1.75));
+		addPanel([1.6, 4.6, -8.8], [8.0, 3.6], new THREE.Color(2.15, 1.86, 1.5));
+		addPanel([0, -7.0, 0], [15, 15], new THREE.Color(0.82, 0.74, 0.63));
+		addPanel([-2.6, 7.2, 5.0], [0.44, 0.44], new THREE.Color(9.6, 9.3, 8.9), false);
+		addPanel([3.6, 6.0, 4.2], [0.26, 0.26], new THREE.Color(7.8, 8.0, 8.4), false);
+
+		const rt = pmrem.fromScene(envScene, 0.04);
+		return { texture: rt.texture, dispose: () => rt.dispose() };
+	} finally {
+		glowTex?.dispose();
+		for (const g of geometries) g.dispose();
+		for (const m of materials) m.dispose();
+		pmrem.dispose();
+	}
 }
 
 /**
@@ -248,6 +257,9 @@ export function createStageScene(
 	sharedRenderer?: THREE.WebGLRenderer
 ): StageScene {
 	const renderer = sharedRenderer ?? new THREE.WebGLRenderer({ canvas, antialias: true });
+	const disposables: Array<{ dispose: () => void }> = [];
+	let env: { texture: THREE.Texture; dispose: () => void } | null = null;
+	try {
 	renderer.setPixelRatio(drawingPixelRatio(viewport.width, viewport.height));
 	renderer.setSize(viewport.width, viewport.height, false);
 	renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -258,7 +270,7 @@ export function createStageScene(
 
 	const scene = new THREE.Scene();
 	scene.background = new THREE.Color('#e6dfd3');
-	const env = createStudioEnvironment(renderer);
+	env = createStudioEnvironment(renderer);
 	scene.environment = env.texture;
 
 	const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.05, 90);
@@ -305,7 +317,6 @@ export function createStageScene(
 	ground.receiveShadow = true;
 	scene.add(ground);
 
-	const disposables: Array<{ dispose: () => void }> = [];
 	disposables.push(groundGeo, groundMat, paperTex);
 
 	// ---- 盤（板面座標のまま、傾けて置く） ---------------------------------
@@ -573,7 +584,8 @@ export function createStageScene(
 
 	// ---- 立ち真鍮釘 ---------------------------------------------------------
 	const spinners = stage.spinners ?? [];
-	if (stage.nails.length > 0 || spinners.length > 0) {
+	const hangingRings = stage.hangingRings ?? [];
+	if (stage.nails.length > 0 || spinners.length > 0 || hangingRings.length > 0) {
 		const pins = stage.nails.map((nail, index) => {
 			const seed = (index * 2.399963) % (Math.PI * 2);
 			return {
@@ -600,6 +612,20 @@ export function createStageScene(
 				tone: 0.5
 			});
 		}
+		for (const ring of hangingRings) {
+			const layout = hangingRingLayout(ring);
+			// 吊りリングの支点釘。糸を丸頭の下に巻けるよう垂直に打つ。
+			pins.push({
+				x: ring.x,
+				z: ring.z,
+				radius: NAIL_RADIUS,
+				stand: layout.nailStand,
+				lean: 0,
+				leanDir: 0,
+				spin: 0,
+				tone: 0.55
+			});
+		}
 		const field = createPinField(pins);
 		field.mesh.position.y = BOARD_THICKNESS;
 		boardGroup.add(field.mesh);
@@ -609,6 +635,10 @@ export function createStageScene(
 	const spinnerField = createSpinnerField(spinners);
 	boardGroup.add(spinnerField.group);
 	disposables.push(spinnerField);
+
+	const hangingRingField = createHangingRingField(hangingRings);
+	boardGroup.add(hangingRingField.group);
+	disposables.push(hangingRingField);
 
 	// ---- 輪ゴムバンパー -----------------------------------------------------
 	if (stage.bumpers.length > 0) {
@@ -943,8 +973,13 @@ export function createStageScene(
 		ballMeshes.delete(id);
 	}
 
-	function sync(balls: StageBall[], spinnerAngles: readonly number[]) {
+	function sync(
+		balls: StageBall[],
+		spinnerAngles: readonly number[],
+		hangingRings: readonly HangingRingState[] = []
+	) {
 		spinnerField.sync(spinnerAngles);
+		if (hangingRings.length > 0) hangingRingField.sync(hangingRings);
 		const alive = new Set<number>();
 		for (const ball of balls) {
 			alive.add(ball.id);
@@ -992,13 +1027,10 @@ export function createStageScene(
 	function reset() {
 		for (const id of [...ballMeshes.keys()]) removeBallMesh(id);
 		lastPositions.clear();
-		setChargeImmediate();
+		hangingRingField.reset();
 		spinnerField.sync(stage.spinners?.map(() => 0) ?? []);
 		for (const view of shishiViews.values()) view.pivot.rotation.y = 0;
 		for (const bottom of holeBottoms) bottom.visible = true;
-	}
-
-	function setChargeImmediate() {
 		chargeLevel = 0;
 		chargeTarget = 0;
 		glowMat.opacity = 0;
@@ -1067,7 +1099,7 @@ export function createStageScene(
 		dispose() {
 			ballMeshes.clear();
 			for (const d of disposables) d.dispose();
-			env.dispose();
+			env?.dispose();
 			if (!sharedRenderer) renderer.dispose();
 		},
 		__debug: {
@@ -1085,4 +1117,10 @@ export function createStageScene(
 				}))
 		}
 	};
+	} catch (error) {
+		for (const d of disposables) d.dispose();
+		env?.dispose();
+		if (!sharedRenderer) renderer.dispose();
+		throw error;
+	}
 }
