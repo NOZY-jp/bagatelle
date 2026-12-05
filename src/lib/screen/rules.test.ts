@@ -21,15 +21,15 @@ describe('ステージ定義', () => {
 		{ id: 'funnel-nails', name: 'じょうごの釘盤', holes: 4, stock: 7, payouts: [0, 1, 0, 2, 0, 1, 0] },
 		{ id: 'gate-corridor', name: '命釘の回廊', holes: 5, stock: 8, payouts: [1, 0, 0, 2, 0, 0, 1] }
 	])('$name は釘と穴だけで遊べる', ({ id, name, holes, stock, payouts }) => {
-		const stage = stageById(id);
+		const stage = stageById(id)!;
 		expect(stage).toBeDefined();
-		expect(stage!.name).toBe(name);
-		expect(stage!.holes).toHaveLength(holes);
-		expect(stage!.rules.initialBalls).toBe(stock);
-		expect(stage!.pockets.map((pocket) => pocket.payout)).toEqual(payouts);
-		expect(stage!.nails.length).toBeGreaterThan(0);
-		expect(stage!.bumpers).toEqual([]);
-		expect(stage!.guides).toEqual([]);
+		expect(stage.name).toBe(name);
+		expect(stage.holes).toHaveLength(holes);
+		expect(stage.rules.initialBalls).toBe(stock);
+		expect(stage.pockets.map((pocket) => pocket.payout)).toEqual([...payouts]);
+		expect(stage.nails.length).toBeGreaterThan(0);
+		expect(stage.bumpers).toEqual([]);
+		expect(stage.guides).toEqual([]);
 	});
 
 	test('2 つの性格の違うステージが登録されている', () => {

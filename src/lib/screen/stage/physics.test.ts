@@ -6,16 +6,21 @@ import { STUCK_CENTER_Y, StagePhysics } from './physics';
 const STEP = 1 / 60;
 
 test.each(['funnel-nails', 'gate-corridor'])('%s は発射台から全穴を狙え、外れ玉は底まで抜ける', async (id) => {
-	const stage = stageById(id);
-	expect(stage).toBeDefined();
-	const hits = Array<number>(stage!.holes.length).fill(0);
+	const stage = stageById(id)!;
+	const hits = Array<number>(stage.holes.length).fill(0);
 	let pockets = 0;
 	for (let percent = 10; percent <= 100; percent++) {
 		let settled = false;
 		const physics = await StagePhysics.create({
-			stage: stage!,
-			onCapture: (_, hole) => { hits[hole]++; settled = true; },
-			onPocket: () => { pockets++; settled = true; }
+			stage,
+			onCapture: (_, hole) => {
+				hits[hole]++;
+				settled = true;
+			},
+			onPocket: () => {
+				pockets++;
+				settled = true;
+			}
 		});
 		try {
 			physics.launch(percent / 100);
@@ -27,6 +32,26 @@ test.each(['funnel-nails', 'gate-corridor'])('%s は発射台から全穴を狙�
 	}
 	expect(hits.every((count) => count > 0), `穴別捕獲数 ${hits}`).toBe(true);
 	expect(pockets).toBeGreaterThan(0);
+}, 30_000);
+
+test.each([
+	{ id: 'funnel-nails', powers: [0.30, 0.31, 0.37, 0.64] },
+	{ id: 'gate-corridor', powers: [0.30, 0.35, 0.39, 0.43, 0.91] }
+])('$id は先に入った玉を残して全穴を埋められる', async ({ id, powers }) => {
+	const stage = stageById(id)!;
+	const filled = new Set<number>();
+	const physics = await StagePhysics.create({ stage, onCapture: (_, hole) => filled.add(hole) });
+	try {
+		for (const power of powers) {
+			const before = filled.size;
+			physics.launch(power);
+			for (let frame = 0; frame < 600 && filled.size === before; frame++) physics.step(STEP);
+			expect(filled.size).toBe(before + 1);
+		}
+		expect(physics.stuckHoles().filter((ball) => ball !== null)).toHaveLength(stage.holes.length);
+	} finally {
+		physics.dispose();
+	}
 });
 
 /** 玉を落として、止まるまで回す。 */
