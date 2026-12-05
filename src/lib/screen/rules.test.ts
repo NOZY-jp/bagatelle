@@ -15,8 +15,11 @@ import {
 } from './rules';
 import { SHISHI_DEMO_STAGE } from '../lab/shishi/stage';
 import { STAGES, DEFAULT_STAGE_ID, nextStage, stageById } from './stages';
+import { BALL_DIAMETER } from './stages/parts';
 import { BALL_RADIUS, NAIL_RADIUS } from './stages/types';
+import { DEFAULT_RING_LAB_CONFIG, buildRingLabStage } from '../lab/ring/stage';
 import { archClearance, archLayout, archOuterEdge } from './stage/arch';
+import { hangingRingLayout } from './stage/hanging-ring';
 
 describe('ステージ定義', () => {
 	test.each([
@@ -243,6 +246,23 @@ describe('ステージ定義', () => {
 			}
 			// 発射した玉がすぐ下の枠に当たらない（手前の縁の手前から撃つ）。
 			expect(launch.z).toBeLessThan(stage.board.frontZ);
+		}
+	});
+
+	test('吊りリング障害物の定義は玉径より大きく厚みも玉径程度で盤内に収まる', () => {
+		const labStages = (['single', 'trio', 'cascade'] as const).map((preset) =>
+			buildRingLabStage({ ...DEFAULT_RING_LAB_CONFIG, preset })
+		);
+		for (const stage of [...STAGES, ...labStages]) {
+			for (const ring of stage.hangingRings ?? []) {
+				const layout = hangingRingLayout(ring);
+				expect(layout.outerDiameter).toBeGreaterThan(BALL_DIAMETER);
+				expect(layout.thickness).toBeGreaterThanOrEqual(BALL_DIAMETER * 0.75);
+				expect(layout.thickness).toBeLessThanOrEqual(BALL_DIAMETER * 1.35);
+				expect(Math.abs(ring.x)).toBeLessThan(stage.board.innerHalfX);
+				expect(ring.z).toBeGreaterThan(stage.board.backZ);
+				expect(layout.restCenter.z + layout.outerRadius).toBeLessThan(stage.board.frontZ);
+			}
 		}
 	});
 });
