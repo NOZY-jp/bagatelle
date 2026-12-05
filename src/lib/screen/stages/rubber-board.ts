@@ -14,9 +14,11 @@ import {
 	defineStage,
 	holeZone,
 	keepClear,
+	lanePockets,
 	pocketRow,
 	staggerGrid
 } from './parts';
+import { archClearance, archLayout, archOuterEdge } from '../stage/arch';
 
 const HOLES = [
 	{ id: 'hole-far-left', x: -1.08, z: 0.34, radius: 0.125 },
@@ -60,11 +62,28 @@ const ANCHORS: NailSpec[] = BUMPERS.flatMap((bumper) =>
 	}))
 );
 
+/** 盤の寸法。レーンの寸法（釘の余白）を先に決めるのに要る。 */
+const BOARD = {
+	innerHalfX: 1.7,
+	backZ: -2.7,
+	frontZ: 2.1,
+	wallThickness: 0.16,
+	wallHeight: 0.34,
+	slopeDeg: 18,
+	launch: { x: 1.62, z: -2.5 },
+	launchSpeed: { min: 2.6, max: 6.6 }
+} as const;
+
+/** レーンとポケットの取り合いは寸法から決める。 */
+const ARCH = archLayout(BOARD);
+const POCKETS = lanePockets(BOARD, ARCH);
+
 const ZONES = [
 	...HOLES.map(holeZone),
 	...BUMPERS.flatMap(bumperZone),
 	circleZone(0, 1.75, 0.45),
-	circleZone(0.95, -2.42, 0.55)
+	// 発射レーンと、その下の待機位置。
+	circleZone(ARCH.lane.centreX, ARCH.lane.startZ, 0.55)
 ];
 
 export const RUBBER_BOARD: StageDefinition = defineStage({
@@ -75,18 +94,9 @@ export const RUBBER_BOARD: StageDefinition = defineStage({
 		initialBalls: 7,
 		likesPerHole: 1
 	},
-	board: {
-		innerHalfX: 1.7,
-		backZ: -2.7,
-		frontZ: 2.1,
-		wallThickness: 0.16,
-		wallHeight: 0.34,
-		slopeDeg: 18,
-		launch: { x: 0.95, z: -2.5 },
-		launchSpeed: { min: 2.6, max: 5.4 }
-	},
+	board: { ...BOARD, pocketSpan: POCKETS },
 	holes: HOLES,
-	pockets: pocketRow(1.7, [0, 1, 0, 3, 0, 1, 0]),
+	pockets: pocketRow(BOARD.innerHalfX, [0, 1, 0, 3, 0, 1, 0], POCKETS),
 	nails: [
 		...ANCHORS,
 		...staggerGrid({
@@ -95,7 +105,14 @@ export const RUBBER_BOARD: StageDefinition = defineStage({
 			columns: 5,
 			rows: 12,
 			z0: -2.32,
-			keep: (x, z) => Math.abs(x) < 1.5 && z < 1.14 && keepClear(x, z, ZONES)
+			keep: (x, z) =>
+				Math.abs(x) < 1.5 &&
+				z < 1.14 &&
+				keepClear(x, z, ZONES) &&
+				// 右のレーンと曲げ木アーチには釘を置かない（アーチは玉を運ぶ道）。
+				x < ARCH.lane.wallX - 0.06 &&
+				(archOuterEdge(ARCH, x) === null || z > archOuterEdge(ARCH, x)! + 0.09) &&
+				archClearance(ARCH, x, z) > 0.25
 		})
 	],
 	bumpers: BUMPERS,

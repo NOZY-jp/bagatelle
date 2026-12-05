@@ -40,11 +40,12 @@ describe('盤面途中の穴（docs/game-rules.md §2）', () => {
 		expect(stuck).toBeDefined();
 		// 上半分だけ頭を出す: 中心は板の面の高さにあり、球の上端は板の上、
 		// 下端は板の下（穴に沈む）。
-		expect(Math.abs((stuck?.y ?? 0) - STUCK_CENTER_Y)).toBeLessThan(1e-3);
+		// 受け皿の上に座るので、設計値から数ミリ以内（板の面の高さ）。
+		expect(Math.abs((stuck?.y ?? 0) - STUCK_CENTER_Y)).toBeLessThan(0.01);
 		expect(STUCK_CENTER_Y + BALL_RADIUS).toBeGreaterThan(BOARD_THICKNESS);
 		expect(STUCK_CENTER_Y - BALL_RADIUS).toBeLessThan(BOARD_THICKNESS);
-		// 穴の中心に居る（動かない）。
-		expect(Math.hypot((stuck?.x ?? 0) - hole.x, (stuck?.z ?? 0) - hole.z)).toBeLessThan(1e-3);
+		// 穴の中心に座っている（受け皿のすり鉢が中心へ落とす）。
+		expect(Math.hypot((stuck?.x ?? 0) - hole.x, (stuck?.z ?? 0) - hole.z)).toBeLessThan(0.02);
 	});
 
 	test('ハマった玉は障害物になり、同じ穴には次の玉が入らない', async () => {
@@ -78,9 +79,13 @@ describe('盤面途中の穴（docs/game-rules.md §2）', () => {
 		expect(balls.length).toBe(1);
 	});
 
-	test('全埋めのあと releaseHoles で玉が盤面から消え、穴が空になる', async () => {
+	test('全埋めのあと releaseHoles で玉は裏の樋を通り、いいね！枠へ帰る', async () => {
 		const stage = STAGES[0];
-		const physics = await StagePhysics.create({ stage });
+		const landed: number[] = [];
+		const physics = await StagePhysics.create({
+			stage,
+			onTray: (ball) => landed.push(ball)
+		});
 		for (const hole of stage.holes) {
 			physics.addBall(hole.x, hole.z + 0.04, 0, 0.3);
 		}
@@ -88,8 +93,20 @@ describe('盤面途中の穴（docs/game-rules.md §2）', () => {
 		expect(physics.stuckHoles().every((id) => id !== null)).toBe(true);
 
 		physics.releaseHoles();
-		expect(physics.ballCount()).toBe(0);
 		expect(physics.stuckHoles().every((id) => id === null)).toBe(true);
+
+		// ワープしない: 玉は落ちて樋を転がり、枠の床に着く。
+		for (let i = 0; i < 1200 && !physics.clearComplete(); i++) physics.step(STEP);
+		expect(physics.clearComplete()).toBe(true);
+		expect(landed.length).toBe(stage.holes.length);
+
+		// 枠の中に全員いる（板の下の樋ではなく、枠の床の上）。
+		const tray = physics.route.tray;
+		for (const ball of physics.balls()) {
+			expect(Math.abs(ball.x - tray.x)).toBeLessThan(tray.halfX + 0.2);
+			expect(Math.abs(ball.z - tray.z)).toBeLessThan(tray.halfZ + 0.2);
+			expect(ball.y).toBeGreaterThan(tray.floorY - 0.1);
+		}
 		physics.dispose();
 	});
 });
@@ -101,7 +118,7 @@ describe('下部ポケット（docs/game-rules.md §4）', () => {
 			const target = stage.pockets.findIndex((pocket) => pocket.payout > 0);
 			expect(target).toBeGreaterThanOrEqual(0);
 
-			let left = -total / 2;
+			let left = stage.board.pocketSpan?.from ?? -total / 2;
 			for (let i = 0; i < target; i++) left += stage.pockets[i].width;
 			const x = left + stage.pockets[target].width / 2;
 
@@ -123,7 +140,7 @@ describe('下部ポケット（docs/game-rules.md §4）', () => {
 		const miss = stage.pockets.findIndex((pocket) => pocket.payout === 0);
 		expect(miss).toBeGreaterThanOrEqual(0);
 
-		let left = -total / 2;
+		let left = stage.board.pocketSpan?.from ?? -total / 2;
 		for (let i = 0; i < miss; i++) left += stage.pockets[i].width;
 		const x = left + stage.pockets[miss].width / 2;
 
@@ -132,5 +149,63 @@ describe('下部ポケット（docs/game-rules.md §4）', () => {
 		});
 		expect(pockets).toHaveLength(1);
 		expect(pockets[0].payout).toBe(0);
+	});
+});
+
+describe('右の隠されたレーン（完成形）', () => {
+	test('発射はレーンの下端から奥へ弾き上げ、蓋の下を抜けてアーチへ乗る', async () => {
+		const stage = STAGES[0];
+		const physics = await StagePhysics.create({ stage });
+		const lane = physics.arch.lane;
+		const ball = physics.launch(0.8, 0);
+		// 打ち出した玉はレーンの下（板の手前）にいて、レーンの中の扱い。
+		expect(Math.abs(ball.x - lane.centreX)).toBeLessThan(0.01);
+		expect(ball.z).toBeLessThan(lane.z0);
+
+		let leftLane = false;
+		let reachedArch = false;
+		for (let i = 0; i < 300; i++) {
+			physics.step(STEP);
+			const current = physics.ballById(ball.id);
+			if (!current) break;
+			if (!physics.laneBusy()) leftLane = true;
+			// 盤面へ出た（アーチの入口を越えた）ら、レーンの外。
+			if (current.z < lane.z1) reachedArch = true;
+		}
+		expect(leftLane).toBe(true);
+		expect(reachedArch).toBe(true);
+		physics.dispose();
+	});
+
+	test('レーンの中の玉は他の玉と当たらない（マルチプレイの非干渉）', async () => {
+		const stage = STAGES[0];
+		const physics = await StagePhysics.create({ stage });
+		// 先に盤面の玉を置いておく（レーンの出口の真上）。
+		physics.addBall(physics.arch.lane.centreX, physics.arch.lane.z1 - 0.2);
+		const first = physics.launch(0.9, 0);
+		const second = physics.launch(0.9, 0);
+		expect(first.id).not.toBe(second.id);
+		// 2 個とも同時にレーンの中にいても、互いに弾かれずに上がる。
+		for (let i = 0; i < 10; i++) physics.step(STEP);
+		const lane = physics.laneBalls();
+		expect(lane.length).toBe(2);
+		physics.dispose();
+	});
+
+	test('力を弱く撃つとレーンの底で静かに回収される（盤面には出ない）', async () => {
+		const stage = STAGES[0];
+		const physics = await StagePhysics.create({ stage });
+		const ball = physics.launch(0, 0);
+		let gone = false;
+		for (let i = 0; i < 60 * 6; i++) {
+			physics.step(STEP);
+			physics.prune();
+			if (!physics.ballById(ball.id)) {
+				gone = true;
+				break;
+			}
+		}
+		expect(gone).toBe(true);
+		physics.dispose();
 	});
 });

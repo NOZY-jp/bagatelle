@@ -13,21 +13,26 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { createBumperField, type BumperDefinition } from '../../lab/corinth/bumpers';
 import { MarbleKit, MARBLE_SKINS, type ClearMarble } from '../../lab/corinth/glass';
+import { buildStripGeometry, createBentWoodMaterial } from '../../lab/corinth/bendwood';
 import { createPinField } from '../../lab/corinth/pins';
 import { makeCausticTexture, makePaperTexture } from '../../lab/marble/textures';
 import { createCraftWoodMaterial } from '../../lab/wood/material';
-import { STUCK_CENTER_Y, type StageBall } from './physics';
+import { type StageBall } from './physics';
+import { returnRoute } from './layout';
+import { archLayout, archPath } from './arch';
 import { BALL_RADIUS, BOARD_THICKNESS, type StageDefinition } from '../stages/types';
 
 export type Viewport = { width: number; height: number };
 
 export type StageScene = {
 	resize(viewport: Viewport): void;
+	/** 画面のクリック位置を板面座標にする（Raycaster。板の傾きも込み）。 */
+	boardPointAt(clientX: number, clientY: number): { x: number; z: number } | null;
 	/** 物理の玉を描く。 */
 	sync(balls: StageBall[]): void;
-	/** 全埋め: ハマっていた玉が裏へ落ちて、いいね！枠へ飛ぶ。 */
-	celebrate(holePositions: Array<{ x: number; z: number }>, done?: () => void): void;
-	/** 切り替え時のリセット（飛んでいる玉も消す）。 */
+	/** 発射の溜め（0..1）。レーンの中の玉のあたりが光る。 */
+	setCharge(value: number): void;
+	/** 切り替え時のリセット（描いている玉を消す）。 */
 	reset(): void;
 	render(dt: number): void;
 	dispose(): void;
@@ -39,6 +44,10 @@ export type StageScene = {
 		framePoints: THREE.Vector3[];
 		camera: THREE.PerspectiveCamera;
 		boardGroup: THREE.Group;
+		/** 板の面（穴の開口）そのもの。クリックの拾い上げに使う。 */
+		boardMesh: THREE.Mesh;
+		/** いま描いているビー玉の板面座標（検証用）。 */
+		ballPositions(): Array<{ id: number; x: number; y: number; z: number; stuck: boolean }>;
 	};
 };
 
@@ -129,8 +138,13 @@ function createStudioEnvironment(renderer: THREE.WebGLRenderer): {
 	return { texture: rt.texture, dispose: () => rt.dispose() };
 }
 
-/** ポケットの数字。紙に刷った数字ではなく、木に焼いた数字として描く。 */
-function makeNumberTexture(payout: number, highlight: boolean): THREE.CanvasTexture {
+/**
+ * 当たりポケットの焼き印。ハズレ（payout 0）は木のまま何も刷らない。
+ *
+ * 全部のポケットに数字があると「0 も当たりの一種」に見えて、当たりが
+ * 目立たない。数字があるのは当たりだけ、が工作盤の読み方。
+ */
+function makeNumberTexture(payout: number): THREE.CanvasTexture {
 	const size = 256;
 	const canvas = document.createElement('canvas');
 	canvas.width = size;
@@ -139,13 +153,13 @@ function makeNumberTexture(payout: number, highlight: boolean): THREE.CanvasText
 	if (!ctx) throw new Error('Could not create pocket number texture');
 
 	ctx.clearRect(0, 0, size, size);
-	// 焼き印の円。
-	ctx.fillStyle = highlight ? 'rgba(176, 106, 42, 0.92)' : 'rgba(74, 54, 38, 0.55)';
+	// 焼き印の円。木に焼いた丸。
+	ctx.fillStyle = 'rgba(176, 106, 42, 0.9)';
 	ctx.beginPath();
 	ctx.arc(size / 2, size / 2, size * 0.42, 0, Math.PI * 2);
 	ctx.fill();
 
-	ctx.fillStyle = highlight ? '#fff6e6' : '#e9dcc4';
+	ctx.fillStyle = '#fff6e6';
 	ctx.font = `700 ${Math.round(size * 0.46)}px ui-rounded, "Hiragino Maru Gothic ProN", system-ui, sans-serif`;
 	ctx.textAlign = 'center';
 	ctx.textBaseline = 'middle';
@@ -157,17 +171,58 @@ function makeNumberTexture(payout: number, highlight: boolean): THREE.CanvasText
 	return tex;
 }
 
-type Flying = {
-	marble: ClearMarble;
-	from: THREE.Vector3;
-	to: THREE.Vector3;
-	/** 0..1 の経過。 */
-	t: number;
-	delay: number;
-	arc: number;
-};
+/**
+ * 溜めの光（柔らかい楕円）。蓋の板の上に加算で重ねる。
+ *
+ * 四角い面を光らせると「板が白く塗られた」に見える。中央が明るく
+ * 縁が transparent に落ちるテクスチャを敷くと、下から光が漏れている
+ * ように読める。
+ */
+function makeChargeGlowTexture(size = 128): THREE.CanvasTexture {
+	const canvas = document.createElement('canvas');
+	canvas.width = size;
+	canvas.height = size;
+	const ctx = canvas.getContext('2d');
+	if (!ctx) throw new Error('Could not create charge glow texture');
+	const half = size / 2;
+	const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+	grad.addColorStop(0, 'rgba(255,255,255,0.7)');
+	grad.addColorStop(0.45, 'rgba(255,255,255,0.32)');
+	grad.addColorStop(0.82, 'rgba(255,255,255,0.08)');
+	grad.addColorStop(1, 'rgba(255,255,255,0)');
+	ctx.fillStyle = grad;
+	ctx.fillRect(0, 0, size, size);
+	const tex = new THREE.CanvasTexture(canvas);
+	tex.colorSpace = THREE.SRGBColorSpace;
+	return tex;
+}
 
-const CLEAR_FLIGHT = 0.62;
+/**
+ * 玉の真下に落とす柔らかい接地影。
+ *
+ * ガラス玉は `transmission` を使うので不透明パスの影を落とさず（影のパスが
+ * 玉のコアを透かせない）、転がっていても板から浮いて見える。コリント盤の
+ * 小径玉は「板に接している」ことが読みの要なので、板の目を濃くしすぎない
+ * 淡い陰を 1 枚、玉と同じ位置に敷く。caustic（明るい輪）はその外側に置く。
+ */
+function makeContactShadowTexture(size = 128): THREE.CanvasTexture {
+	const canvas = document.createElement('canvas');
+	canvas.width = size;
+	canvas.height = size;
+	const ctx = canvas.getContext('2d');
+	if (!ctx) throw new Error('Could not create contact shadow texture');
+	const half = size / 2;
+	const gradient = ctx.createRadialGradient(half, half, 0, half, half, half);
+	gradient.addColorStop(0, 'rgba(34,22,12,0.5)');
+	gradient.addColorStop(0.45, 'rgba(34,22,12,0.34)');
+	gradient.addColorStop(0.75, 'rgba(40,28,16,0.12)');
+	gradient.addColorStop(1, 'rgba(40,28,16,0)');
+	ctx.fillStyle = gradient;
+	ctx.fillRect(0, 0, size, size);
+	const tex = new THREE.CanvasTexture(canvas);
+	tex.colorSpace = THREE.SRGBColorSpace;
+	return tex;
+}
 
 export function createStageScene(
 	canvas: HTMLCanvasElement,
@@ -274,6 +329,32 @@ export function createStageScene(
 		return mesh;
 	};
 
+	/** 板面座標のまま、指定した親に木の板を足す。 */
+	function addBoardTo(
+		parent: THREE.Object3D,
+		w: number,
+		h: number,
+		d: number,
+		x: number,
+		y: number,
+		z: number,
+		offset: [number, number, number],
+		knot = false
+	) {
+		const geo = new RoundedBoxGeometry(w, h, d, 3, CHAMFER);
+		const mat = createCraftWoodMaterial({
+			offset: new THREE.Vector3(offset[0], offset[1], offset[2]),
+			knot
+		});
+		disposables.push(geo, mat);
+		const mesh = new THREE.Mesh(geo, mat);
+		mesh.position.set(x, y, z);
+		mesh.castShadow = true;
+		mesh.receiveShadow = true;
+		parent.add(mesh);
+		return mesh;
+	}
+
 	// 底板。盤面の穴は「板に空いた開口」として切り抜く（穴の中を暗い筒で見せる）。
 	const boardShape = new THREE.Shape();
 	{
@@ -318,7 +399,8 @@ export function createStageScene(
 
 	// 下部ポケット。板の手前に張り出した浅い桶で、仕切りと数字が付く。
 	const pocketTotal = stage.pockets.reduce((sum, pocket) => sum + pocket.width, 0);
-	const pocketStart = -pocketTotal / 2;
+	// ポケットの列は `board.pocketSpan` の範囲に並ぶ（右のレーンを避ける）。
+	const pocketStart = stage.board.pocketSpan?.from ?? -pocketTotal / 2;
 	const pocketTroughZ = frontZ + 0.2;
 	const pocketFloorY = BOARD_THICKNESS - 0.13;
 	let cursor = pocketStart;
@@ -326,23 +408,25 @@ export function createStageScene(
 		const pocket = stage.pockets[i];
 		const centre = cursor + pocket.width / 2;
 
-		// 数字（当たりは焼き色を濃く）。桶の底に焼き付ける。
-		const numberTex = makeNumberTexture(pocket.payout, pocket.payout > 0);
-		disposables.push(numberTex);
-		const numberSize = Math.min(pocket.width * 0.62, 0.44);
-		const numberGeo = new THREE.PlaneGeometry(numberSize, numberSize);
-		const numberMat = new THREE.MeshBasicMaterial({
-			map: numberTex,
-			transparent: true,
-			depthWrite: false,
-			polygonOffset: true,
-			polygonOffsetFactor: -2
-		});
-		disposables.push(numberGeo, numberMat);
-		const number = new THREE.Mesh(numberGeo, numberMat);
-		number.rotation.x = -Math.PI / 2;
-		number.position.set(centre, pocketFloorY + 0.004, pocketTroughZ);
-		boardGroup.add(number);
+		// 数字。当たりのポケットだけ、屋根の手前の木に焼き付ける。
+		if (pocket.payout > 0) {
+			const numberTex = makeNumberTexture(pocket.payout);
+			disposables.push(numberTex);
+			const numberSize = Math.min(pocket.width * 0.62, 0.44);
+			const numberGeo = new THREE.PlaneGeometry(numberSize, numberSize);
+			const numberMat = new THREE.MeshBasicMaterial({
+				map: numberTex,
+				transparent: true,
+				depthWrite: false,
+				polygonOffset: true,
+				polygonOffsetFactor: -2
+			});
+			disposables.push(numberGeo, numberMat);
+			const number = new THREE.Mesh(numberGeo, numberMat);
+			number.rotation.x = -Math.PI / 2;
+			number.position.set(centre, pocketFloorY + 0.004, pocketTroughZ);
+			boardGroup.add(number);
+		}
 
 		// 仕切り板。最後のポケットの右には置かない。
 		cursor += pocket.width;
@@ -351,11 +435,39 @@ export function createStageScene(
 		}
 	}
 
-	// 桶の底、左右の壁、手前の縁。
-	addBoard(pocketTotal + 0.07, 0.06, 0.5, 0, pocketFloorY - 0.03, pocketTroughZ, [0.4, 0.2, 1.5]);
+	// 桶の底、左右の壁、手前の縁。桶は `pocketSpan` の範囲に置く。
+	const pocketCentre = pocketStart + pocketTotal / 2;
+	addBoard(
+		pocketTotal + 0.07,
+		0.06,
+		0.5,
+		pocketCentre,
+		pocketFloorY - 0.03,
+		pocketTroughZ,
+		[0.4, 0.2, 1.5]
+	);
 	addBoard(0.06, 0.26, 0.5, pocketStart - 0.03, pocketFloorY + 0.13, pocketTroughZ, [0.8, 0.2, 0.5]);
-	addBoard(0.06, 0.26, 0.5, pocketStart + pocketTotal + 0.03, pocketFloorY + 0.13, pocketTroughZ, [0.5, 0.3, 0.9]);
-	addBoard(pocketTotal + 0.12, 0.14, 0.05, 0, pocketFloorY + 0.2, pocketTroughZ + 0.26, [1.1, 0.2, 0.3]);
+	addBoard(
+		0.06,
+		0.26,
+		0.5,
+		pocketStart + pocketTotal + 0.03,
+		pocketFloorY + 0.13,
+		pocketTroughZ,
+		[0.5, 0.3, 0.9]
+	);
+	addBoard(
+		pocketTotal + 0.12,
+		0.14,
+		0.05,
+		pocketCentre,
+		pocketFloorY + 0.2,
+		pocketTroughZ + 0.26,
+		[1.1, 0.2, 0.3]
+	);
+
+	// 屋根の見える面（板の上から見える、木の被せ板）。
+	// 桶に入った玉はこの下へ転がり込んで隠れる。
 
 	// ガイド木片。
 	for (const guide of stage.guides) {
@@ -399,15 +511,27 @@ export function createStageScene(
 	});
 	disposables.push(recessMat, lipMat);
 	for (const hole of stage.holes) {
-		const depth = 0.26;
-		const bottomGeo = new THREE.CircleGeometry(hole.radius * 0.99, 40);
+		// 開口の内側を一段暗い土台（ライナー）で縁取る。板の切り口の木口は
+		// 明るい面として残し、その下が暗いので「本当に開いている」と読める。
+		// 見える穴の深さ。玉の下半分（0.08）がちょうど収まる深さにして、
+		// 底の暗い円盤が玉の真下に来るようにする。ここを深くすると、
+		// 板の裏を通る樋が見えてしまう。
+		const depth = 0.08;
+		const bottomGeo = new THREE.CircleGeometry(hole.radius * 0.96, 40);
 		bottomGeo.rotateX(-Math.PI / 2);
 		const bottom = new THREE.Mesh(bottomGeo, recessMat);
 		bottom.position.set(hole.x, BOARD_THICKNESS - depth, hole.z);
 		holeGroup.add(bottom);
 		disposables.push(bottomGeo);
 
-		const wallGeo = new THREE.CylinderGeometry(hole.radius * 0.99, hole.radius * 0.99, depth, 40, 1, true);
+		const wallGeo = new THREE.CylinderGeometry(
+			hole.radius * 0.98,
+			hole.radius * 0.9,
+			depth,
+			40,
+			1,
+			true
+		);
 		const wall = new THREE.Mesh(wallGeo, recessMat);
 		wall.position.set(hole.x, BOARD_THICKNESS - depth / 2, hole.z);
 		wall.scale.x = -1;
@@ -415,10 +539,10 @@ export function createStageScene(
 		disposables.push(wallGeo);
 
 		// 面取りした縁（板の切り口の明るい面）。
-		const lipGeo = new THREE.RingGeometry(hole.radius * 0.99, hole.radius * 1.1, 40);
+		const lipGeo = new THREE.RingGeometry(hole.radius * 0.98, hole.radius * 1.12, 40);
 		lipGeo.rotateX(-Math.PI / 2);
 		const lip = new THREE.Mesh(lipGeo, lipMat);
-		lip.position.set(hole.x, BOARD_THICKNESS + 0.0008, hole.z);
+		lip.position.set(hole.x, BOARD_THICKNESS + 0.0012, hole.z);
 		holeGroup.add(lip);
 		disposables.push(lipGeo);
 	}
@@ -462,65 +586,243 @@ export function createStageScene(
 		disposables.push(bumpers);
 	}
 
-	// ---- いいね！枠（画面左） ---------------------------------------------
-	const trayX = -(innerHalfX + 1.05);
-	const trayZ = centreZ + 0.15;
-	const trayHalfX = 0.62;
-	const trayHalfZ = 0.78;
-	const tray = new THREE.Group();
-	tray.position.set(trayX, 0.42, trayZ);
-	tray.rotation.x = slope * 0.55;
-	scene.add(tray);
+	// ---- 右のレーンと曲げ木アーチ ------------------------------------------
+	const archSpec = archLayout(stage.board);
+	const arch = archSpec.arch;
+	const lane = archSpec.lane;
 
-	const trayFloor = addBoardTo(
+	// 曲げ木。`/lab/corinth` と同じ帯を、この盤の座標で張る。
+	{
+		const path = archPath(archSpec);
+		const strip = buildStripGeometry(path, {
+			height: arch.height,
+			thickness: arch.thickness
+		});
+		const stripMat = createBentWoodMaterial({ seed: 2.4, tone: 1.0, strip: true });
+		disposables.push(strip.geometry, stripMat);
+		const stripMesh = new THREE.Mesh(strip.geometry, stripMat);
+		stripMesh.name = 'bent-arch';
+		stripMesh.position.y = BOARD_THICKNESS;
+		stripMesh.castShadow = true;
+		stripMesh.receiveShadow = true;
+		boardGroup.add(stripMesh);
+	}
+
+	// レーンの仕切り。玉が当たる面をレーンの内側に合わせる。
+	{
+		const laneLength = Math.abs(lane.z1 - lane.z0);
+		if (laneLength > 0.05) {
+			addBoardTo(
+				boardGroup,
+				lane.thickness,
+				lane.height,
+				laneLength,
+				lane.wallX - lane.thickness / 2,
+				BOARD_THICKNESS + lane.height / 2,
+				(lane.z0 + lane.z1) / 2,
+				[0.6, 1.1, 0.4],
+				true
+			);
+		}
+	}
+
+	// ---- レーンの蓋（上から被せて隠す） ------------------------------------
+	//
+	// 右のレーンは盤の下から玉が上がってくる通り道で、上から工作木材の
+	// 板を乗せて隠す。見えるのは「板の下に玉が入って、上から出てくる」
+	// ところだけ。蓋は仕切りの上端に載せ、レーンの幅（仕切り〜右の枠板）
+	// いっぱいに張る。手前の端は桟で塞ぎ、奥はアーチの入口で切る。
+	{
+		const coverLength = Math.abs(lane.z1 - lane.coverZ0);
+		if (coverLength > 0.05) {
+			// 仕切りの左の面から右の枠板の内側まで。
+			const coverLeft = lane.wallX - lane.coverOverhang;
+			const coverRight = stage.board.innerHalfX + 0.02;
+			const coverWidth = coverRight - coverLeft;
+			addBoardTo(
+				boardGroup,
+				coverWidth,
+				lane.coverThickness,
+				coverLength,
+				(coverLeft + coverRight) / 2,
+				BOARD_THICKNESS + lane.coverY + lane.coverThickness / 2,
+				(lane.coverZ0 + lane.z1) / 2,
+				[2.6, 1.4, 0.6],
+				true
+			);
+		}
+	}
+
+	// 溜めの見え方。玉は蓋の下に隠れているので、押しているあいだ
+	// **蓋の板の上がほんのり明るく**なる（下で玉が弾んで光が漏れる、と
+	// いう読み方）。プランジャーは無いので、これが溜めの唯一の合図。
+	// 面の光（加算）で描く。点光源では白い木の上で見えなかった。
+	const glowWidth = stage.board.innerHalfX - lane.wallX + 0.1;
+	const glowGeo = new THREE.PlaneGeometry(
+		glowWidth,
+		glowWidth * 1.5
+	);
+	glowGeo.rotateX(-Math.PI / 2);
+	const glowMat = new THREE.MeshBasicMaterial({
+		map: makeChargeGlowTexture(),
+		color: '#ffb85c',
+		transparent: true,
+		opacity: 0,
+		depthWrite: false,
+		blending: THREE.AdditiveBlending
+	});
+	disposables.push(glowGeo, glowMat);
+	const chargeGlow = new THREE.Mesh(glowGeo, glowMat);
+	chargeGlow.position.set(
+		(lane.wallX + stage.board.innerHalfX) / 2,
+		BOARD_THICKNESS + lane.coverY + lane.coverThickness + 0.002,
+		(lane.coverZ0 + lane.z1) / 2
+	);
+	boardGroup.add(chargeGlow);
+	let chargeTarget = 0;
+	let chargeLevel = 0;
+
+	// ---- いいね！枠（画面左） ---------------------------------------------
+	//
+	// 枠は板の面座標のまま、板の左の外側に置く。物理も同じ寸法で床と壁を
+	// 持っているので、玉は樋からこの枠へ転がり込んで、そのまま溜まる。
+	const route = returnRoute(stage);
+	const { tray: traySpec } = route;
+	const trayX = traySpec.x;
+	const trayZ = traySpec.z;
+	const trayHalfX = traySpec.halfX;
+	const trayHalfZ = traySpec.halfZ;
+	const trayFloorY = traySpec.floorY;
+	const trayWallHeight = traySpec.wallHeight;
+	const trayWallThickness = traySpec.wallThickness;
+
+	const tray = new THREE.Group();
+	boardGroup.add(tray);
+
+	// 床板。上面が trayFloorY。
+	addBoardTo(
 		tray,
 		trayHalfX * 2,
 		0.1,
 		trayHalfZ * 2,
-		0,
-		0.05,
-		0,
+		trayX,
+		trayFloorY - 0.05,
+		trayZ,
 		[2.2, 0.4, 0.9]
 	);
-	const trayHeight = 0.22;
-	const rail = (w: number, d: number, x: number, z: number) =>
-		addBoardTo(tray, w, trayHeight, d, x, 0.1 + trayHeight / 2, z, [1.6, 0.2, 2.0]);
-	rail(trayHalfX * 2 + 0.06, 0.06, 0, -trayHalfZ);
-	rail(trayHalfX * 2 + 0.06, 0.06, 0, trayHalfZ);
-	rail(0.06, trayHalfZ * 2, -trayHalfX, 0);
-	rail(0.06, trayHalfZ * 2, trayHalfX, 0);
-	void trayFloor;
+	const railY = trayFloorY + trayWallHeight / 2;
+	const rail = (w: number, d: number, x: number, z: number, offset: [number, number, number]) =>
+		addBoardTo(tray, w, trayWallHeight, d, x, railY, z, offset);
+	// 左・奥・手前。
+	rail(
+		trayWallThickness,
+		trayHalfZ * 2,
+		trayX - trayHalfX + trayWallThickness / 2,
+		trayZ,
+		[1.6, 0.2, 2.0]
+	);
+	rail(
+		trayHalfX * 2,
+		trayWallThickness,
+		trayX,
+		trayZ - trayHalfZ + trayWallThickness / 2,
+		[1.4, 0.3, 1.7]
+	);
+	rail(
+		trayHalfX * 2,
+		trayWallThickness,
+		trayX,
+		trayZ + trayHalfZ - trayWallThickness / 2,
+		[1.9, 0.2, 1.5]
+	);
 
-	// 枠に溜まった玉（カウントして消さず、そのまま見せる）。
-	const savedGroup = new THREE.Group();
-	savedGroup.position.y = 0.12;
-	tray.add(savedGroup);
+	// 右壁（盤面側）は樋が入る開口を残して 3 枚に割る。
+	const rightX = trayX + trayHalfX - trayWallThickness / 2;
+	const mouth0 = traySpec.mouthZ0;
+	const mouth1 = traySpec.mouthZ1;
+	const backSpan = mouth0 - (trayZ - trayHalfZ);
+	if (backSpan > 0.02) {
+		rail(trayWallThickness, backSpan, rightX, trayZ - trayHalfZ + backSpan / 2, [1.2, 0.4, 1.1]);
+	}
+	const frontSpan = trayZ + trayHalfZ - mouth1;
+	if (frontSpan > 0.02) {
+		rail(trayWallThickness, frontSpan, rightX, mouth1 + frontSpan / 2, [1.5, 0.2, 1.9]);
+	}
+	// 開口より上（玉が飛び出さないための桟）。
+	const aboveHeight = Math.max(
+		0.04,
+		trayFloorY + trayWallHeight * 2 - traySpec.mouthTopY
+	);
+	addBoardTo(
+		tray,
+		trayWallThickness,
+		aboveHeight,
+		mouth1 - mouth0,
+		rightX,
+		traySpec.mouthTopY + aboveHeight / 2,
+		(mouth0 + mouth1) / 2,
+		[0.9, 0.5, 1.3]
+	);
 
-	function addBoardTo(
-		parent: THREE.Group,
-		w: number,
-		h: number,
-		d: number,
-		x: number,
-		y: number,
-		z: number,
-		offset: [number, number, number]
-	) {
-		const geo = new RoundedBoxGeometry(w, h, d, 3, CHAMFER);
-		const mat = createCraftWoodMaterial({
-			offset: new THREE.Vector3(offset[0], offset[1], offset[2]),
+	// 樋（板の裏の帰り道）。板のすぐ下を左へ下る浅い溝で、枠の開口へ入る。
+	const { chute } = route;
+	const chuteLength = chute.x1 - chute.x0;
+	const chuteGeo = new RoundedBoxGeometry(
+		chuteLength,
+		chute.thickness,
+		chute.z1 - chute.z0,
+		2,
+		CHAMFER * 0.5
+	);
+	const chuteMat = createCraftWoodMaterial({
+		offset: new THREE.Vector3(3.1, 0.7, 1.4),
+		knot: false
+	});
+	disposables.push(chuteGeo, chuteMat);
+	const chuteMesh = new THREE.Mesh(chuteGeo, chuteMat);
+	chuteMesh.position.set(chute.centreX, chute.centreTopY - chute.thickness / 2, (chute.z0 + chute.z1) / 2);
+	chuteMesh.rotation.z = chute.tilt;
+	chuteMesh.receiveShadow = true;
+	chuteMesh.castShadow = true;
+	boardGroup.add(chuteMesh);
+	// 樋の側板（描画）。玉が落ちないことを見せる。
+	for (const z of [chute.z0, chute.z1]) {
+		const outward = z === chute.z0 ? -1 : 1;
+		const skirtGeo = new RoundedBoxGeometry(chuteLength, 0.1, 0.03, 2, CHAMFER * 0.4);
+		const skirtMat = createCraftWoodMaterial({
+			offset: new THREE.Vector3(2.4, 0.6, 0.8),
 			knot: false
 		});
-		disposables.push(geo, mat);
-		const mesh = new THREE.Mesh(geo, mat);
-		mesh.position.set(x, y, z);
-		mesh.castShadow = true;
-		mesh.receiveShadow = true;
-		parent.add(mesh);
-		return mesh;
+		disposables.push(skirtGeo, skirtMat);
+		const skirt = new THREE.Mesh(skirtGeo, skirtMat);
+		skirt.position.set(
+			chute.centreX,
+			chute.centreTopY + 0.05,
+			(chute.z0 + chute.z1) / 2 + outward * ((chute.z1 - chute.z0) / 2 + 0.015)
+		);
+		skirt.rotation.z = chute.tilt;
+		boardGroup.add(skirt);
 	}
 
-	const trayCenter = new THREE.Vector3(trayX, 0.42 + 0.3, trayZ);
+	// ---- 下部ポケットの屋根 ------------------------------------------------
+	// 桶に入った玉はこの木の下へ転がり込み、隠れてから回収される。
+	// 数字は屋根の手前に焼き付けて、当たりのポケットだけ見せる。
+	{
+		const pocket = route.pocket;
+		const roofWidth = stage.pockets.reduce((sum, p) => sum + p.width, 0);
+		addBoardTo(
+			boardGroup,
+			roofWidth + 0.14,
+			pocket.roofThickness,
+			pocket.roofZ1 - pocket.roofZ0,
+			pocketStart + roofWidth / 2,
+			pocket.roofY + pocket.roofThickness / 2,
+			(pocket.roofZ0 + pocket.roofZ1) / 2,
+			[1.3, 0.8, 2.1]
+		);
+	}
+
+	const trayCenter = new THREE.Vector3(trayX, trayFloorY + 0.12, trayZ);
 
 	// ---- カメラ（盤といいね！枠が両方入るように寄せる） ---------------------
 	const framePoints: THREE.Vector3[] = [];
@@ -535,13 +837,13 @@ export function createStageScene(
 			for (const z of [backZ - wallThickness, frontZ + 0.5]) pushCorner(x, y, z);
 		}
 	}
-	const trayCorners = [
-		new THREE.Vector3(trayX - trayHalfX, 0.35, trayZ - trayHalfZ),
-		new THREE.Vector3(trayX + trayHalfX, 0.35, trayZ - trayHalfZ),
-		new THREE.Vector3(trayX - trayHalfX, 0.35, trayZ + trayHalfZ),
-		new THREE.Vector3(trayX + trayHalfX, 0.35, trayZ + trayHalfZ)
-	];
-	framePoints.push(...trayCorners);
+	for (const x of [trayX - trayHalfX, trayX + trayHalfX]) {
+		for (const z of [trayZ - trayHalfZ, trayZ + trayHalfZ]) {
+			framePoints.push(
+				new THREE.Vector3(x, trayFloorY, z).applyMatrix4(tip).applyMatrix4(boardLift)
+			);
+		}
+	}
 
 	const centre = framePoints
 		.reduce((acc, p) => acc.add(p), new THREE.Vector3())
@@ -581,12 +883,40 @@ export function createStageScene(
 	causticGroup.position.y = 0.0015;
 	boardGroup.add(causticGroup);
 
-	const ballMeshes = new Map<number, { marble: ClearMarble; caustic: THREE.Mesh }>();
+	// 接地陰は caustic より下（板の面のすぐ上）に敷く。
+	const shadowTex = makeContactShadowTexture();
+	disposables.push(shadowTex);
+	const shadowGroup = new THREE.Group();
+	shadowGroup.position.y = 0.0008;
+	boardGroup.add(shadowGroup);
+
+	const ballMeshes = new Map<
+		number,
+		{ marble: ClearMarble; caustic: THREE.Mesh; shadow: THREE.Mesh }
+	>();
+	/** 前フレームの位置（転がりを回転に変える）。 */
+	const lastPositions = new Map<number, { x: number; z: number }>();
 	const causticGeometry = new THREE.PlaneGeometry(BALL_RADIUS * 2.6, BALL_RADIUS * 2.6);
 	disposables.push(causticGeometry);
+	const shadowGeometry = new THREE.PlaneGeometry(BALL_RADIUS * 3.2, BALL_RADIUS * 3.2);
+	disposables.push(shadowGeometry);
+	const shadowMaterial = new THREE.MeshBasicMaterial({
+		map: shadowTex,
+		transparent: true,
+		depthWrite: false,
+		// 板の目を潰さない。影は陰影ではなく「接している」ことの合図。
+		opacity: 0.8,
+		polygonOffset: true,
+		polygonOffsetFactor: -1
+	});
+	disposables.push(shadowMaterial);
 
 	function addBallMesh(id: number, skin: number) {
 		const marble = kit.create(skin % MARBLE_SKINS.length);
+		// MarbleKit は「まだ使われていない」印に visible = false で返す。
+		// `/lab/corinth` は毎フレーム true に戻すが、ここで戻し忘れると
+		// 玉が物理で動いているのに 1 枚も描かれない（実機テストで発見）。
+		marble.group.visible = true;
 		boardGroup.add(marble.group);
 		const spec = MARBLE_SKINS[skin % MARBLE_SKINS.length];
 		const mat = new THREE.MeshBasicMaterial({
@@ -601,7 +931,10 @@ export function createStageScene(
 		const caustic = new THREE.Mesh(causticGeometry, mat);
 		caustic.rotation.x = -Math.PI / 2;
 		causticGroup.add(caustic);
-		const entry = { marble, caustic };
+		const shadow = new THREE.Mesh(shadowGeometry, shadowMaterial);
+		shadow.rotation.x = -Math.PI / 2;
+		shadowGroup.add(shadow);
+		const entry = { marble, caustic, shadow };
 		ballMeshes.set(id, entry);
 		return entry;
 	}
@@ -611,6 +944,7 @@ export function createStageScene(
 		if (!entry) return;
 		boardGroup.remove(entry.marble.group);
 		causticGroup.remove(entry.caustic);
+		shadowGroup.remove(entry.shadow);
 		// ジオメトリは MarbleKit が持つので、ここではグループを外すだけ。
 		entry.caustic.geometry = causticGeometry;
 		ballMeshes.delete(id);
@@ -622,94 +956,80 @@ export function createStageScene(
 			alive.add(ball.id);
 			let entry = ballMeshes.get(ball.id);
 			if (!entry) entry = addBallMesh(ball.id, ball.skin);
-			const y = ball.stuck ? STUCK_CENTER_Y : ball.y;
-			entry.marble.group.position.set(ball.x, y, ball.z);
+			entry.marble.group.visible = true;
+			entry.marble.group.scale.setScalar(1);
+			// 位置は物理がそのまま持っている。穴に座った玉も、裏の樋を
+			// 転がっている玉も、枠に溜まった玉も、すべてここを通る。
+			entry.marble.group.position.set(ball.x, ball.y, ball.z);
+			// 転がりが見えるように、速度ではなく位置の差分で回す。
+			const previous = lastPositions.get(ball.id);
+			if (previous) {
+				const dx = ball.x - previous.x;
+				const dz = ball.z - previous.z;
+				const distance = Math.hypot(dx, dz);
+				if (distance > 1e-5) {
+					const axis = new THREE.Vector3(dz, 0, -dx).normalize();
+					entry.marble.group.rotateOnWorldAxis(axis, distance / BALL_RADIUS);
+				}
+			}
+			lastPositions.set(ball.id, { x: ball.x, z: ball.z });
+
+			// 接地の陰と caustic は板の面の上にいる間だけ。
+			const onBoard =
+				!ball.returning && ball.y > BOARD_THICKNESS - 0.02 && ball.y < BOARD_THICKNESS + 0.4;
+			entry.caustic.visible = onBoard && !ball.stuck;
+			entry.shadow.visible = onBoard;
 			entry.caustic.position.set(
 				ball.x - causticDir.x * BALL_RADIUS * 0.45,
 				BOARD_THICKNESS + 0.0015,
 				ball.z - causticDir.z * BALL_RADIUS * 0.45
 			);
-			entry.caustic.visible = !ball.stuck;
+			entry.shadow.position.set(ball.x, BOARD_THICKNESS + 0.0006, ball.z);
 		}
 		for (const id of [...ballMeshes.keys()]) {
 			if (!alive.has(id)) removeBallMesh(id);
 		}
+		for (const id of [...lastPositions.keys()]) {
+			if (!alive.has(id)) lastPositions.delete(id);
+		}
 	}
 
-	// ---- 全埋めの演出（裏へ落ちて、いいね！枠へ飛ぶ） -----------------------
-	const flying: Flying[] = [];
-	/** 枠に溜まった玉（上限を超えたら古い順に見えなくする）。 */
-	const saved: ClearMarble[] = [];
-	const SAVED_LIMIT = 24;
-	let celebrateDone: (() => void) | null = null;
-
-	function celebrate(holePositions: Array<{ x: number; z: number }>, done?: () => void) {
-		celebrateDone = done ?? null;
-		holePositions.forEach((from, index) => {
-			const marble = kit.create(index % MARBLE_SKINS.length);
-			boardGroup.add(marble.group);
-			marble.group.position.set(from.x, STUCK_CENTER_Y, from.z);
-			flying.push({
-				marble,
-				from: new THREE.Vector3(from.x, STUCK_CENTER_Y, from.z),
-				to: trayCenter.clone(),
-				t: 0,
-				delay: 0.05 + index * 0.045,
-				arc: 0.5 + (index % 3) * 0.06
-			});
-		});
-	}
-
+	/** 切り替え時のリセット。 */
 	function reset() {
-		for (const item of flying) {
-			boardGroup.remove(item.marble.group);
-		}
-		flying.length = 0;
-		savedGroup.clear();
-		saved.length = 0;
-		celebrateDone = null;
 		for (const id of [...ballMeshes.keys()]) removeBallMesh(id);
+		lastPositions.clear();
 	}
 
-	function stepFlying(dt: number) {
-		for (let i = flying.length - 1; i >= 0; i--) {
-			const item = flying[i];
-			if (item.delay > 0) {
-				item.delay -= dt;
-				continue;
-			}
-			item.t = Math.min(1, item.t + dt / CLEAR_FLIGHT);
-			const ease = item.t * item.t * (3 - 2 * item.t);
-			const p = item.from.clone().lerp(item.to, ease);
-			p.y += Math.sin(ease * Math.PI) * item.arc;
-			// 盤の傾きと持ち上げを外して、画面（世界）座標で飛ばす。
-			p.applyMatrix4(tip).applyMatrix4(boardLift);
-			scene.add(item.marble.group);
-			item.marble.group.position.copy(p);
-			item.marble.group.rotation.z += dt * 6;
-			if (item.t >= 1) {
-				// 枠に着いた玉は、カウントしても消さずに溜めて見せる。
-				scene.remove(item.marble.group);
-				if (saved.length < SAVED_LIMIT) {
-					savedGroup.add(item.marble.group);
-					const slot = saved.length;
-					const cols = 4;
-					item.marble.group.position.set(
-						((slot % cols) - (cols - 1) / 2) * (BALL_RADIUS * 2.3),
-						0.02 + Math.floor(slot / cols) * (BALL_RADIUS * 1.5),
-						(Math.floor(slot / cols) % 2 === 0 ? -1 : 1) * BALL_RADIUS
-					);
-					item.marble.group.rotation.set(0, slot * 0.7, 0);
-					saved.push(item.marble);
-				}
-				flying.splice(i, 1);
-			}
+	// ---- 画面座標 → 板面座標 -------------------------------------------------
+	/**
+	 * クリック位置から板の面（y = BOARD_THICKNESS）への交点を求める。
+	 * カメラは透視投影で、板は傾けて置かれているので、画面の高さを z に
+	 * 比例させる近似ではどうやってもずれる（実機テストで発見）。
+	 * レイを板グループのローカル座標へ移してから面と交わらせる。
+	 */
+	const raycaster = new THREE.Raycaster();
+	const ndc = new THREE.Vector2();
+	const pickPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -BOARD_THICKNESS);
+	const pickMatrix = new THREE.Matrix4();
+	const pickHit = new THREE.Vector3();
+	function boardPointAt(clientX: number, clientY: number): { x: number; z: number } | null {
+		const rect = renderer.domElement.getBoundingClientRect();
+		if (rect.width < 1 || rect.height < 1) return null;
+		ndc.set(
+			((clientX - rect.left) / rect.width) * 2 - 1,
+			-((clientY - rect.top) / rect.height) * 2 + 1
+		);
+		boardGroup.updateMatrixWorld(true);
+		camera.updateMatrixWorld();
+		raycaster.setFromCamera(ndc, camera);
+		pickMatrix.copy(boardGroup.matrixWorld).invert();
+		const local = raycaster.ray.clone().applyMatrix4(pickMatrix);
+		const hit = local.intersectPlane(pickPlane, pickHit);
+		if (!hit) return null;
+		if (Math.abs(hit.x) > outerHalfX || hit.z < backZ - wallThickness || hit.z > frontZ + 0.5) {
+			return null;
 		}
-		if (flying.length === 0 && celebrateDone) {
-			const done = celebrateDone;
-			celebrateDone = null;
-			done();
-		}
+		return { x: hit.x, z: hit.z };
 	}
 
 	return {
@@ -718,20 +1038,37 @@ export function createStageScene(
 			fitCamera(Math.max(0.1, next.width / Math.max(1, next.height)));
 		},
 		sync,
-		celebrate,
+		boardPointAt,
 		reset,
 		render(dt: number) {
-			stepFlying(dt);
+			// 溜めの光は、引きに合わせて滑らかに明るくなる。
+			chargeLevel += (chargeTarget - chargeLevel) * Math.min(1, dt * 14);
+			glowMat.opacity = chargeLevel * 0.42;
 			renderer.render(scene, camera);
 		},
+		setCharge(value: number) {
+			chargeTarget = Math.min(1, Math.max(0, value));
+		},
 		dispose() {
-			for (const item of flying) scene.remove(item.marble.group);
-			flying.length = 0;
 			ballMeshes.clear();
 			for (const d of disposables) d.dispose();
 			env.dispose();
 			renderer.dispose();
 		},
-		__debug: { trayCenter, framePoints, camera, boardGroup }
+		__debug: {
+			trayCenter,
+			framePoints,
+			camera,
+			boardGroup,
+			boardMesh,
+			ballPositions: () =>
+				[...ballMeshes.entries()].map(([id, entry]) => ({
+					id,
+					x: entry.marble.group.position.x,
+					y: entry.marble.group.position.y,
+					z: entry.marble.group.position.z,
+					stuck: entry.marble.group.position.y < 0.2
+				}))
+		}
 	};
 }

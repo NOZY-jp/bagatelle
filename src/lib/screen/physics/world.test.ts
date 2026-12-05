@@ -84,6 +84,8 @@ describe('盤面（Issue #30 の追加指示）', () => {
 		let previous = { x: middle.x, y: middle.y + 180 };
 		let stuckFor = 0;
 		let maxStuck = 0;
+		/** 釘の列の下端。ここより下へ抜けたら「通り抜けた」。 */
+		const rowBottom = middle.y - minCenter / 2;
 
 		for (let step = 0; step < 360; step++) {
 			world.step(FIXED_DT);
@@ -92,7 +94,11 @@ describe('盤面（Issue #30 の追加指示）', () => {
 			lowest = Math.min(lowest, ball.y);
 			const speed = Math.hypot(ball.x - previous.x, ball.y - previous.y) / FIXED_DT;
 			previous = { x: ball.x, y: ball.y };
-			if (speed < STUCK_SPEED && ball.y > -HEIGHT / 2) {
+			// 詰まりを見るのは**釘の列の高さにいるあいだ**だけ。列を抜けた
+			// あとは盤の外へ落ちるだけで、遅い瞬間があっても「詰まり」では
+			// ない（列の下でゆっくり転がる玉を詰まりと数えると、CPU の
+			// 違いで結果が変わる脆いテストになる。CI で実際に落ちた）。
+			if (speed < STUCK_SPEED && ball.y > rowBottom) {
 				stuckFor += FIXED_DT;
 				maxStuck = Math.max(maxStuck, stuckFor);
 			} else {
@@ -102,7 +108,8 @@ describe('盤面（Issue #30 の追加指示）', () => {
 
 		world.destroy();
 		// 2 本の間（中心間隔 104.5）を抜けて、その列より下まで落ちている
-		expect(lowest).toBeLessThan(middle.y - minCenter / 2);
+		expect(lowest).toBeLessThan(rowBottom);
+		// 釘の列の高さで 0.5 秒以上止まっていない（＝挟まっていない）。
 		expect(maxStuck).toBeLessThan(0.5);
 	});
 
