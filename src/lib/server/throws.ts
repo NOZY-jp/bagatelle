@@ -5,6 +5,8 @@
 
 export type Throw = {
 	id: number;
+	sessionId?: string;
+	variant?: number;
 	/** 0..1 の強さ。 */
 	power: number;
 	/** 0 = 真上、正の値で左向き（ラジアン）。 */
@@ -29,9 +31,11 @@ export function subscribeToThrows(listener: ThrowListener): () => void {
 }
 
 /** 投球を受け付けて購読者に配る。 */
-export function publishThrow(input: { power: number; angle: number; randomness: number }): Throw {
+export function publishThrow(input: { power: number; angle: number; randomness: number; sessionId?: string; variant?: number }): Throw {
 	const event: Throw = {
 		id: nextId++,
+		sessionId: input.sessionId,
+		variant: input.variant,
 		power: input.power,
 		angle: input.angle,
 		randomness: input.randomness,

@@ -257,6 +257,8 @@ export class StagePhysics {
 	private readonly shishiLimits: boolean;
 	private readonly pocketZ: number;
 	private accumulator = 0;
+	private previousBalls = new Map<number, StageBall>();
+	private previousSpinnerAngles: number[] = [];
 	private nextId = 1;
 	private disposed = false;
 	/** 全埋め解除で受け皿が抜け、全穴を一時蓋で塞いでいる。 */
@@ -903,7 +905,7 @@ export class StagePhysics {
 	 * レーンの中にいるあいだ、玉は `BALL_GROUP_LANE`（他の玉と当たらない）。
 	 * 盤面へ出た瞬間に `BALL_GROUP_BOARD` へ戻す（`updateLaneGroups`）。
 	 */
-	launch(power: number, aim = 0): StageBall {
+	launch(power: number, aim = 0, variant?: number): StageBall {
 		const { lane } = this.arch;
 		const { launchSpeed } = this.stage.board;
 		const clamped = Math.min(1, Math.max(0, power));
@@ -917,7 +919,8 @@ export class StagePhysics {
 			lane.centreX,
 			lane.startZ,
 			Math.sin(spread) * laneSpeed,
-			-Math.cos(spread) * laneSpeed
+			-Math.cos(spread) * laneSpeed,
+			variant
 		);
 		// レーンの中の玉として登録する。
 		this.inLane.add(ball.id);
@@ -1004,9 +1007,10 @@ export class StagePhysics {
 		return this.inLane.size > 0;
 	}
 
-	addBall(x: number, z: number, vx = 0, vz = 0): StageBall {
+	addBall(x: number, z: number, vx = 0, vz = 0, variant?: number): StageBall {
 		const id = this.nextId++;
-		const skin = (id - 1) % MARBLE_VARIANT_COUNT;
+		const skin = variant !== undefined && Number.isInteger(variant) && variant >= 0 && variant < MARBLE_VARIANT_COUNT
+			? variant : (id - 1) % MARBLE_VARIANT_COUNT;
 		const body = this.world.createRigidBody(
 			RAPIER.RigidBodyDesc.dynamic()
 				.setTranslation(x, BOARD_THICKNESS + BALL_RADIUS + 0.002, z)
@@ -1364,6 +1368,8 @@ export class StagePhysics {
 		this.accumulator += Math.min(Math.max(dt, 0), 0.1);
 		let steps = 0;
 		while (this.accumulator >= FIXED_STEP && steps < MAX_STEPS_PER_FRAME) {
+			this.previousBalls = new Map(this.balls().map(ball => [ball.id, ball]));
+			this.previousSpinnerAngles = this.spinnerAngles();
 			this.applyHoleAssist(FIXED_STEP);
 			this.world.step(this.events);
 			this.drainImpacts();
@@ -1683,6 +1689,29 @@ export class StagePhysics {
 	}
 
 	/** ステージ定義と同じ順番の風車の角度。 */
+	/** Render one fixed step behind, interpolated at the display's cadence. */
+	renderBalls(): StageBall[] {
+		const alpha = this.accumulator / FIXED_STEP;
+		return this.balls().map(ball => {
+			const previous = this.previousBalls.get(ball.id);
+			if (!previous || ball.stuck || previous.stuck !== ball.stuck || previous.returning !== ball.returning) return ball;
+			return { ...ball,
+				x: previous.x + (ball.x - previous.x) * alpha,
+				y: previous.y + (ball.y - previous.y) * alpha,
+				z: previous.z + (ball.z - previous.z) * alpha
+			};
+		});
+	}
+
+	renderSpinnerAngles(): number[] {
+		const alpha = this.accumulator / FIXED_STEP;
+		return this.spinnerAngles().map((angle, i) => {
+			const previous = this.previousSpinnerAngles[i] ?? angle;
+			const delta = Math.atan2(Math.sin(angle - previous), Math.cos(angle - previous));
+			return previous + delta * alpha;
+		});
+	}
+
 	spinnerAngles(): number[] {
 		return this.spinners.map((body) => {
 			const { y, w } = body.rotation();

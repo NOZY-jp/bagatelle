@@ -331,9 +331,9 @@ export const SCREEN_BOARD = {
 	wallHeight: 0.34,
 	slopeDeg: 16,
 	launch: { x: 1.52, z: -2.28 },
-	// アーチを上りきって左まで回るには、レーンを抜けた時点で 3.6 m/s 以上
-	// 要る。`/lab/corinth` の実測値（3.6〜5.55）に合わせる。
-	launchSpeed: { min: 2.6, max: 6.6 }
+	// 最弱でもレーンを抜け、最強でもアーチへ押し付き続けない速度範囲。
+	// power は速度の二乗へ補間する（stage/physics.ts）。
+	launchSpeed: { min: 4.3, max: 6.6 }
 } as const;
 
 /**

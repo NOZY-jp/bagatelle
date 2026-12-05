@@ -1,190 +1,96 @@
 <script lang="ts">
-	import { fire } from './board.remote';
-
-	let angleDeg = $state(10);
-	let powerPct = $state(70);
-	let randomPct = $state(0);
-	let status = $state('向きと強さを決めて、下の面をタップしてください');
-	let busy = $state(false);
-	let sent = $state(0);
-
-	async function launch() {
-		if (busy) return;
-		busy = true;
-		try {
-			const result = await fire({
-				angle: (angleDeg * Math.PI) / 180,
-				power: powerPct / 100,
-				randomness: randomPct / 100
-			});
-			sent += 1;
-			status = `送信しました（#${result.id}）`;
-		} catch (error) {
-			status = `送信に失敗しました: ${error instanceof Error ? error.message : String(error)}`;
-		} finally {
-			busy = false;
-		}
-	}
+ import { onMount } from 'svelte';
+ import { fire } from './board.remote';
+ import type { PhoneRuntime } from '../../lib/phone/runtime';
+ let canvas: HTMLCanvasElement;
+ let host: HTMLElement;
+ let runtime: PhoneRuntime | null = null;
+ let ready = $state(false);
+ let failure = $state('');
+ let phase = $state('ready');
+ let remaining = $state(8);
+ let pull = $state(0);
+ let loaded = $state(false);
+ let sent = $state(0);
+ const queue: { power: number; requestId: string }[] = [];
+ let sessionId = $state('');
+ let variant = $state(-1);
+ let connected = $state(false);
+ let sending = false;
+ let alive = true;
+ async function flush() {
+  if (sending || !connected) return;
+  sending = true;
+  try {
+   while (queue.length && alive) {
+    const shot = queue[0];
+    await fire({ angle: 0, power: shot.power, randomness: 0, requestId: shot.requestId, sessionId, variant });
+    queue.shift(); sent++;
+   }
+  } catch { /* Keep the same request ID for the next automatic retry. */ }
+  finally { sending = false; }
+ }
+ onMount(() => {
+  let disposed = false;
+  sessionId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  let avoid = -1;
+  try { avoid = Number(sessionStorage.getItem('bagatelle-variant') ?? -1); } catch { /* private storage */ }
+  const source = new EventSource(`/api/phone-stream?sessionId=${sessionId}&avoid=${avoid}`);
+  const seenRefills = new Set<number>();
+  let earlyRefills = 0;
+  let starting = false;
+  const heartbeat = () => {
+   void fetch('/api/phone-stream', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId }) }).catch(() => {});
+  };
+  const timer = setInterval(heartbeat, 10_000);
+  const retryTimer = setInterval(() => { if (queue.length) void flush(); }, 2_000);
+  const visibility = () => { if (document.visibilityState === 'visible') heartbeat(); };
+  document.addEventListener('visibilitychange', visibility);
+  source.onerror = () => { connected = false; };
+  source.addEventListener('refill', (event) => {
+   const refill = JSON.parse((event as MessageEvent).data) as { id: number; count: number };
+   if (seenRefills.has(refill.id)) return;
+   seenRefills.add(refill.id);
+   if (runtime) runtime.addStock(refill.count); else earlyRefills += refill.count;
+  });
+  source.addEventListener('assignment', (event) => {
+   const identity = JSON.parse((event as MessageEvent).data) as { variant: number };
+   variant = identity.variant;
+   connected = true;
+   heartbeat();
+   void flush();
+   try { sessionStorage.setItem('bagatelle-variant', String(variant)); } catch { /* private storage */ }
+   if (runtime || starting) return;
+   starting = true;
+   void import('../../lib/phone/runtime').then(({ createPhoneRuntime }) => {
+   if (disposed) return;
+   runtime = createPhoneRuntime({ canvas, host, variant,
+    onReady: () => ready = true,
+    onState: state => { phase = state.phase; remaining = state.remaining; pull = state.pull; loaded = state.loaded; },
+    onExit: power => { queue.push({ power, requestId: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}` }); void flush(); }
+   });
+   (window as unknown as { __bagatellePhone?: PhoneRuntime }).__bagatellePhone = runtime;
+   if (earlyRefills) { runtime.addStock(earlyRefills); earlyRefills = 0; }
+   }).catch(error => failure = error instanceof Error ? error.message : String(error));
+  });
+  return () => { disposed = true; alive = false; source.close(); clearInterval(timer); clearInterval(retryTimer); document.removeEventListener('visibilitychange', visibility); runtime?.dispose(); runtime = null; };
+ });
 </script>
 
 <svelte:head>
-	<title>発射台 | bagatelle</title>
-	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+ <title>手もとの発射台 | bagatelle</title>
+ <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+ <meta name="theme-color" content="#e6dfd3" />
 </svelte:head>
 
-<main class="phone">
-	<h1>発射台</h1>
-
-	<div class="controls">
-		<label class="row">
-			<span>向き</span>
-			<input
-				type="range"
-				min="0"
-				max="45"
-				step="1"
-				bind:value={angleDeg}
-				data-testid="angle"
-			/>
-			<output>{angleDeg}°</output>
-		</label>
-
-		<label class="row">
-			<span>強さ</span>
-			<input
-				type="range"
-				min="40"
-				max="100"
-				step="1"
-				bind:value={powerPct}
-				data-testid="power"
-			/>
-			<output>{powerPct}%</output>
-		</label>
-
-		<label class="row">
-			<span>ぶれ</span>
-			<input
-				type="range"
-				min="0"
-				max="100"
-				step="1"
-				bind:value={randomPct}
-				data-testid="randomness"
-			/>
-			<output>{randomPct}%</output>
-		</label>
-		<p class="note" data-testid="randomness-note">
-			ぶれ {randomPct}%（100% で角度 ±14°・強さ ±15%）
-		</p>
-	</div>
-
-	<button class="fire" onclick={launch} disabled={busy} data-testid="fire">
-		<span class="fire-label">タップして発射</span>
-		<span class="fire-count">送信 {sent} 回</span>
-	</button>
-
-	<p class="status" data-testid="status">{status}</p>
+<main class="phone" bind:this={host} data-ready={ready} data-phase={phase} data-loaded={loaded} data-pull={pull} data-remaining={remaining} data-sent={sent} data-session-id={sessionId} data-variant={variant} data-connected={connected}>
+ <canvas bind:this={canvas} tabindex="0" aria-label="木製の発射台。右の四角い棒を下へ引くと玉が入り、素早く押し上げるか、さらに引いて離すと発射します。キーボードではスペースキーを押して離します。"></canvas>
+ {#if failure}<p class="sr-only" role="alert">読み込めませんでした: {failure}</p>{/if}
 </main>
 
 <style>
-	:global(html, body) {
-		margin: 0;
-		height: 100%;
-		background: #0b0e14;
-	}
-
-	.phone {
-		display: flex;
-		flex-direction: column;
-		gap: 20px;
-		box-sizing: border-box;
-		min-height: 100dvh;
-		padding: 24px 20px calc(24px + env(safe-area-inset-bottom));
-		color: #e6ebf5;
-		font: 16px/1.5 system-ui, sans-serif;
-	}
-
-	h1 {
-		margin: 0;
-		font-size: 20px;
-		font-weight: 600;
-		letter-spacing: 0.04em;
-	}
-
-	.controls {
-		display: flex;
-		flex-direction: column;
-		gap: 16px;
-	}
-
-	.row {
-		display: grid;
-		grid-template-columns: 3.5em 1fr 4em;
-		align-items: center;
-		gap: 12px;
-	}
-
-	.row span {
-		opacity: 0.7;
-		font-size: 14px;
-	}
-
-	.row output {
-		text-align: right;
-		font-variant-numeric: tabular-nums;
-	}
-
-	.note {
-		margin: 0;
-		font-size: 13px;
-		opacity: 0.6;
-	}
-
-	input[type='range'] {
-		width: 100%;
-		height: 44px;
-		accent-color: #4cc9f0;
-	}
-
-	.fire {
-		display: flex;
-		flex: 1;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 6px;
-		min-height: 45dvh;
-		border: 2px solid #2b3a54;
-		border-radius: 24px;
-		background: #121a27;
-		color: #e6ebf5;
-		font: inherit;
-		touch-action: manipulation;
-	}
-
-	.fire:active {
-		background: #1a2536;
-	}
-
-	.fire:disabled {
-		opacity: 0.6;
-	}
-
-	.fire-label {
-		font-size: 22px;
-		font-weight: 600;
-	}
-
-	.fire-count {
-		font-size: 13px;
-		opacity: 0.6;
-	}
-
-	.status {
-		margin: 0;
-		min-height: 1.5em;
-		font-size: 14px;
-		opacity: 0.75;
-	}
+ :global(html, body) { margin: 0; height: 100%; background: #d9d2c6; }
+ .phone { position: fixed; inset: 0; width: min(100%, 520px); margin: auto; overflow: hidden; background: #e6dfd3; }
+ canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; outline-offset: -4px; }
+ .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 </style>
