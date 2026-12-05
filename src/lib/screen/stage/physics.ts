@@ -497,15 +497,21 @@ export class StagePhysics {
 		const finZ1 = frontZ + pocketDepth + 0.1;
 		const finHalfZ = (finZ1 - finZ0) / 2;
 		const finZ = (finZ0 + finZ1) / 2;
-		const finY = BOARD_THICKNESS + 0.09;
+		// 仕切りは床から浮かせる（下端 0.20）。
+		const finY = BOARD_THICKNESS + 0.11;
 		const { from: pocketLeft, to: pocketRight } = this.pocketSpan();
 		const totalWidth = pocketRight - pocketLeft;
 		const pocketCentreX = (pocketLeft + pocketRight) / 2;
 		let left = pocketLeft;
 		for (let i = 0; i < stage.pockets.length - 1; i++) {
 			left += stage.pockets[i].width;
+			// 仕切りは**床から浮かせる**。下端を板の面（0.16）に合わせると、
+			// 桶へ落ちた玉の上側だけが仕切りの下端に引っかかり、床との
+			// 隙間 0.13（玉の直径 0.16 より狭い）に挟まって止まる（実測:
+			// x=1.19, z=2.17）。下端を 0.20 まで上げれば、床を転がる玉は
+			// 仕切りの下をそのまま通り抜けて回収線まで届く。
 			const divider = this.createStaticCollider(
-				RAPIER.ColliderDesc.cuboid(0.015, 0.09, finHalfZ)
+				RAPIER.ColliderDesc.cuboid(0.015, 0.07, finHalfZ)
 					.setTranslation(left, finY, finZ)
 					.setFriction(0.34)
 					.setRestitution(0.1)
@@ -529,6 +535,30 @@ export class StagePhysics {
 					.setRestitution(0.06)
 			);
 			this.tag(pocketFloor, { kind: 'wood' });
+
+			// 桶の床は板の縁より少し奥（frontZ - 0.05）まで敷いてある。
+			// 板との隙間から玉が落ちないためだが、この「板の下の棚」に玉が
+			// 入ると、床（0.03）と天板（0.16）の 0.13 の隙間に挟まって
+			// 動かなくなる（実測: x=0.50, z=2.09 で停止）。棚を板の面まで
+			// 埋めて、玉が入り込む隙間そのものをなくす。
+			const lipDepth = frontZ - pocket.frontZ;
+			if (lipDepth > 0.001) {
+				const lip = this.createStaticCollider(
+					RAPIER.ColliderDesc.cuboid(
+						halfXp,
+						(BOARD_THICKNESS - pocket.floorY) / 2,
+						lipDepth / 2
+					)
+						.setTranslation(
+							pocketCentreX,
+							(BOARD_THICKNESS + pocket.floorY) / 2,
+							pocket.frontZ + lipDepth / 2
+						)
+						.setFriction(0.3)
+						.setRestitution(0.1)
+				);
+				this.tag(lip, { kind: 'wood' });
+			}
 
 			const roofDepth = pocket.roofZ1 - pocket.roofZ0;
 			const cover = this.createStaticCollider(
@@ -1779,17 +1809,18 @@ export class StagePhysics {
 		}
 	}
 
-	/** 衝突音判定のため、リングが存在するときだけステップ直前の玉・リング速度を控える。 */
+	/** 衝突音判定のため、リングが存在するときだけステップ直前の玉・リングの位置と速度を控える。 */
 	private snapshotImpactVelocities(): {
-		balls: Map<number, { x: number; y: number; z: number }>;
+		balls: Map<number, { x: number; z: number; vx: number; vy: number; vz: number }>;
 		rings: Array<{ x: number; y: number; z: number; vx: number; vy: number; vz: number; wy: number }>;
 	} | null {
 		if (!this.onImpact || this.hangingRings.length === 0) return null;
-		const balls = new Map<number, { x: number; y: number; z: number }>();
+		const balls = new Map<number, { x: number; z: number; vx: number; vy: number; vz: number }>();
 		for (const entry of this.entries) {
 			if (entry.gone || !entry.body.isValid()) continue;
+			const pos = entry.body.translation();
 			const v = entry.body.linvel();
-			balls.set(entry.id, { x: v.x, y: v.y, z: v.z });
+			balls.set(entry.id, { x: pos.x, z: pos.z, vx: v.x, vy: v.y, vz: v.z });
 		}
 		const rings = this.hangingRings.map(({ ringBody }) => {
 			const pos = ringBody.translation();
@@ -1800,10 +1831,10 @@ export class StagePhysics {
 		return { balls, rings };
 	}
 
-	/** 音のための接触。玉の速さ（リングは接触点の相対速度）がしきい値を超えたときだけ返す。 */
+	/** 音のための接触。玉の速さ（リングは同一時点での法線方向相対速度）がしきい値を超えたときだけ返す。 */
 	private drainImpacts(
 		preStep: {
-			balls: Map<number, { x: number; y: number; z: number }>;
+			balls: Map<number, { x: number; z: number; vx: number; vy: number; vz: number }>;
 			rings: Array<{ x: number; y: number; z: number; vx: number; vy: number; vz: number; wy: number }>;
 		} | null,
 		ringHitPairs: Set<string> | null
@@ -1851,16 +1882,20 @@ export class StagePhysics {
 				// 24 分割コライダーの複数セグメント同時接触を 1 ステップ 1 通知にまとめる。
 				const pairKey = `${entry.id}:${other.index}`;
 				if (ringHitPairs?.has(pairKey)) return;
-				const bv = preStep?.balls.get(entry.id) ?? v;
+				const preBall = preStep?.balls.get(entry.id);
+				const bvx = preBall?.vx ?? v.x;
+				const bvz = preBall?.vz ?? v.z;
+				const bx = preBall?.x ?? p.x;
+				const bz = preBall?.z ?? p.z;
 				const ring = preStep?.rings[other.index];
-				// 玉の位置におけるリング側の表面速度 v_ring + ω × r との法線方向相対速度で判定する。
+				// ステップ前の同一時点の玉位置・リング中心から法線を求め、接線速度の混入を防ぐ。
 				let rvx = 0;
 				let rvz = 0;
 				let nx = 0;
 				let nz = 1;
 				if (ring) {
-					const rx = p.x - ring.x;
-					const rz = p.z - ring.z;
+					const rx = bx - ring.x;
+					const rz = bz - ring.z;
 					const rLen = Math.hypot(rx, rz);
 					if (rLen > 1e-5) {
 						nx = rx / rLen;
@@ -1869,7 +1904,7 @@ export class StagePhysics {
 					rvx = ring.vx + ring.wy * rz;
 					rvz = ring.vz - ring.wy * rx;
 				}
-				const relNormal = Math.abs((bv.x - rvx) * nx + (bv.z - rvz) * nz);
+				const relNormal = Math.abs((bvx - rvx) * nx + (bvz - rvz) * nz);
 				if (relNormal < 0.5) return;
 				ringHitPairs?.add(pairKey);
 				const surface: ImpactSurface =

@@ -5,7 +5,6 @@ import {
 	DEFAULT_RING_THICKNESS,
 	hangingRingLayout
 } from '../../screen/stage/hanging-ring';
-import { FIRST_BOARD } from '../../screen/stages/first-board';
 import {
 	BALL_DIAMETER,
 	circleZone,
@@ -66,16 +65,26 @@ export type DropShot = {
 	vz: number;
 };
 
+const RING_LAB_BOARD = {
+	innerHalfX: 1.6,
+	backZ: -2.5,
+	frontZ: 2.0,
+	wallThickness: 0.16,
+	wallHeight: 0.34,
+	slopeDeg: DEFAULT_SLOPE_DEG,
+	launch: { x: 1.52, z: -2.28 },
+	launchSpeed: { min: 4.0, max: 5.95 }
+} as const;
+
 /** 検証用 `/lab/ring` のステージ定義を現在のパラメータから組み立てる。 */
 export function buildRingLabStage(config: RingLabConfig = DEFAULT_RING_LAB_CONFIG): StageDefinition {
-	const arch = archLayout(FIRST_BOARD.board);
-	const pocketSpan = lanePockets(FIRST_BOARD.board, arch);
+	const arch = archLayout(RING_LAB_BOARD);
+	const pocketSpan = lanePockets(RING_LAB_BOARD, arch);
 	const centre = (pocketSpan.from + pocketSpan.to) / 2;
 	const board = {
-		...FIRST_BOARD.board,
+		...RING_LAB_BOARD,
 		slopeDeg: config.slopeDeg,
-		pocketSpan,
-		launchSpeed: { min: 4.0, max: 5.95 }
+		pocketSpan
 	};
 	const pockets = pocketRow(board.innerHalfX, [0, 1, 0, 2, 0, 1, 0], pocketSpan);
 	const baseTint = MATERIAL_TINTS[config.material];
