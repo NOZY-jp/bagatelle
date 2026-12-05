@@ -1,190 +1,87 @@
 <script lang="ts">
-	import { fire } from './board.remote';
-
-	let angleDeg = $state(10);
-	let powerPct = $state(70);
-	let randomPct = $state(0);
-	let status = $state('向きと強さを決めて、下の面をタップしてください');
-	let busy = $state(false);
-	let sent = $state(0);
-
-	async function launch() {
-		if (busy) return;
-		busy = true;
-		try {
-			const result = await fire({
-				angle: (angleDeg * Math.PI) / 180,
-				power: powerPct / 100,
-				randomness: randomPct / 100
-			});
-			sent += 1;
-			status = `送信しました（#${result.id}）`;
-		} catch (error) {
-			status = `送信に失敗しました: ${error instanceof Error ? error.message : String(error)}`;
-		} finally {
-			busy = false;
-		}
-	}
+ import { onMount } from 'svelte';
+ import { fire } from './board.remote';
+ import type { PhoneRuntime } from '../../lib/phone/runtime';
+ let canvas: HTMLCanvasElement;
+ let host: HTMLElement;
+ let runtime: PhoneRuntime | null = null;
+ let ready = $state(false);
+ let failure = $state('');
+ let phase = $state('ready');
+ let remaining = $state(8);
+ let pull = $state(0);
+ let loaded = $state(false);
+ let sent = $state(0);
+ let muted = $state(false);
+ let sendError = $state(false);
+ let pending = $state(0);
+ const queue: { power: number; requestId: string }[] = [];
+ let sending = false;
+ let alive = true;
+ async function flush() {
+  if (sending) return;
+  sending = true; sendError = false;
+  try {
+   while (queue.length && alive) {
+    const shot = queue[0];
+    await fire({ angle: 0, power: shot.power, randomness: 0, requestId: shot.requestId });
+    queue.shift(); pending = queue.length; sent++;
+   }
+  } catch { sendError = true; }
+  finally { sending = false; }
+ }
+ let hint = $derived(phase === 'loading' ? 'ころがしています…' : phase === 'flying' ? '盤面へ' : phase === 'returning' ? '…' : phase === 'drawing' ? (loaded ? '指を離すと発射' : '奥まで引いて、玉をひとつ') : loaded ? '棒を引いて、離す' : remaining ? '木の棒を下へ引いて、玉をセット' : 'ストックが空になりました');
+ onMount(() => {
+  let disposed = false;
+  void import('../../lib/phone/runtime').then(({ createPhoneRuntime }) => {
+   if (disposed) return;
+   runtime = createPhoneRuntime({ canvas, host,
+    onReady: () => ready = true,
+    onState: state => { phase = state.phase; remaining = state.remaining; pull = state.pull; loaded = state.loaded; },
+    onExit: power => { queue.push({ power, requestId: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}` }); pending = queue.length; void flush(); }
+   });
+  }).catch(error => failure = error instanceof Error ? error.message : String(error));
+  return () => { disposed = true; alive = false; runtime?.dispose(); runtime = null; };
+ });
 </script>
 
 <svelte:head>
-	<title>発射台 | bagatelle</title>
-	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+ <title>手もとの発射台 | bagatelle</title>
+ <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+ <meta name="theme-color" content="#e6dfd3" />
 </svelte:head>
 
-<main class="phone">
-	<h1>発射台</h1>
-
-	<div class="controls">
-		<label class="row">
-			<span>向き</span>
-			<input
-				type="range"
-				min="0"
-				max="45"
-				step="1"
-				bind:value={angleDeg}
-				data-testid="angle"
-			/>
-			<output>{angleDeg}°</output>
-		</label>
-
-		<label class="row">
-			<span>強さ</span>
-			<input
-				type="range"
-				min="40"
-				max="100"
-				step="1"
-				bind:value={powerPct}
-				data-testid="power"
-			/>
-			<output>{powerPct}%</output>
-		</label>
-
-		<label class="row">
-			<span>ぶれ</span>
-			<input
-				type="range"
-				min="0"
-				max="100"
-				step="1"
-				bind:value={randomPct}
-				data-testid="randomness"
-			/>
-			<output>{randomPct}%</output>
-		</label>
-		<p class="note" data-testid="randomness-note">
-			ぶれ {randomPct}%（100% で角度 ±14°・強さ ±15%）
-		</p>
-	</div>
-
-	<button class="fire" onclick={launch} disabled={busy} data-testid="fire">
-		<span class="fire-label">タップして発射</span>
-		<span class="fire-count">送信 {sent} 回</span>
-	</button>
-
-	<p class="status" data-testid="status">{status}</p>
+<main class="phone" bind:this={host} data-ready={ready} data-phase={phase} data-loaded={loaded} data-pull={pull} data-remaining={remaining} data-sent={sent}>
+ <canvas bind:this={canvas} tabindex="0" aria-label="木製の発射台。右の四角い棒を下に引いて離すと発射します。キーボードではスペースキーを押して離します。"></canvas>
+ <header>
+  <div><h1>手もとの発射台</h1><p aria-live="polite">ストック {remaining} <span>・</span> 盤面へ {sent}</p></div>
+  <button class="sound" onclick={() => { muted = !muted; runtime?.setMuted(muted); }} aria-label={muted ? '音をオンにする' : '音をオフにする'} aria-pressed={!muted}>{muted ? '音 OFF' : '音 ON'}</button>
+ </header>
+ <footer>
+  {#if failure}<p role="alert">読み込めませんでした: {failure}</p>
+  {:else if !ready}<p>木の発射台を用意しています…</p>
+  {:else}
+   <p class="hint" aria-live="polite">{hint}</p>
+   {#if remaining === 0 && !loaded && phase === 'ready'}<button onclick={() => runtime?.refill()}>玉を補充する</button>{/if}
+   {#if sendError}<button class="retry" onclick={() => void flush()}>接続できませんでした · {pending}玉を再送する</button>
+   {:else if pending}<p class="delivery" role="status">{pending}玉を送っています…</p>{/if}
+  {/if}
+ </footer>
 </main>
 
 <style>
-	:global(html, body) {
-		margin: 0;
-		height: 100%;
-		background: #0b0e14;
-	}
-
-	.phone {
-		display: flex;
-		flex-direction: column;
-		gap: 20px;
-		box-sizing: border-box;
-		min-height: 100dvh;
-		padding: 24px 20px calc(24px + env(safe-area-inset-bottom));
-		color: #e6ebf5;
-		font: 16px/1.5 system-ui, sans-serif;
-	}
-
-	h1 {
-		margin: 0;
-		font-size: 20px;
-		font-weight: 600;
-		letter-spacing: 0.04em;
-	}
-
-	.controls {
-		display: flex;
-		flex-direction: column;
-		gap: 16px;
-	}
-
-	.row {
-		display: grid;
-		grid-template-columns: 3.5em 1fr 4em;
-		align-items: center;
-		gap: 12px;
-	}
-
-	.row span {
-		opacity: 0.7;
-		font-size: 14px;
-	}
-
-	.row output {
-		text-align: right;
-		font-variant-numeric: tabular-nums;
-	}
-
-	.note {
-		margin: 0;
-		font-size: 13px;
-		opacity: 0.6;
-	}
-
-	input[type='range'] {
-		width: 100%;
-		height: 44px;
-		accent-color: #4cc9f0;
-	}
-
-	.fire {
-		display: flex;
-		flex: 1;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 6px;
-		min-height: 45dvh;
-		border: 2px solid #2b3a54;
-		border-radius: 24px;
-		background: #121a27;
-		color: #e6ebf5;
-		font: inherit;
-		touch-action: manipulation;
-	}
-
-	.fire:active {
-		background: #1a2536;
-	}
-
-	.fire:disabled {
-		opacity: 0.6;
-	}
-
-	.fire-label {
-		font-size: 22px;
-		font-weight: 600;
-	}
-
-	.fire-count {
-		font-size: 13px;
-		opacity: 0.6;
-	}
-
-	.status {
-		margin: 0;
-		min-height: 1.5em;
-		font-size: 14px;
-		opacity: 0.75;
-	}
+ :global(html, body) { margin: 0; height: 100%; background: #d9d2c6; }
+ .phone { position: fixed; inset: 0; width: min(100%, 520px); margin: auto; overflow: hidden; background: #e6dfd3; color: #69533d; font: 13px/1.6 system-ui, sans-serif; }
+ canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; outline-offset: -4px; }
+ header { position: absolute; top: calc(20px + env(safe-area-inset-top)); left: 24px; right: 20px; display: flex; align-items: flex-start; justify-content: space-between; pointer-events: none; }
+ h1 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: .12em; }
+ header p { margin: 4px 0 0; font-size: 11px; color: #8b7258; font-variant-numeric: tabular-nums; }
+ header span { margin: 0 5px; }
+ button { pointer-events: auto; min-height: 44px; border: 1px solid #ac967a; border-radius: 6px; background: #eee5d6; color: #69533d; padding: 8px 14px; font: inherit; cursor: pointer; touch-action: manipulation; }
+ .sound { min-width: 58px; margin-top: -9px; border-color: transparent; background: transparent; font-size: 11px; }
+ footer { position: absolute; left: 16px; right: 16px; bottom: calc(12px + env(safe-area-inset-bottom)); display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; pointer-events: none; }
+ footer p { margin: 0; text-align: center; }
+ .hint { font-size: 11px; letter-spacing: .06em; }
+ .delivery { font-size: 11px; }
+ .retry { font-size: 11px; }
 </style>
