@@ -1,8 +1,8 @@
 /**
- * 「三角バンパー連打盤」。
+ * 「大跳躍バンパーアリーナ」。
  *
- * 盤面中央に 3 ピンの三角バンパーを 3 基、三角形に配置する。玉は三角の間で
- * 連続リバウンドし、その外側に並ぶ 5 つの穴を狙う。
+ * 上段は密な千鳥の帯、中段から下は釘を抜いたアリーナ。アリーナの三角バンパー
+ * で跳ね上げ、上段の手前にある屋根付きの「上跳ねバック穴」へ下から入れる。
  */
 import {
 	bumper3,
@@ -18,18 +18,18 @@ import {
 } from './parts';
 import type { BumperSpec, NailSpec, StageDefinition } from './types';
 
-const HOLES = [
-	{ id: 'top-left', x: -0.92, z: -0.42, radius: 0.12 },
-	{ id: 'top-right', x: 0.92, z: -0.42, radius: 0.12 },
-	{ id: 'side-left', x: -1.32, z: 0.92, radius: 0.12 },
-	{ id: 'side-right', x: 1.32, z: 0.92, radius: 0.12 },
-	{ id: 'bottom', x: 0, z: 1.52, radius: 0.12 }
+const ROOF_HOLES = [
+	{ id: 'back-left', x: -0.62, z: -0.32, radius: 0.13 },
+	{ id: 'back-right', x: 0.62, z: -0.32, radius: 0.13 }
 ];
 
-/**
- * 三角の向きを横に倒す（頂点を左右へ）。底辺を流れに直角に置くと、玉が
- * 底辺に当たったまま止まるため、どの辺も流れに直角にならない向きにする。
- */
+const HOLES = [
+	...ROOF_HOLES,
+	{ id: 'arena-left', x: -0.5, z: 1.04, radius: 0.12 },
+	{ id: 'arena-right', x: 0.78, z: 1.16, radius: 0.12 },
+	{ id: 'band-centre', x: 0, z: 1.92, radius: 0.12 }
+];
+
 function triangle(id: string, cx: number, cz: number, radius: number, angleDeg: number, tint: string): BumperSpec {
 	const at = (deg: number) => {
 		const a = ((deg + angleDeg) * Math.PI) / 180;
@@ -39,33 +39,42 @@ function triangle(id: string, cx: number, cz: number, radius: number, angleDeg: 
 }
 
 const BUMPERS: BumperSpec[] = [
-	triangle('triangle-top', 0, -1.12, 0.34, 30, '#c07a2a'),
-	triangle('triangle-left', -0.86, 0.42, 0.3, 30, '#b9772c'),
-	triangle('triangle-right', 0.86, 0.42, 0.3, 30, '#c4832f')
+	triangle('triangle-left', -0.86, 0.42, 0.32, 30, '#c07a2a'),
+	triangle('triangle-right', 0.86, 0.42, 0.32, 30, '#b9772c'),
+	triangle('triangle-centre', 0, 1.42, 0.3, 30, '#c4832f')
 ];
 
 const ANCHORS: NailSpec[] = BUMPERS.flatMap((bumper) =>
 	bumper.points.map((point, index) => ({ x: point.x, z: point.z, id: `${bumper.id}-anchor-${index}` }))
 );
 
-/** 千鳥の列を少しずつずらし、玉が釘の真上で止まらないようにする。 */
+/** 穴の山側に架ける千鳥 2 列のひさし。上からの直落ちを横へ逸らす。 */
+function awning(hole: { id: string; x: number; z: number }): NailSpec[] {
+	const nails: NailSpec[] = [];
+	for (let i = -2; i <= 2; i++) {
+		nails.push({ x: hole.x + i * 0.2, z: hole.z - 0.26, id: `${hole.id}-roof-a${i}` });
+		nails.push({ x: hole.x + 0.1 + i * 0.2, z: hole.z - 0.4, id: `${hole.id}-roof-b${i}` });
+	}
+	return nails;
+}
+
 function skewRows(nails: NailSpec[]): NailSpec[] {
 	return nails.map((nail) => {
 		const row = Number(nail.id?.split('-')[1] ?? 0);
-		return { ...nail, x: nail.x + (row % 3) * 0.045 };
+		return { ...nail, x: nail.x + (row % 3) * 0.05 };
 	});
 }
 
 const ZONES: Zone[] = [
 	...HOLES.map(holeZone),
-	...BUMPERS.flatMap(bumperZone),
-	circleZone(0, 1.9, 0.4)
+	...ROOF_HOLES.map((hole) => circleZone(hole.x, hole.z - 0.42, 0.5)),
+	...BUMPERS.flatMap(bumperZone)
 ];
 
 export const TRIPLE_TRIANGLE: StageDefinition = defineStage({
 	id: 'triple-triangle',
-	name: '三角バンパー連打盤',
-	tagline: '三つの三角ゴムで連続リバウンド。周りの穴を狙う。',
+	name: '大跳躍バンパーアリーナ',
+	tagline: '釘のないアリーナで三角ゴムが跳ね上げ、上段の裏穴へ。',
 	rules: { initialBalls: 8, likesPerHole: 1 },
 	board: {
 		innerHalfX: 1.6,
@@ -75,26 +84,25 @@ export const TRIPLE_TRIANGLE: StageDefinition = defineStage({
 		wallHeight: 0.34,
 		launch: { x: 0.57, z: -2.28 },
 		launchSpeed: { min: 2.4, max: 5 },
-		slopeDeg: 17
+		slopeDeg: 16
 	},
 	holes: HOLES,
 	pockets: pocketRow(1.6, [0, 1, 0, 2, 0, 1, 0]),
 	nails: dedupeNails([
 		...ANCHORS,
+		...ROOF_HOLES.flatMap(awning),
 		...[
-		...skewRows(staggerGrid({
-			columns: 4,
-			rows: 8,
-			spacingX: 0.36,
-			spacingZ: 0.32,
-			z0: -1.98,
-			keep: (x, z) => Math.abs(x) < 1.3 && keepClear(x, z, ZONES)
-		}).filter((nail) => nail.id !== 'nail-0-1r')),
-		...HOLES.flatMap((hole) => [
-			{ x: hole.x - 0.22, z: hole.z - 0.3, id: `${hole.id}-mouth-l` },
-			{ x: hole.x + 0.22, z: hole.z - 0.3, id: `${hole.id}-mouth-r` }
-		])
-		].filter((nail) => Math.abs(nail.x) < 1.338 && keepClear(nail.x, nail.z, ZONES))
+			...skewRows(staggerGrid({
+				columns: 4,
+				rows: 6,
+				spacingX: 0.34,
+				spacingZ: 0.32,
+				z0: -2.2,
+				keep: (x, z) => Math.abs(x) < 1.4 && z < -1.0 && keepClear(x, z, ZONES)
+			})),
+			{ x: -1.34, z: 0.2, id: 'arena-1' },
+			{ x: 1.34, z: 0.2, id: 'arena-2' }
+		].filter((nail) => Math.abs(nail.x) < 1.44 && keepClear(nail.x, nail.z, ZONES))
 	]),
 	bumpers: BUMPERS,
 	guides: []
