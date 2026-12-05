@@ -12,8 +12,8 @@ export type Vec2 = { x: number; y: number };
 export const DESIGN_WIDTH = 1920;
 export const DESIGN_HEIGHT = 1080;
 
-/** 図面上の寸法。 */
-export const BALL_RADIUS_DESIGN = 22;
+/** 図面上の寸法。玉は Figma の釘の間隔から決める（Issue #30 の追加指示）。 */
+export const BALL_RADIUS_DESIGN = 37.4;
 export const PEG_RADIUS_DESIGN = 6;
 export const WALL_THICKNESS_DESIGN = 16;
 
@@ -114,13 +114,13 @@ const PEGS_DESIGN: Vec2[] = [
 ];
 
 /**
- * 直線の壁（図面座標、中心線）。Figma の Line 1（x=8）と Line 2（x=1912）、フレーム下端。
+ * 直線の壁（図面座標、中心線）。Figma の Line 1（x=8）と Line 2（x=1912）。
  * 天井はアーチ（ARCH）が担う。右の壁の上端 (1912, 379) より上は壁が無く、そこが玉の入口。
+ * 床は無い。下へ落ちた玉は盤面の外へ抜け、画面側の範囲外回収（bounce なし）で消える。
  */
 const WALLS_DESIGN: [Vec2, Vec2][] = [
 	[{ x: 8, y: 387 }, { x: 8, y: 1080 }],
-	[{ x: 1912, y: 379 }, { x: 1912, y: 1080 }],
-	[{ x: 8, y: 1080 }, { x: 1912, y: 1080 }]
+	[{ x: 1912, y: 379 }, { x: 1912, y: 1080 }]
 ];
 
 /**
