@@ -19,7 +19,7 @@ import {
 	staggerGrid
 } from './parts';
 import { archLayout } from '../stage/arch';
-import { gateNails, onPlayfield } from './playfield';
+import { gateNails, onPlayfield, wallKicker, wallKickerLane } from './playfield';
 
 const BOARD = screenBoard();
 
@@ -37,6 +37,8 @@ const POCKETS = BOARD.pocketSpan!;
  * （実測: 2 段目が右半分を覆っていたとき、右下の穴はほとんど埋まらなかった）。
  * 木片の先から下は、まっすぐ落ちる玉の通り道として残す。
  */
+const KICKER = wallKicker(BOARD, ARCH);
+
 const GUIDES: GuideSpec[] = [
 	// 1 段目: 左の壁際から右へ下る。曲げ木アーチは左の壁沿いに z = -0.56 まで
 	// 降りてくるので、壁に付けるとアーチを降りてきた強い玉が木片の端に当たって
@@ -47,7 +49,9 @@ const GUIDES: GuideSpec[] = [
 	{ id: 'plank-2', from: { x: 1.3, z: -0.18 }, to: { x: 0.66, z: 0.06 } },
 	// 3 段目: 左右の短い木片で、下の 2 つの穴へ振り分ける。
 	{ id: 'plank-3l', from: { x: -1.56, z: 0.5 }, to: { x: -0.98, z: 0.71 } },
-	{ id: 'plank-3r', from: { x: 1.3, z: 0.62 }, to: { x: 0.9, z: 0.77 } }
+	{ id: 'plank-3r', from: { x: 1.3, z: 0.62 }, to: { x: 0.9, z: 0.77 } },
+	// 左の壁沿いに落ちてくる玉を、盤の真ん中から右へ投げ出す。
+	KICKER
 ];
 
 const HOLES = [
@@ -77,6 +81,7 @@ const GUARDS: NailSpec[] = HOLES.filter((hole) => hole.id !== 'plank-shadow').fl
 const ZONES = [
 	...HOLES.map(holeZone),
 	...GUIDES.map(guideZone),
+	wallKickerLane(KICKER),
 	...GUARDS.map((guard) => circleZone(guard.x, guard.z, 0.24)),
 	// ポケットの手前は、玉が落ちる通り道として空ける。
 	circleZone(0, 1.7, 0.45)
@@ -89,9 +94,10 @@ export const TERRACE_PLANKS: StageDefinition = defineStage({
 	rules: { initialBalls: 6, likesPerHole: 1 },
 	board: BOARD,
 	holes: HOLES,
-	// 払い出しの平均が 1 球あたり約 0.4 になる配分（手持ち 6 で 1 人が約 10 球撃てる）。
-	// 試遊で「難しくてすぐ玉がなくなる」との指摘を受け、真ん中の当たりを 2 にし、左寄りに 1 を足した。
-	pockets: pocketRow(BOARD.innerHalfX, [1, 0, 1, 0, 2, 0, 1], POCKETS),
+	// 当たり 4 つ。1 人が約 12 球撃て、展示（51 秒ごとに 1 人）で 1 ラウンド約 5 分。
+	// 跳ね返し木片で穴に入りやすくなったぶん、真ん中の 2 を 1 に戻した
+	// （2 のままだと約 3.6 分）。
+	pockets: pocketRow(BOARD.innerHalfX, [1, 0, 1, 0, 1, 0, 1], POCKETS),
 	nails: [
 		...GUARDS,
 		...staggerGrid({

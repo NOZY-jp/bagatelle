@@ -14,8 +14,8 @@
  * ステージごとに同じ条件を書かないよう、ここに 1 か所でまとめる。
  */
 import { archClearance, archOuterEdge, type ArchLayout } from '../stage/arch';
-import { BALL_DIAMETER } from './parts';
-import { NAIL_RADIUS, type BoardSpec, type HoleSpec, type NailSpec } from './types';
+import { BALL_DIAMETER, segmentZone, type Zone } from './parts';
+import { NAIL_RADIUS, type BoardSpec, type GuideSpec, type HoleSpec, type NailSpec } from './types';
 
 /** アーチの木の内側から、釘の中心までに空ける距離（玉 1 個 + 少し）。 */
 export const ARCH_NAIL_CLEARANCE = BALL_DIAMETER + 0.09;
@@ -26,6 +26,38 @@ export const WALL_NAIL_GAP = BALL_DIAMETER + 0.04;
 /** レーンの仕切りの盤面側の面（仕切りは `wallX - thickness .. wallX` に建つ）。 */
 export function laneFaceX(layout: ArchLayout): number {
 	return layout.lane.wallX - layout.lane.thickness;
+}
+
+/**
+ * 左の壁の足元の跳ね返し木片。
+ *
+ * 発射の最弱速度が上がってから（`screenBoard()` の `launchSpeed.min`）、玉は
+ * ほぼ全部がアーチを回り切って左の壁沿いに落ちてくる。そのままだと盤の左端
+ * だけが玉の通り道になり、真ん中から右の穴にはほとんど届かない
+ * （実測: 右側の穴は 1 球あたり 0〜1%）。
+ *
+ * アーチの足（左の壁と交わる所）の少し下に、約 30° の短い木片を壁から立てる。
+ * 壁沿いに落ちてきた勢いのまま玉を右へ投げ出し、盤の真ん中から右寄り
+ * （何もない盤で x ≈ 0〜0.5）へ散らす。角度を立てると手前に落ち、
+ * 寝かせたりアーチの足に寄せたりすると勢いが吸われて遠くまで飛ばない
+ * （実測: 位置・角度は ±0.02 なら結果がほぼ同じだが、それ以上ずらすと
+ * 玉が壁際へ戻る）。
+ */
+export function wallKicker(board: Pick<BoardSpec, 'innerHalfX'>, layout: ArchLayout): GuideSpec {
+	const x = -board.innerHalfX + 0.02;
+	const z = layout.arch.cz + 0.14;
+	return { id: 'wall-kicker', from: { x, z }, to: { x: x + 0.28, z: z + 0.16 } };
+}
+
+/**
+ * 跳ね返し木片から投げ出された玉の飛び始めの道。ここに釘があると、玉は
+ * 勢いを失って左の壁際へ戻る（実測: 釘の並びを少しずらしただけで、右側の穴に
+ * 1 球も届かなくなった）。玉は木片の先から z ≈ -0.5 の高さを右へ飛び、
+ * 弱い玉は z ≈ -0.7 まで浮く。x ≈ -0.55 から先は釘で散らしてよい。
+ */
+export function wallKickerLane(kicker: GuideSpec): Zone {
+	const { x, z } = kicker.to;
+	return segmentZone({ x: x - 0.1, z: z - 0.22 }, { x: x + 0.75, z: z - 0.2 }, 0.22);
 }
 
 /** 天釘を穴の中心から横へずらす量と、穴の上（奥）へ離す量。 */

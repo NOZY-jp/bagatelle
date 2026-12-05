@@ -18,7 +18,7 @@ import {
 	staggerGrid
 } from './parts';
 import { archLayout } from '../stage/arch';
-import { guardNail, onPlayfield } from './playfield';
+import { guardNail, onPlayfield, wallKicker, wallKickerLane } from './playfield';
 
 const BOARD = screenBoard();
 
@@ -40,17 +40,20 @@ function vane(id: string, x: number, z: number, down: 'left' | 'right'): GuideSp
 	return { id, from: { x: x - s * dx, z: z - dz }, to: { x: x + s * dx, z: z + dz } };
 }
 
+const KICKER = wallKicker(BOARD, ARCH);
+
 const GUIDES: GuideSpec[] = [
 	vane('vane-1a', -0.78, -1.32, 'right'),
 	vane('vane-1b', 0.36, -1.32, 'left'),
-	vane('vane-2a', -1.12, -0.42, 'right'),
 	vane('vane-2b', 0.02, -0.4, 'left'),
 	vane('vane-2c', 0.86, -0.34, 'right'),
 	vane('vane-3a', -0.5, 0.42, 'left'),
 	vane('vane-3b', 0.58, 0.46, 'left'),
 	vane('vane-4a', -1.08, 1.12, 'right'),
 	// 高い端をレーンの仕切りに付ける（仕切りとのあいだに玉が座らない）。
-	vane('vane-4b', 1.1, 1.14, 'left')
+	vane('vane-4b', 1.1, 1.14, 'left'),
+	// 左の壁沿いに落ちてくる玉を、盤の真ん中から右へ投げ出す（playfield.ts）。
+	KICKER
 ];
 
 const HOLES = [
@@ -80,6 +83,7 @@ const GUARDS: NailSpec[] = HOLES.filter((hole) => hole.id in GUARD_SIDES).map((h
 const ZONES = [
 	...HOLES.map(holeZone),
 	...GUIDES.map(guideZone),
+	wallKickerLane(KICKER),
 	...GUARDS.map((guard) => circleZone(guard.x, guard.z, 0.24)),
 	circleZone(0, 1.7, 0.45)
 ];
@@ -91,7 +95,7 @@ export const PLANK_VANES: StageDefinition = defineStage({
 	rules: { initialBalls: 7, likesPerHole: 1 },
 	board: BOARD,
 	holes: HOLES,
-	// 払い出しの平均が 1 球あたり約 0.35 になる配分（1 人が約 11 球撃てる）。
+	// 1 人が約 16 球撃て、展示（51 秒ごとに 1 人）で 1 ラウンド約 4〜5 分。
 	pockets: pocketRow(BOARD.innerHalfX, [1, 0, 1, 0, 1, 0, 2], POCKETS),
 	nails: [
 		...GUARDS,

@@ -20,7 +20,7 @@ import {
 	staggerGrid
 } from './parts';
 import { archLayout } from '../stage/arch';
-import { onPlayfield } from './playfield';
+import { onPlayfield, wallKicker, wallKickerLane } from './playfield';
 
 const BOARD = screenBoard();
 
@@ -39,15 +39,20 @@ const RING_ANGLES = [52, 92, 132];
 
 /**
  * 輪は 3 段に 2 つずつ、互い違いに置く。隣の輪とは釘の外側どうしで
- * 玉 1 個以上の通り道を空ける（中心距離 0.84 以上）。
+ * 玉 1 個以上の通り道を空ける（中心距離 0.86 以上）。
+ *
+ * 玉はほぼ全部が左の壁の跳ね返し木片から投げ出され、盤の真ん中から左寄りを
+ * 落ちてくる。上の段の輪は流れの外（跳ね返りでしか届かない）、下の段の輪は
+ * 流れの中にある。跳ね返し木片の飛び始めの道（左の z ≈ -0.5）には輪を置かない。
+ * 位置は展示の時間モデル（1 ラウンド約 5 分）で選んだ。
  */
 const HOLES = [
-	{ id: 'ring-top-left', x: -0.75, z: -1.1, radius: 0.125 },
-	{ id: 'ring-top-right', x: 0.35, z: -1.05, radius: 0.125 },
-	{ id: 'ring-middle-left', x: -0.3, z: -0.3, radius: 0.125 },
-	{ id: 'ring-middle-right', x: 0.6, z: -0.25, radius: 0.125 },
-	{ id: 'ring-bottom-left', x: -0.95, z: 0.55, radius: 0.125 },
-	{ id: 'ring-bottom-right', x: 0.1, z: 0.7, radius: 0.125 }
+	{ id: 'ring-top-left', x: -0.82, z: -1.08, radius: 0.125 },
+	{ id: 'ring-top-right', x: 0.03, z: -0.79, radius: 0.125 },
+	{ id: 'ring-middle-right', x: 0.84, z: -0.2, radius: 0.125 },
+	{ id: 'ring-middle-left', x: -0.92, z: 0.3, radius: 0.125 },
+	{ id: 'ring-bottom-right', x: 0.7, z: 0.71, radius: 0.125 },
+	{ id: 'ring-bottom-left', x: -0.21, z: 0.81, radius: 0.125 }
 ];
 
 function ring(hole: (typeof HOLES)[number]): NailSpec[] {
@@ -66,16 +71,16 @@ function ring(hole: (typeof HOLES)[number]): NailSpec[] {
 }
 
 /**
- * 左の壁の跳ね出し（木片 1 枚）。強く撃ってアーチを回りきった玉は左の壁沿いに
- * まっすぐ落ち、どの輪の口にも乗らない。ここで盤の中へ押し出す。
+ * 左の壁の跳ね返し木片（playfield.ts）。アーチを回りきって左の壁沿いに
+ * まっすぐ落ちる玉を、盤の真ん中から右へ投げ出して輪の口へ散らす。
  */
-const GUIDES: GuideSpec[] = [
-	{ id: 'left-kicker', from: { x: -1.58, z: -0.3 }, to: { x: -1.16, z: -0.14 } }
-];
+const KICKER = wallKicker(BOARD, ARCH);
+const GUIDES: GuideSpec[] = [KICKER];
 
 const ZONES = [
 	...HOLES.map(holeZone),
 	...GUIDES.map(guideZone),
+	wallKickerLane(KICKER),
 	// 輪のまわり（輪の釘 + 玉の通り道）と、輪の口の上下は釘を置かない。
 	...HOLES.map((hole) => circleZone(hole.x, hole.z, RING_RADIUS + 0.22)),
 	...HOLES.map((hole) => circleZone(hole.x, hole.z - RING_RADIUS - 0.18, 0.16)),
@@ -90,7 +95,7 @@ export const NAIL_RINGS: StageDefinition = defineStage({
 	rules: { initialBalls: 7, likesPerHole: 1 },
 	board: BOARD,
 	holes: HOLES,
-	// 払い出しの平均が 1 球あたり約 0.35〜0.4 になる配分（1 人が約 11 球撃てる）。
+	// 1 人が約 14 球撃て、展示（51 秒ごとに 1 人）で 1 ラウンド約 5〜6 分。
 	pockets: pocketRow(BOARD.innerHalfX, [1, 0, 0, 1, 0, 1, 1], POCKETS),
 	nails: [
 		...HOLES.flatMap(ring),

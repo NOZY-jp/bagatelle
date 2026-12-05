@@ -18,7 +18,7 @@ import {
 	staggerGrid
 } from './parts';
 import { archLayout } from '../stage/arch';
-import { guardNails, onPlayfield } from './playfield';
+import { guardNails, onPlayfield, wallKicker, wallKickerLane } from './playfield';
 
 const BOARD = screenBoard();
 
@@ -26,9 +26,16 @@ const ARCH = archLayout(BOARD);
 const POCKETS = BOARD.pocketSpan!;
 
 /** 樋の仕切りの x と、上端・下端の z。 */
-const DIVIDERS = [-0.5, 0.42];
+/*
+ * 玉はほぼ全部が左の壁の跳ね返し木片から投げ出され、盤の真ん中から左寄り
+ * （x ≈ -1.1〜0.5）に落ちてくる。仕切りはその流れを 3 つに割る位置に置く
+ * （右の仕切りを真ん中より右に置くと、右の樋にはほとんど玉が入らない）。
+ */
+const DIVIDERS = [-0.63, 0.06];
 const CHANNEL_TOP = 0.02;
 const CHANNEL_BOTTOM = 1.3;
+
+const KICKER = wallKicker(BOARD, ARCH);
 
 const GUIDES: GuideSpec[] = [
 	...DIVIDERS.map((x, index) => ({
@@ -36,9 +43,8 @@ const GUIDES: GuideSpec[] = [
 		from: { x, z: CHANNEL_TOP },
 		to: { x, z: CHANNEL_BOTTOM }
 	})),
-	// 左の壁の跳ね出し。強く撃ってアーチを回りきった玉は左の壁沿いに
-	// まっすぐ落ちるので、ここで盤の中へ押し出して樋を選ばせる。
-	{ id: 'left-kicker', from: { x: -1.58, z: -0.46 }, to: { x: -1.12, z: -0.28 } }
+	// 左の壁沿いに落ちてくる玉を、盤の真ん中から右へ投げ出す（playfield.ts）。
+	KICKER
 ];
 
 /** 仕切りの上端に打つ釘。尖った頭で玉を左右に振り分ける。 */
@@ -49,20 +55,22 @@ const CAPS: NailSpec[] = DIVIDERS.map((x, index) => ({
 }));
 
 const HOLES = [
-	// 上の釘の場の中。樋に入る前に拾う（左右に 1 つずつ）。
-	{ id: 'upper', x: -0.42, z: -0.98, radius: 0.125 },
-	{ id: 'upper-right', x: 0.56, z: -0.62, radius: 0.125 },
-	// 左の樋（広い）: 浅い位置。
-	{ id: 'left-channel', x: -1.06, z: 0.42, radius: 0.125 },
+	// 上の釘の場の中。樋に入る前に、跳ね返し木片から飛んでくる玉を拾う。
+	// 盤の右上（z < -0.3）には玉がほとんど来ないので、樋の頭のすぐ上に置く。
+	{ id: 'upper', x: -0.14, z: -0.45, radius: 0.125 },
+	{ id: 'upper-right', x: 0.26, z: -0.24, radius: 0.125 },
+	// 左の樋（広い）: 流れの端なので入りにくい。最後まで残りやすい穴。
+	{ id: 'left-channel', x: -0.9, z: 0.56, radius: 0.125 },
 	// 中の樋（狭い）: 一番深い位置。真上には釘を打たない（狭い樋で塞ぐと入らない）。
-	{ id: 'centre-channel', x: -0.04, z: 0.78, radius: 0.125 },
-	// 右の樋: 浅い位置。アーチの右で早めに落ちた弱い玉が入る。
-	{ id: 'right-channel', x: 0.86, z: 0.42, radius: 0.125 }
+	{ id: 'centre-channel', x: -0.29, z: 0.78, radius: 0.125 },
+	// 右の樋（広い）: 右の仕切りを越えた玉が入る。
+	{ id: 'right-channel', x: 0.66, z: 0.52, radius: 0.125 }
 ];
 
 const ZONES = [
 	...HOLES.map(holeZone),
 	...GUIDES.map(guideZone),
+	wallKickerLane(KICKER),
 	...CAPS.map((cap) => circleZone(cap.x, cap.z, 0.26)),
 	circleZone(0, 1.7, 0.45)
 ];
@@ -114,7 +122,7 @@ export const THREE_CHANNELS: StageDefinition = defineStage({
 	rules: { initialBalls: 6, likesPerHole: 1 },
 	board: BOARD,
 	holes: HOLES,
-	// 払い出しの平均が 1 球あたり約 0.35 になる配分（手持ち 6 で 1 人が約 9〜10 球撃てる）。
+	// 手持ち 6 で 1 人が約 8〜9 球撃て、展示（51 秒ごとに 1 人）で 1 ラウンド約 5〜6 分。
 	// 試遊で「難しくてすぐ玉がなくなる」との指摘を受け、右から 2 つ目の当たりを 2 にした
 	// （右端を 2 にすると入りすぎて易しすぎた）。
 	pockets: pocketRow(BOARD.innerHalfX, [0, 1, 0, 0, 0, 2, 1], POCKETS),
