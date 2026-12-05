@@ -20,6 +20,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { pocketIndexOf, pocketPayout, type RoundState } from '../rules';
+import { MARBLE_VARIANT_COUNT } from '../marble-variants';
 import { archLayout, archPath } from './arch';
 import {
 	CUP_RIM_DROP,
@@ -815,7 +816,7 @@ export class StagePhysics {
 
 	addBall(x: number, z: number, vx = 0, vz = 0): StageBall {
 		const id = this.nextId++;
-		const skin = (id - 1) % 8;
+		const skin = (id - 1) % MARBLE_VARIANT_COUNT;
 		const body = this.world.createRigidBody(
 			RAPIER.RigidBodyDesc.dynamic()
 				.setTranslation(x, BOARD_THICKNESS + BALL_RADIUS + 0.002, z)
