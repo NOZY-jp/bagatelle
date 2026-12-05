@@ -14,14 +14,19 @@ import {
 	RESTITUTION_PEG,
 	RESTITUTION_WALL,
 	SPAWN_SPREAD,
+	wallEdges,
 	type BoardLayout,
 	type Vec2
 } from '../config';
 
+// 高速の玉も接触地点の近くで解決するため、固定刻みをさらに分割する。
+const COLLISION_SUBSTEPS = 4;
+
 export type BallState = { id: number; x: number; y: number };
 
 export type BoardWorld = {
-	spawn(x: number, y: number): BallState | null;
+	/** 玉を置く。velocity を渡すとその初速で飛ばす（テスト用）。 */
+	spawn(x: number, y: number, velocity?: Vec2): BallState | null;
 	/**
 	 * 画面右の外から真上に投球する。power は 0..1 で速度に線形対応する。
 	 * 向きは config の LAUNCH_DIRECTION（真上）で決まり、angle は使わない（Issue #30 の追加指示）。
@@ -41,35 +46,12 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 	await RAPIER.init();
 
 	const world = new RAPIER.World({ x: 0, y: layout.gravityY, z: 0 });
-	world.timestep = FIXED_DT;
+	world.timestep = FIXED_DT / COLLISION_SUBSTEPS;
 
 	// Rapier の線速度の上限は 400 * lengthUnit。盤面をピクセル座標で扱うため、
 	// 1 単位 = 100 と宣言して上限を 40000 px/s に上げる。
 	// 既定（1）のままだと速度が 400 px/s で頭打ちになり、重力が効かず慣性も出ない。
 	world.integrationParameters.lengthUnit = 100;
-
-	/** 2 点間を細い直方体でつないで固定の壁にする。 */
-	function addSegment(from: Vec2, to: Vec2) {
-		const dx = to.x - from.x;
-		const dy = to.y - from.y;
-		const length = Math.hypot(dx, dy);
-		if (length === 0) return;
-
-		const angle = Math.atan2(dy, dx);
-		const body = world.createRigidBody(
-			RAPIER.RigidBodyDesc.fixed()
-				.setTranslation((from.x + to.x) / 2, (from.y + to.y) / 2, 0)
-				.setRotation({ x: 0, y: 0, z: Math.sin(angle / 2), w: Math.cos(angle / 2) })
-		);
-		world.createCollider(
-			RAPIER.ColliderDesc.cuboid(length / 2, wallThickness / 2, wallThickness / 2)
-				.setRestitution(RESTITUTION_WALL)
-				// Min 合成にして、玉側の反発係数に引き上げられないようにする
-				.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
-				.setFriction(0.05),
-			body
-		);
-	}
 
 	for (const peg of pegs) {
 		const body = world.createRigidBody(
@@ -83,9 +65,16 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		);
 	}
 
-	// 外周・天井のアーチ・縦レールはすべて同じ壁として扱う
 	for (const line of walls) {
-		for (let i = 0; i < line.length - 1; i++) addSegment(line[i], line[i + 1]);
+		const { left, right } = wallEdges(line, wallThickness);
+		const outline = [...left, ...right.reverse(), left[0]];
+		const vertices = new Float32Array(outline.flatMap(({ x, y }) => [x, y, 0]));
+		world.createCollider(
+			RAPIER.ColliderDesc.polyline(vertices)
+				.setRestitution(RESTITUTION_WALL)
+				.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
+				.setFriction(0.05)
+		);
 	}
 
 	const bodies = new Map<number, RAPIER.RigidBody>();
@@ -102,6 +91,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 				// z の移動と回転を止めて 2D として振る舞わせる
 				.enabledTranslations(true, true, false)
 				.lockRotations()
+				.setCcdEnabled(true)
 				.setLinearDamping(0.05)
 		);
 		world.createCollider(
@@ -117,7 +107,8 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		return { id, x, y };
 	}
 
-	function spawn(x: number, y: number): BallState | null {
+	function spawn(x: number, y: number, velocity?: Vec2): BallState | null {
+		if (velocity) return addBall(x, y, velocity.x, velocity.y);
 		return addBall(x, y, (Math.random() - 0.5) * SPAWN_SPREAD, 0);
 	}
 
@@ -140,7 +131,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		// 重いフレームでも実時間に追いつくまで回す。上限に達したら残りは捨てる
 		let steps = 0;
 		while (accumulator >= FIXED_DT && steps < MAX_SUBSTEPS) {
-			world.step();
+			for (let i = 0; i < COLLISION_SUBSTEPS; i++) world.step();
 			accumulator -= FIXED_DT;
 			steps++;
 		}

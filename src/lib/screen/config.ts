@@ -89,15 +89,15 @@ export const SPAWN_SPREAD = 40;
 type Cubic = { from: Vec2; c1: Vec2; c2: Vec2; to: Vec2 };
 
 /**
- * 外周のアーチ（Figma の Vector 1, 6:278）。線幅 16。
- * `M8 387 C8 9 628.356 9 678.813 9 C1018.73 9 1035.99 9 1358.66 9
- *  C1411.77 9 2030 9 2030 380.082` を 3 本の 3 次ベジェとして持つ。
- * 右端は x=2030（画面の外）で終わり、右の壁の上端 (1912, 379) との間が玉の入口になる。
+ * 外周のアーチ（Figma の Vector 1, 30:825）。線幅 16。
+ * `M8 387 C8 8 667.522 8 968.458 8 C1269.39 8 2022 7.99985 2022 379` を
+ * 2 本の 3 次ベジェとして持つ。
+ * 右端 (2022, 379) は外側の壁（x=2022）の上端と接し、右の壁の上端 (1912, 379) との間が玉の入口になる。
+ * 右の曲がりは (968.458, 8) から始まる長い 1 本で、終端の接線が鉛直になる。
  */
 const ARCH: Cubic[] = [
-	{ from: { x: 8, y: 387 }, c1: { x: 8, y: 9 }, c2: { x: 628.356, y: 9 }, to: { x: 678.813, y: 9 } },
-	{ from: { x: 678.813, y: 9 }, c1: { x: 1018.73, y: 9 }, c2: { x: 1035.99, y: 9 }, to: { x: 1358.66, y: 9 } },
-	{ from: { x: 1358.66, y: 9 }, c1: { x: 1411.77, y: 9 }, c2: { x: 2030, y: 9 }, to: { x: 2030, y: 380.082 } }
+	{ from: { x: 8, y: 387 }, c1: { x: 8, y: 8 }, c2: { x: 667.522, y: 8 }, to: { x: 968.458, y: 8 } },
+	{ from: { x: 968.458, y: 8 }, c1: { x: 1269.39, y: 8 }, c2: { x: 2022, y: 8 }, to: { x: 2022, y: 379 } }
 ];
 
 /** Figma の円（釘）。Group 1 (6:271) の 148 本をそのまま写す（重複は 1 つにまとめた）。 */
@@ -114,20 +114,25 @@ const PEGS_DESIGN: Vec2[] = [
 ];
 
 /**
- * 直線の壁（図面座標、中心線）。Figma の Line 1（x=8）と Line 2（x=1912）。
- * 天井はアーチ（ARCH）が担う。右の壁の上端 (1912, 379) より上は壁が無く、そこが玉の入口。
+ * 直線の壁（図面座標、中心線）。
+ * Figma の Line 1（x=0）、Line 3（x=1912）、Line 2（x=2022）。
+ * 左の壁だけはアーチの左端 (8, 387) に合わせて x=8 に置く。Figma の Line 1 は x=0 だが、
+ * そのままだと帯の内側の縁がアーチと 8px ずれて段差が見えるため。
+ * 右の壁は 2 本あり、外側（x=2022）はアーチの右端 (2022,379) とつながって、
+ * 玉が上昇する細い通路（x=1912..2022）を閉じる。内側の壁の上端 (379) より上が盤面の入口。
  * 床は無い。下へ落ちた玉は盤面の外へ抜け、画面側の範囲外回収（bounce なし）で消える。
  */
 const WALLS_DESIGN: [Vec2, Vec2][] = [
 	[{ x: 8, y: 387 }, { x: 8, y: 1080 }],
-	[{ x: 1912, y: 379 }, { x: 1912, y: 1080 }]
+	[{ x: 1912, y: 379 }, { x: 1912, y: 1080 }],
+	[{ x: 2022, y: 379 }, { x: 2022, y: 1080 }]
 ];
 
 /**
- * 玉を置く点（図面座標）。画面右の外（x=1975 はステージの右外 1920 より右）、右の壁の上端 (379) より下。
- * 真上に打ち上げた玉がアーチの下面に当たり、右上の入口から盤面へ入る位置（Issue #30 の追加指示）。
+ * 玉を置く点（図面座標）。内側の壁（x=1912）の内側の面に玉の左端が接する位置（1912 + 8 + 37.4 = 1957.4）。
+ * 真上に打ち上げた玉が壁に沿って上り、アーチの下面に当たって右上の入口から盤面へ入る（Issue #30 の追加指示）。
  */
-const TRACK_DESIGN: Vec2 = { x: 1975, y: 470 };
+const TRACK_DESIGN: Vec2 = { x: 1957.4, y: 470 };
 
 /** 打ち出す向き（ワールド座標、y 上向き）。真上（Issue #30 の追加指示）。 */
 export const LAUNCH_DIRECTION = { x: 0, y: 1 };
@@ -136,6 +141,12 @@ export const LAUNCH_DIRECTION = { x: 0, y: 1 };
 function sampleCubics(cubics: Cubic[], stepsPerCurve = 12): Vec2[] {
 	const points: Vec2[] = [{ ...cubics[0].from }];
 	for (const { from, c1, c2, to } of cubics) {
+		// Figma の中央の水平区間には継ぎ目を作らない。
+		if (from.y === c1.y && from.y === c2.y && from.y === to.y &&
+			from.x <= c1.x && c1.x <= c2.x && c2.x <= to.x) {
+			points.push({ ...to });
+			continue;
+		}
 		for (let i = 1; i <= stepsPerCurve; i++) {
 			const t = i / stepsPerCurve;
 			const u = 1 - t;
@@ -146,6 +157,36 @@ function sampleCubics(cubics: Cubic[], stepsPerCurve = 12): Vec2[] {
 		}
 	}
 	return points;
+}
+
+/** 中心線を線幅のある帯にし、描画と衝突に同じ左右の輪郭を使う。 */
+export function wallEdges(line: Vec2[], thickness: number): { left: Vec2[]; right: Vec2[] } {
+	const half = thickness / 2;
+	const normals: Vec2[] = [];
+	for (let i = 1; i < line.length; i++) {
+		const dx = line[i].x - line[i - 1].x;
+		const dy = line[i].y - line[i - 1].y;
+		const length = Math.hypot(dx, dy);
+		normals.push({ x: -dy / length, y: dx / length });
+	}
+
+	const left: Vec2[] = [];
+	const right: Vec2[] = [];
+	for (let i = 0; i < line.length; i++) {
+		const prev = normals[Math.max(0, i - 1)];
+		const next = normals[Math.min(i, normals.length - 1)];
+		// 隣接する辺を半幅だけ平行移動した直線の交点。
+		const miter = half / (1 + prev.x * next.x + prev.y * next.y);
+		const dx = (prev.x + next.x) * miter;
+		const dy = (prev.y + next.y) * miter;
+		// 既存の角形の線端は、中心線の両端から半幅だけ伸びる。
+		const cap = i === 0 ? -half : i === line.length - 1 ? half : 0;
+		const x = line[i].x + next.y * cap;
+		const y = line[i].y - next.x * cap;
+		left.push({ x: x + dx, y: y + dy });
+		right.push({ x: x - dx, y: y - dy });
+	}
+	return { left, right };
 }
 
 /** 画面サイズに合わせた盤面一式（ワールド座標）。 */
@@ -187,7 +228,7 @@ export function createBoardLayout(width: number, height: number): BoardLayout {
 		pegs: PEGS_DESIGN.map(toWorld),
 		walls: [
 			...WALLS_DESIGN.map(([from, to]) => [toWorld(from), toWorld(to)]),
-			sampleCubics(ARCH, 24).map(toWorld)
+			sampleCubics(ARCH, 48).map(toWorld)
 		],
 		track: { start: toWorld(TRACK_DESIGN) }
 	};
