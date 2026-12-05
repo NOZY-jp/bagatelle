@@ -14,18 +14,13 @@ import {
 	RESTITUTION_PEG,
 	RESTITUTION_WALL,
 	SPAWN_SPREAD,
+	wallEdges,
 	type BoardLayout,
 	type Vec2
 } from '../config';
 
-/**
- * 接触の予測距離（lengthUnit = 100 に対する比。0.25 で 25px）。
- * 1 ステップで進む最大距離（2600px/s ÷ 120Hz ≒ 21.7px）より広く取る。
- */
-const PREDICTION_DISTANCE = 0.25;
-
-/** 曲面を球の連鎖で作るときの球の間隔（px）。 */
-const CHAIN_STEP = 6;
+// 高速の玉も接触地点の近くで解決するため、固定刻みをさらに分割する。
+const COLLISION_SUBSTEPS = 4;
 
 export type BallState = { id: number; x: number; y: number };
 
@@ -51,57 +46,12 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 	await RAPIER.init();
 
 	const world = new RAPIER.World({ x: 0, y: layout.gravityY, z: 0 });
-	world.timestep = FIXED_DT;
+	world.timestep = FIXED_DT / COLLISION_SUBSTEPS;
 
 	// Rapier の線速度の上限は 400 * lengthUnit。盤面をピクセル座標で扱うため、
 	// 1 単位 = 100 と宣言して上限を 40000 px/s に上げる。
 	// 既定（1）のままだと速度が 400 px/s で頭打ちになり、重力が効かず慣性も出ない。
 	world.integrationParameters.lengthUnit = 100;
-	// 1 ステップで進む距離（最大 2600px/s ÷ 120Hz ≒ 21.7px）より広く接触を予測して、
-	// 壁に深くめり込んでから押し戻される（反発して見える）のを防ぐ（Issue #32）。
-	world.integrationParameters.normalizedPredictionDistance = PREDICTION_DISTANCE;
-
-	/** 2 点間を細い直方体でつないで固定の壁にする。 */
-	function addSegment(from: Vec2, to: Vec2) {
-		const dx = to.x - from.x;
-		const dy = to.y - from.y;
-		const length = Math.hypot(dx, dy);
-		if (length === 0) return;
-
-		const angle = Math.atan2(dy, dx);
-		const body = world.createRigidBody(
-			RAPIER.RigidBodyDesc.fixed()
-				.setTranslation((from.x + to.x) / 2, (from.y + to.y) / 2, 0)
-				.setRotation({ x: 0, y: 0, z: Math.sin(angle / 2), w: Math.cos(angle / 2) })
-		);
-		world.createCollider(
-			RAPIER.ColliderDesc.cuboid(length / 2, wallThickness / 2, wallThickness / 2)
-				.setRestitution(RESTITUTION_WALL)
-				// Min 合成にして、玉側の反発係数に引き上げられないようにする
-				.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
-				.setFriction(0.05),
-			body
-		);
-	}
-
-	/**
-	 * 折れ線の頂点を丸める（Issue #32）。
-	 * 直方体の端は直角なので、玉が壁の端や折れの角に当たると面の法線ではなく角の法線で
-	 * 押し返され、弾かれたように見える。半径を壁の半厚にした球を頂点に重ねると、
-	 * 壁の内側の面は変わらないまま角だけが丸くなり、玉は面に沿って滑る。
-	 */
-	function addCap(point: Vec2) {
-		const body = world.createRigidBody(
-			RAPIER.RigidBodyDesc.fixed().setTranslation(point.x, point.y, 0)
-		);
-		world.createCollider(
-			RAPIER.ColliderDesc.ball(wallThickness / 2)
-				.setRestitution(RESTITUTION_WALL)
-				.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
-				.setFriction(0.05),
-			body
-		);
-	}
 
 	for (const peg of pegs) {
 		const body = world.createRigidBody(
@@ -115,15 +65,16 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		);
 	}
 
-	// 外周・天井のアーチ・縦レールはすべて同じ壁として扱う
 	for (const line of walls) {
-		if (line.length > 2) {
-			// 曲面（アーチ）は球の連鎖にして、かすめた玉が折れ目に引っかからないようにする
-			addChain(line);
-			continue;
-		}
-		for (let i = 0; i < line.length - 1; i++) addSegment(line[i], line[i + 1]);
-		for (const point of line) addCap(point);
+		const { left, right } = wallEdges(line, wallThickness);
+		const outline = [...left, ...right.reverse(), left[0]];
+		const vertices = new Float32Array(outline.flatMap(({ x, y }) => [x, y, 0]));
+		world.createCollider(
+			RAPIER.ColliderDesc.polyline(vertices)
+				.setRestitution(RESTITUTION_WALL)
+				.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
+				.setFriction(0.05)
+		);
 	}
 
 	const bodies = new Map<number, RAPIER.RigidBody>();
@@ -140,6 +91,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 				// z の移動と回転を止めて 2D として振る舞わせる
 				.enabledTranslations(true, true, false)
 				.lockRotations()
+				.setCcdEnabled(true)
 				.setLinearDamping(0.05)
 		);
 		world.createCollider(
@@ -172,24 +124,6 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		return addBall(x, y, LAUNCH_DIRECTION.x * speed, LAUNCH_DIRECTION.y * speed);
 	}
 
-	/**
-	 * 折れ線に沿って球を並べ、滑らかな壁にする。
-	 * 直方体の連続だと折れ目（面の向きの変化）が残り、かすめた玉が面から離されやすい。
-	 * 球の間隔を十分細かくすると、玉は曲面に沿って滑る。
-	 */
-	function addChain(points: Vec2[]) {
-		for (let i = 0; i < points.length - 1; i++) {
-			const a = points[i];
-			const b = points[i + 1];
-			const length = Math.hypot(b.x - a.x, b.y - a.y);
-			const steps = Math.max(1, Math.ceil(length / CHAIN_STEP));
-			for (let k = 0; k <= steps; k++) {
-				const s = k / steps;
-				addCap({ x: a.x + (b.x - a.x) * s, y: a.y + (b.y - a.y) * s });
-			}
-		}
-	}
-
 	function step(dt: number) {
 		// 経過時間は 0.2 秒で切る（タブ復帰時の暴走を防ぐ）
 		accumulator += Math.min(Math.max(dt, 0), MAX_FRAME_DT);
@@ -197,7 +131,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		// 重いフレームでも実時間に追いつくまで回す。上限に達したら残りは捨てる
 		let steps = 0;
 		while (accumulator >= FIXED_DT && steps < MAX_SUBSTEPS) {
-			world.step();
+			for (let i = 0; i < COLLISION_SUBSTEPS; i++) world.step();
 			accumulator -= FIXED_DT;
 			steps++;
 		}

@@ -139,6 +139,12 @@ export const LAUNCH_DIRECTION = { x: 0, y: 1 };
 function sampleCubics(cubics: Cubic[], stepsPerCurve = 12): Vec2[] {
 	const points: Vec2[] = [{ ...cubics[0].from }];
 	for (const { from, c1, c2, to } of cubics) {
+		// Figma の中央の水平区間には継ぎ目を作らない。
+		if (from.y === c1.y && from.y === c2.y && from.y === to.y &&
+			from.x <= c1.x && c1.x <= c2.x && c2.x <= to.x) {
+			points.push({ ...to });
+			continue;
+		}
 		for (let i = 1; i <= stepsPerCurve; i++) {
 			const t = i / stepsPerCurve;
 			const u = 1 - t;
@@ -149,6 +155,36 @@ function sampleCubics(cubics: Cubic[], stepsPerCurve = 12): Vec2[] {
 		}
 	}
 	return points;
+}
+
+/** 中心線を線幅のある帯にし、描画と衝突に同じ左右の輪郭を使う。 */
+export function wallEdges(line: Vec2[], thickness: number): { left: Vec2[]; right: Vec2[] } {
+	const half = thickness / 2;
+	const normals: Vec2[] = [];
+	for (let i = 1; i < line.length; i++) {
+		const dx = line[i].x - line[i - 1].x;
+		const dy = line[i].y - line[i - 1].y;
+		const length = Math.hypot(dx, dy);
+		normals.push({ x: -dy / length, y: dx / length });
+	}
+
+	const left: Vec2[] = [];
+	const right: Vec2[] = [];
+	for (let i = 0; i < line.length; i++) {
+		const prev = normals[Math.max(0, i - 1)];
+		const next = normals[Math.min(i, normals.length - 1)];
+		// 隣接する辺を半幅だけ平行移動した直線の交点。
+		const miter = half / (1 + prev.x * next.x + prev.y * next.y);
+		const dx = (prev.x + next.x) * miter;
+		const dy = (prev.y + next.y) * miter;
+		// 既存の角形の線端は、中心線の両端から半幅だけ伸びる。
+		const cap = i === 0 ? -half : i === line.length - 1 ? half : 0;
+		const x = line[i].x + next.y * cap;
+		const y = line[i].y - next.x * cap;
+		left.push({ x: x + dx, y: y + dy });
+		right.push({ x: x - dx, y: y - dy });
+	}
+	return { left, right };
 }
 
 /** 画面サイズに合わせた盤面一式（ワールド座標）。 */

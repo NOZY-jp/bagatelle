@@ -274,7 +274,7 @@ describe('壁の当たり（Issue #32）', () => {
 
 	test('高速でアーチに当たっても、壁に深くめり込んで押し戻されない', async () => {
 		const layout = createBoardLayout(WIDTH, HEIGHT);
-		const arch = layout.walls[2];
+		const arch = layout.walls.find((line) => line.length > 2)!;
 		const contactDistance = layout.ballRadius + layout.wallThickness / 2;
 
 		const world = await createBoardWorld(layout);
@@ -283,19 +283,57 @@ describe('壁の当たり（Issue #32）', () => {
 
 		let minGap = Infinity;
 		let entered = false;
+		let fellAwayBeforePegs = false;
+		let previousY = layout.track.start.y;
 		for (let step = 0; step < 240; step++) {
 			world.step(FIXED_DT);
 			const ball = world.balls().find((candidate) => candidate.id === handle?.id);
 			if (!ball) break;
 			const nearest = nearestWall(ball.x, ball.y, arch);
-			minGap = Math.min(minGap, nearest.d - contactDistance);
+			const gap = nearest.d - contactDistance;
+			minGap = Math.min(minGap, gap);
+			const abovePegs = ball.y > layout.pegs[0].y + layout.ballRadius + layout.pegRadius;
+			if (minGap < 1 && gap > layout.ballRadius && ball.y < previousY && abovePegs) {
+				fellAwayBeforePegs = true;
+			}
+			previousY = ball.y;
 			if (ball.x < WIDTH / 2 - 100) entered = true;
 		}
 		world.destroy();
 
-		// 2600px/s（1 ステップで 21.7px）でも、めり込みは 2px 未満に収まる
+		// 2600px/s でもめり込みは 2px 未満で、釘に触れる前にアーチを離れて落ちる。
 		expect(minGap).toBeGreaterThan(-2);
+		expect(fellAwayBeforePegs).toBe(true);
 		// アーチに当たっても盤面へ入る（#30 の回帰）
 		expect(entered).toBe(true);
+	});
+
+	test('水平なベジェ区間は一本の水平壁と同じ応答で、接触後は重力で離れる', async () => {
+		const layout = createBoardLayout(WIDTH, HEIGHT);
+		const arch = layout.walls.find((line) => line.length > 2)!;
+		const ceiling = Math.max(...arch.map((point) => point.y));
+		const surface = ceiling - layout.wallThickness / 2 - layout.ballRadius;
+		const curved = await createBoardWorld({ ...layout, walls: [arch], pegs: [] });
+		const flat = await createBoardWorld({
+			...layout,
+			walls: [[{ x: -300, y: ceiling }, { x: 400, y: ceiling }]],
+			pegs: []
+		});
+		try {
+			for (const world of [curved, flat]) world.spawn(-150, surface - 10, { x: 700, y: 400 });
+			let highest = -Infinity;
+			for (let i = 0; i < 42; i++) {
+				curved.step(FIXED_DT);
+				flat.step(FIXED_DT);
+				const [ball] = curved.balls();
+				highest = Math.max(highest, ball.y);
+				expect(distance(ball, flat.balls()[0])).toBeLessThan(0.5);
+			}
+			expect(Math.abs(highest - surface)).toBeLessThan(1);
+			expect(surface - curved.balls()[0].y).toBeGreaterThan(50);
+		} finally {
+			curved.destroy();
+			flat.destroy();
+		}
 	});
 });
