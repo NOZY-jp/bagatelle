@@ -129,6 +129,8 @@ const LID_OVERLAP = 0.004;
  */
 const ASSIST_HEIGHT_MARGIN = 0.002;
 const ASSIST_MAX_RISE_SPEED = 0.05;
+/** 盤面高さ付近（この深さ未満）で上昇中の玉は空中球としてアシスト対象外にする。 */
+const ASSIST_RISE_GUARD_DEPTH = 0.004;
 /** 開口縁から内側への立ち上がり倍率（縁かすめで急激に吸い込まないよう 1 に近く抑える）。 */
 const ASSIST_RADIAL_SCALE = 1.025;
 /** 板面では減衰と下向き加速を大きく抑え、実際に沈み始めてから滑らかに効かせる。 */
@@ -138,10 +140,10 @@ const ASSIST_SINK_DEPTH = 0.0345;
 /** 底皿近く（2.2 mm 以上沈んだ深部）から強める中心寄せの立ち上がり開始深さと幅。 */
 const ASSIST_DEEP_CENTER_START = 0.022;
 const ASSIST_DEEP_CENTER_SPAN = 0.035;
-/** 1.0 mm 以上しっかり穴へ沈み込んだ玉のリップアウト（受け皿からの跳ね出し）だけを抑える深部外向き倍率。 */
-const ASSIST_LIP_DAMP_START = 0.01;
+/** 0.8 mm 以上しっかり穴へ沈み込んだ玉のリップアウト（受け皿からの跳ね出し）だけを抑える深部外向き倍率。 */
+const ASSIST_LIP_DAMP_START = 0.008;
 const ASSIST_LIP_DAMP_SPAN = 0.01;
-const ASSIST_LIP_DAMP_BOOST = 15;
+const ASSIST_LIP_DAMP_BOOST = 12;
 /** 中心向きの速度依存粘性減衰（1/s, (1/s)/(m/s)）。 */
 const ASSIST_IN_DAMP_BASE = 3.2;
 const ASSIST_IN_DAMP_VEL = 5.8;
@@ -1662,7 +1664,7 @@ export class StagePhysics {
 			const p = entry.body.translation();
 			if (p.y > maxY || p.y < minY) continue;
 			const v = entry.body.linvel();
-			if (v.y > ASSIST_MAX_RISE_SPEED) continue;
+			if (p.y >= flatY - ASSIST_RISE_GUARD_DEPTH && v.y > ASSIST_MAX_RISE_SPEED) continue;
 
 			for (let i = 0; i < this.route.holes.length; i++) {
 				if (this.filled[i]) continue;
