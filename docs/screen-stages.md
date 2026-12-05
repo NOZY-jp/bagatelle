@@ -59,7 +59,7 @@ src/lib/screen/
 | `wallThickness: 0.16` / `wallHeight: 0.34` | 枠板 |
 | `slopeDeg: 16` | 台の傾き（物理では重力の向き） |
 | `launch: { x: 1.52, z: -2.28 }` | 発射位置（レーンの中） |
-| `launchSpeed: { min: 2.6, max: 6.6 }` | 発射の強さの範囲。アーチを回るには 3.6 m/s 以上要る |
+| `launchSpeed: { min: 4.3, max: 6.6 }` | スマホの最弱打でもレーンを抜け、最強打でもアーチに押し付き続けない共通速度範囲。power は速度の二乗へ補間する |
 
 `screenBoard()` は `lanePockets()` で `pocketSpan` も決める。右のレーンと
 下部ポケットの取り合い（レーンの仕切りより左でポケットを終わらせる）は
