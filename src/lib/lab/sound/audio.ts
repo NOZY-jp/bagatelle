@@ -1,10 +1,8 @@
 /**
- * The Corinth board's voice: a marble on a nail head ("ピロ") and a marble falling
- * back onto the board ("カラン").
+ * The Corinth board's voice: nail heads, the wooden board and plastic spinner blades.
  *
- * Both are real single hits, not synthesis. Six samples are embedded (see samples.ts)
- * and played back with a small amount of variation so repeated contacts never sound
- * like one sample retriggered:
+ * Nail and wood hits come from recordings (samples.ts). The plastic strike is baked
+ * into short clips on unlock (plastic-hit.ts). All use the same variable playback:
  *
  *  - a hit is chosen from its category, avoiding the previous one;
  *  - playback rate is nudged by ±2.5% and, for nails, by ball size;
@@ -17,8 +15,15 @@
  */
 
 import { HIT_SAMPLES, SAMPLE_RATE, type HitCategory, type HitSample } from './samples';
+import { PLASTIC_HITS, renderPlasticHit } from './plastic-hit';
 
 export type { HitCategory, HitSample };
+
+const PLAYBACK_SAMPLES: Record<HitCategory, readonly Pick<HitSample, 'name' | 'rate' | 'energy'>[]> = {
+	nail: HIT_SAMPLES.filter((sample) => sample.category === 'nail'),
+	wood: HIT_SAMPLES.filter((sample) => sample.category === 'wood'),
+	plastic: PLASTIC_HITS
+};
 
 const clamp = (value: number, min: number, max: number): number =>
 	Math.min(max, Math.max(min, value));
@@ -32,15 +37,13 @@ export class CorinthAudio {
 	private ctx: AudioContext | null = null;
 	private master: GainNode | null = null;
 	private buffers = new Map<string, AudioBuffer>();
-	private samplesByCategory: Record<HitCategory, HitSample[]> = { nail: [], wood: [] };
-	private lastPicked: Record<HitCategory, string | null> = { nail: null, wood: null };
+	private lastPicked: Record<HitCategory, string | null> = { nail: null, wood: null, plastic: null };
 	private muted = false;
 	private lastAt = new Map<string, number>();
 	private volume: number;
 
 	constructor(options: SoundEngineOptions = {}) {
 		this.volume = clamp(options.volume ?? 0.85, 0, 1);
-		for (const sample of HIT_SAMPLES) this.samplesByCategory[sample.category].push(sample);
 	}
 
 	/**
@@ -74,6 +77,12 @@ export class CorinthAudio {
 				for (const sample of HIT_SAMPLES) {
 					const buffer = this.decode(ctx, sample.pcm);
 					if (buffer) this.buffers.set(sample.name, buffer);
+				}
+				for (const sample of PLASTIC_HITS) {
+					const waveform = renderPlasticHit(sample);
+					const buffer = ctx.createBuffer(1, waveform.length, SAMPLE_RATE);
+					buffer.getChannelData(0).set(waveform);
+					this.buffers.set(sample.name, buffer);
 				}
 			} catch {
 				this.ctx = null;
@@ -130,7 +139,7 @@ export class CorinthAudio {
 	/**
 	 * Play one hit.
 	 *
-	 * @param category 'nail' for a marble on a pin head, 'wood' for the board.
+	 * @param category surface the marble struck.
 	 * @param speed    impact speed in m/s; loudness and brightness follow it.
 	 * @param key      identifies what collided, so a rattling pair is rate-limited.
 	 * @param radius   marble radius in metres (optional; small balls ring higher).
@@ -145,14 +154,14 @@ export class CorinthAudio {
 		if (now - (this.lastAt.get(key) ?? -Infinity) < 40) return;
 		this.lastAt.set(key, now);
 
-	const energy = clamp((speed - 0.45) / 5.0, 0, 1);
+		const energy = clamp((speed - 0.45) / 5.0, 0, 1);
 		this.play(category, energy, radius, ctx.currentTime);
 	}
 
 	private play(category: HitCategory, energy: number, radius: number, when: number): void {
 		const ctx = this.ctx;
 		if (!ctx || !this.master) return;
-		const pool = this.samplesByCategory[category];
+		const pool = PLAYBACK_SAMPLES[category];
 		if (pool.length === 0) return;
 
 		let index = Math.floor(Math.random() * pool.length);
@@ -181,7 +190,11 @@ export class CorinthAudio {
 		const tone = ctx.createBiquadFilter();
 		tone.type = 'lowpass';
 		tone.frequency.value =
-			category === 'nail' ? 13000 + 5000 * energy : 9000 + 4000 * energy;
+			category === 'nail'
+				? 13000 + 5000 * energy
+				: category === 'plastic'
+					? 7200 + 3200 * energy
+					: 9000 + 4000 * energy;
 		tone.Q.value = 0.3;
 
 		const level = sample.energy * (0.10 + 0.52 * Math.pow(energy, 0.8));

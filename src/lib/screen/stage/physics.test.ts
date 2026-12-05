@@ -772,8 +772,9 @@ describe('穴の接触境界', () => {
 	test('同期縮小後の穴では固定玉が木口・内壁へめり込まず、有効開口外を通る玉にも干渉しない', async () => {
 		const inradiusFactor = Math.cos(Math.PI / HOLE_SEGMENTS);
 		for (const stage of STAGES) {
-			const layout = stageLayout(stage);
 			const hole = stage.holes[0];
+			if (!hole) continue;
+			const layout = stageLayout(stage);
 			const effR = layout.holes[0].radius;
 			const linerInradius = (effR - HOLE_LINER_INSET) * inradiusFactor;
 			const cleanStage: StageDefinition = {
@@ -781,6 +782,7 @@ describe('穴の接触境界', () => {
 				holes: [hole],
 				nails: [],
 				bumpers: [],
+				spinners: [],
 				guides: []
 			};
 
