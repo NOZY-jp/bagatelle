@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { STAGES } from '../stages';
 import { BALL_RADIUS, BOARD_THICKNESS, type StageDefinition } from '../stages/types';
+import { FALL_KILL_Y } from './layout';
 import { STUCK_CENTER_Y, StagePhysics } from './physics';
 
 const STEP = 1 / 60;
@@ -79,12 +80,12 @@ describe('盤面途中の穴（docs/game-rules.md §2）', () => {
 		expect(balls.length).toBe(1);
 	});
 
-	test('全埋めのあと releaseHoles で玉は裏の樋を通り、いいね！枠へ帰る', async () => {
+	test('全埋めのあと releaseHoles で玉は本物の重力で盤の下へ抜け、盤に残らない', async () => {
 		const stage = STAGES[0];
-		const landed: number[] = [];
+		const escaped: number[] = [];
 		const physics = await StagePhysics.create({
 			stage,
-			onTray: (ball) => landed.push(ball)
+			onEscape: (ball) => escaped.push(ball)
 		});
 		for (const hole of stage.holes) {
 			physics.addBall(hole.x, hole.z + 0.04, 0, 0.3);
@@ -95,18 +96,17 @@ describe('盤面途中の穴（docs/game-rules.md §2）', () => {
 		physics.releaseHoles();
 		expect(physics.stuckHoles().every((id) => id === null)).toBe(true);
 
-		// ワープしない: 玉は落ちて樋を転がり、枠の床に着く。
+		// ワープしない: 玉は落ちて盤の下へ抜けるまで時間がかかる。
+		const firstFrameY = physics.balls().map((ball) => ball.y);
+		expect(Math.min(...firstFrameY)).toBeGreaterThan(FALL_KILL_Y);
+
 		for (let i = 0; i < 1200 && !physics.clearComplete(); i++) physics.step(STEP);
 		expect(physics.clearComplete()).toBe(true);
-		expect(landed.length).toBe(stage.holes.length);
-
-		// 枠の中に全員いる（板の下の樋ではなく、枠の床の上）。
-		const tray = physics.route.tray;
-		for (const ball of physics.balls()) {
-			expect(Math.abs(ball.x - tray.x)).toBeLessThan(tray.halfX + 0.2);
-			expect(Math.abs(ball.z - tray.z)).toBeLessThan(tray.halfZ + 0.2);
-			expect(ball.y).toBeGreaterThan(tray.floorY - 0.1);
-		}
+		// 抜けた玉は 1 個ずつ通知され、どれも盤面には残らない
+		// （`/screen` は筐体だけ。枠は別ページ `/likes`）。
+		expect(escaped.length).toBe(stage.holes.length);
+		expect(physics.balls()).toHaveLength(0);
+		expect(physics.ballCount()).toBe(0);
 		physics.dispose();
 	});
 });

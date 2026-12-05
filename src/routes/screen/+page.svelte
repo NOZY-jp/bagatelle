@@ -17,6 +17,23 @@
 	/** 盤面全体のいいね！総数。ステージを切り替えても持ち越す。 */
 	let likesTotal = 0;
 
+	/**
+	 * `/screen` はもういいね！枠を持たない（枠は `/likes`）。
+	 * 全埋めで盤の下へ抜けた玉の数だけをサーバーへ送り、`/likes` が
+	 * その数だけ玉を上から落とす。
+	 */
+	async function reportEscape(event: { count: number; likes: number }) {
+		try {
+			await fetch('/api/likes', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ count: event.count, likes: event.likes })
+			});
+		} catch {
+			// 枠の画面が繋がっていなくても、盤の進行は止めない
+		}
+	}
+
 	/** SSE の投球を、いまのステージの実行に渡す。 */
 	let deliver: ((power: number, angle: number, randomness: number) => void) | null = null;
 
@@ -54,6 +71,10 @@
 				onState: (state) => {
 					if (mine !== generation) return;
 					likesTotal = state.likes;
+				},
+				onEscape: (event) => {
+					if (mine !== generation) return;
+					void reportEscape(event);
 				}
 			});
 			if (mine !== generation) {

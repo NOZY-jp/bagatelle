@@ -13,22 +13,15 @@
  * にする。以降の玉には障害物として残る（`docs/game-rules.md` §2）。
  *
  * 全埋めが成立すると `releaseHoles` で受け皿が**物理的に落ちる**。
- * ハマっていた玉は本物の重力で穴の下へ落ち、描画側が「いいね！枠へ飛ぶ」
- * 演出を見せる。
+ * ハマっていた玉は本物の重力で穴の下へ落ち、盤の下（`FALL_KILL_Y`）で
+ * 消える。`/screen` は筐体だけを見せる画面なので、抜けた玉を盤の上に
+ * 残さない（いいね！枠は別ページ `/likes`）。
  */
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { pocketIndexOf, pocketPayout, type RoundState } from '../rules';
 import { archLayout, archPath } from './arch';
-import {
-
-	CUP_TOP_Y,
-	STUCK_CENTER_Y,
-	returnRoute,
-	type ReturnRoute,
-	type ChuteSpec,
-	type TraySpec
-} from './layout';
+import { CUP_TOP_Y, FALL_KILL_Y, STUCK_CENTER_Y, stageLayout, type StageLayout } from './layout';
 import type { ArchLayout } from './arch';
 import {
 	BALL_RADIUS,
@@ -107,10 +100,8 @@ export type StageBall = {
 	/** どの穴にハマったか（stuck のときだけ）。 */
 	hole: number | null;
 	skin: number;
-	/** 全埋めで穴から落ち、樋を通って枠へ帰る途中。 */
+	/** 全埋めで穴から落ち、盤の下へ抜けていく途中。 */
 	returning: boolean;
-	/** 枠に着いた。 */
-	landed: boolean;
 };
 
 export type StagePhysicsOptions = {
@@ -120,8 +111,8 @@ export type StagePhysicsOptions = {
 	onCapture?: (ball: number, hole: number) => void;
 	/** 下部ポケットに入った瞬間。 */
 	onPocket?: (ball: number, pocket: number, payout: number) => void;
-	/** 帰りの玉がいいね！枠に着いた瞬間。 */
-	onTray?: (ball: number, x: number, z: number) => void;
+	/** 全埋めで穴から落ちた玉が盤の下へ抜けた瞬間（1 個につき 1 回）。 */
+	onEscape?: (ball: number) => void;
 };
 
 /**
@@ -156,10 +147,8 @@ type Entry = {
 	captured: boolean;
 	/** ポケット・盤外に出た（もう描かない）。 */
 	gone: boolean;
-	/** 全埋めで穴から裏へ落ち、樋を通って枠へ帰る途中。 */
+	/** 全埋めで穴から落ち、盤の下へ抜けていく途中。 */
 	returning: boolean;
-	/** 枠の中に落ち着いた。 */
-	landed: boolean;
 };
 
 export class StagePhysics {
@@ -171,8 +160,8 @@ export class StagePhysics {
 	private readonly filled: boolean[];
 	/** 穴ごとの受け皿（底）。全埋めで下へ落とす。 */
 	private readonly cups: RAPIER.Collider[] = [];
-	/** 裏の帰り道の寸法（scene も同じ数字を読む）。 */
-	readonly route: ReturnRoute;
+	/** 穴の受け皿と下部ポケットの寸法（scene も同じ数字を読む）。 */
+	readonly route: StageLayout;
 	/** 右のレーンと曲げ木アーチの寸法（scene も同じ数字を読む）。 */
 	readonly arch: ArchLayout;
 	/** レーンの中にいる玉の id（発射ごとに 1 個まで）。 */
@@ -182,23 +171,23 @@ export class StagePhysics {
 	private readonly onImpact?: (impact: StageImpact) => void;
 	private readonly onCapture?: (ball: number, hole: number) => void;
 	private readonly onPocket?: (ball: number, pocket: number, payout: number) => void;
-	private readonly onTray?: (ball: number, x: number, z: number) => void;
+	private readonly onEscape?: (ball: number) => void;
 	private readonly pocketZ: number;
 	private accumulator = 0;
 	private nextId = 1;
 	private disposed = false;
 	/** 全埋めで受け皿が抜けた（以降の玉は裏へ抜ける）。 */
 	private released = false;
-	/** 帰りの玉が全部枠に着いた。 */
+	/** 抜けた玉が全部盤の下へ落ちきった。 */
 	private clearFinished = false;
-	/** 帰りの経過時間（枠に詰まっても演出が終わるように）。 */
+	/** 抜けていく玉の経過時間（引っかかっても演出が終わるように）。 */
 	private clearElapsed = 0;
 
 	private constructor(
 		world: RAPIER.World,
 		events: RAPIER.EventQueue,
 		options: StagePhysicsOptions,
-		route: ReturnRoute,
+		route: StageLayout,
 		arch: ArchLayout
 	) {
 		this.world = world;
@@ -207,7 +196,7 @@ export class StagePhysics {
 		this.onImpact = options.onImpact;
 		this.onCapture = options.onCapture;
 		this.onPocket = options.onPocket;
-		this.onTray = options.onTray;
+		this.onEscape = options.onEscape;
 		this.filled = options.stage.holes.map(() => false);
 		this.route = route;
 		this.arch = arch;
@@ -232,7 +221,7 @@ export class StagePhysics {
 			world,
 			events,
 			options,
-			returnRoute(stage),
+			stageLayout(stage),
 			arch
 		);
 		self.build();
@@ -371,11 +360,8 @@ export class StagePhysics {
 			this.cups.push(collider);
 		}
 
-		// 裏の帰り道。板の下を左へ下る樋で、落ちた玉はここを転がって
-		// 板の左端から顔を出し、いいね！枠へ流れ込む。
+		// 右のレーンと曲げ木アーチ。`/screen` の玉はここから盤面へ出る。
 		this.buildArch();
-		this.buildChute(route.chute);
-		this.buildTray(route.tray);
 
 		const halfWall = wallHeight / 2;
 		const wallY = BOARD_THICKNESS + halfWall;
@@ -696,133 +682,6 @@ export class StagePhysics {
 	}
 
 	// -----------------------------------------------------------------------
-	// 裏の帰り道・いいね！枠
-	// -----------------------------------------------------------------------
-
-	/**
-	 * 板の下を左へ下る樋。
-	 *
-	 * 樋は「底 + 左右の側板」。玉は板の裏へ落ちたあと、この面を左へ転がり、
-	 * 板の左端から顔を出して枠へ入る。重力の板面成分は +z 向きなので、
-	 * 樋の側板（z 方向）が玉を受け止める。
-	 */
-	private buildChute(chute: ChuteSpec): void {
-		const length = chute.x1 - chute.x0;
-		const angle = chute.tilt;
-		const halfZSpan = (chute.z1 - chute.z0) / 2;
-		const centreZ = (chute.z0 + chute.z1) / 2;
-		// 樋は z 軸まわりに傾ける。傾けると側板の向きも変わるので、底と同じ
-		// 回転で置かないと側板が樋を斜めに横切って玉が止まる。
-		const rotation = quatFromZAngle(angle);
-
-		const bottom = this.world.createCollider(
-			RAPIER.ColliderDesc.cuboid(length / 2, chute.thickness / 2, halfZSpan)
-				.setTranslation(chute.centreX, chute.centreTopY - chute.thickness / 2, centreZ)
-				.setRotation(rotation)
-				// 木の樋なので滑る。玉が止まらず枠まで抜ける。
-				.setFriction(0.02)
-				.setRestitution(0.2)
-				.setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
-		);
-		this.tag(bottom, { kind: 'wood' });
-
-		// 左右の側板。樋の外側に立てて、玉を樋から落とさない。
-		//
-		// 高さは控えめにする。樋は z 軸まわりに傾いているので、長い板を
-		// 高く立てると右端が板の面（y = 0 のすぐ上）を突き抜け、盤面を
-		// 転がる玉が「見えない壁」に跳ね上げられる（実測: レーンの玉が
-		// 板の途中で 2.6 m/s 上方へ跳んだ）。
-		for (const z of [chute.z0, chute.z1]) {
-			const outward = z === chute.z0 ? -1 : 1;
-			const skirt = this.world.createCollider(
-				RAPIER.ColliderDesc.cuboid(length / 2, 0.035, 0.02)
-					.setTranslation(
-						chute.centreX,
-						chute.centreTopY + 0.035,
-						centreZ + outward * (halfZSpan + 0.02)
-					)
-					.setRotation(rotation)
-					.setFriction(0.12)
-					.setRestitution(0.2)
-			);
-			this.tag(skirt, { kind: 'wood' });
-		}
-	}
-
-	/**
-	 * いいね！枠。本物の床と四方の壁を持ち、玉はここでも物理で転がる。
-	 * 右壁（盤面側）の開口が樋の出口で、そこから玉が入ってくる。
-	 */
-	private buildTray(tray: TraySpec): void {
-		const world = this.world;
-		const halfX = tray.halfX;
-		const halfZ = tray.halfZ;
-		const t = tray.wallThickness;
-		const floorTop = tray.floorY;
-
-		const floor = world.createCollider(
-			RAPIER.ColliderDesc.cuboid(halfX, 0.05, halfZ)
-				.setTranslation(tray.x, floorTop - 0.05, tray.z)
-				.setFriction(0.4)
-				.setRestitution(0.2)
-		);
-		this.tag(floor, { kind: 'wood' });
-
-		const wall = (hx: number, hz: number, x: number, z: number) => {
-			const collider = world.createCollider(
-				RAPIER.ColliderDesc.cuboid(hx, tray.wallHeight, hz)
-					.setTranslation(x, floorTop + tray.wallHeight, z)
-					.setFriction(0.3)
-					.setRestitution(0.32)
-			);
-			this.tag(collider, { kind: 'wood' });
-		};
-		// 左・奥・手前は普通の壁。
-		wall(t / 2, halfZ, tray.x - halfX + t / 2, tray.z);
-		wall(halfX, t / 2, tray.x, tray.z - halfZ + t / 2);
-		wall(halfX, t / 2, tray.x, tray.z + halfZ - t / 2);
-
-		// 右壁（盤面側）は開口を残して 3 枚に割る。
-		const rightX = tray.x + halfX - t / 2;
-		const mouth0 = Math.max(tray.mouthZ0, tray.z - halfZ + t);
-		const mouth1 = Math.min(tray.mouthZ1, tray.z + halfZ - t);
-		// 開口は「敷居 + 上の桟」だけ。ここを塞ぐと玉が枠に入れない
-		// （実測: 樋の終わりで 3 個とも x 一定のまま止まった）。
-		const sillHeight = 0.03;
-		const sill = world.createCollider(
-			RAPIER.ColliderDesc.cuboid(t / 2, sillHeight / 2, (mouth1 - mouth0) / 2)
-				.setTranslation(rightX, floorTop + sillHeight / 2, (mouth0 + mouth1) / 2)
-				.setFriction(0.2)
-				.setRestitution(0.2)
-		);
-		this.tag(sill, { kind: 'wood' });
-
-		// 開口より上だけ壁を残す（玉は下から転がり込む）。
-		const mouthTop = tray.mouthTopY;
-		const aboveHeight = Math.max(0.04, floorTop + tray.wallHeight * 2 - mouthTop);
-		const mouthAbove = world.createCollider(
-			RAPIER.ColliderDesc.cuboid(t / 2, aboveHeight / 2, (mouth1 - mouth0) / 2)
-				.setTranslation(
-					rightX,
-					mouthTop + aboveHeight / 2,
-					(mouth0 + mouth1) / 2
-				)
-				.setFriction(0.3)
-				.setRestitution(0.1)
-		);
-		this.tag(mouthAbove, { kind: 'wood' });
-
-		const backSpan = mouth0 - (tray.z - halfZ);
-		if (backSpan > 0.01) {
-			wall(t / 2, backSpan / 2, rightX, tray.z - halfZ + backSpan / 2);
-		}
-		const frontSpan = tray.z + halfZ - mouth1;
-		if (frontSpan > 0.01) {
-			wall(t / 2, frontSpan / 2, rightX, mouth1 + frontSpan / 2);
-		}
-	}
-
-	// -----------------------------------------------------------------------
 	// 玉
 	// -----------------------------------------------------------------------
 
@@ -934,7 +793,7 @@ export class StagePhysics {
 				.setLinearDamping(0.1)
 				.setAngularDamping(0.18)
 				.setCcdEnabled(true)
-				// 玉は眠らせない。眠るとすり鉢の斜面や樋の途中で固まって
+				// 玉は眠らせない。眠るとすり鉢の斜面の途中で固まって
 				// 「落ちきらない玉」になる（実測で再現）。
 				.setCanSleep(false)
 		);
@@ -958,8 +817,7 @@ export class StagePhysics {
 			hole: null,
 			captured: false,
 			gone: false,
-			returning: false,
-			landed: false
+			returning: false
 		};
 		this.entries.push(entry);
 		return this.snapshot(entry);
@@ -984,8 +842,8 @@ export class StagePhysics {
 	/**
 	 * 全埋め: 受け皿を抜いて、ハマっていた玉を**本物の重力で**裏へ落とす。
 	 *
-	 * 受け皿のコライダーを外すと、玉はそのまま落下して裏の樋に落ち、
-	 * 樋を左へ転がって枠へ入る（`releaseLatch()` で固定を解く）。
+	 * 受け皿のコライダーを外すと、玉はそのまま落下して板の裏へ抜ける。
+	 * 位置は触らない（`Dynamic` に戻すだけ）。
 	 */
 	releaseHoles(): void {
 		for (const cup of this.cups) {
@@ -1000,8 +858,7 @@ export class StagePhysics {
 			// 動体に戻して、重力に落とす。位置は触らない。
 			entry.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
 			entry.body.setGravityScale(1, true);
-			// 穴の中の静止用に上げた減衰を戻す（戻さないと樋を這うようにしか
-			// 転がらない）。
+			// 穴の中の静止用に上げた減衰を戻す（戻さないと落ちきらない）。
 			entry.body.setLinearDamping(0.1);
 			entry.body.setAngularDamping(0.18);
 			// 皿が無いので穴の底は開いている。まず真下へ。
@@ -1155,38 +1012,45 @@ export class StagePhysics {
 	}
 
 	/**
-	 * 帰りの玉（穴 → 樋 → 枠）を見張る。
+	 * 全埋めで板の裏へ落ちた玉を見張る。
 	 *
-	 * 枠の床の上で遅くなったら「着いた」と見なし、全部着いたら全埋めの演出を
-	 * 終える。枠に詰まって止まってしまっても、時間で打ち切る。
+	 * 玉は本物の重力で落ち、`FALL_KILL_Y` を下回ったところで盤の下へ抜けた
+	 * ものとして消す（`onEscape` を 1 個につき 1 回）。`/screen` は筐体だけ
+	 * なので、抜けた玉はここで消え、いいね！への受け渡しは呼び出し側
+	 * （runtime）がこの通知で行う。
+	 *
+	 * 途中で板の裏の何かに引っかかって落ちきらない玉があっても、演出は
+	 * 時間で打ち切る（12 秒）。盤に残すと次のラウンドの邪魔になる。
 	 */
 	private watchReturn(dt: number): void {
 		if (!this.released || this.clearFinished) return;
 		this.clearElapsed += dt;
-		const tray = this.route.tray;
 		let pending = 0;
 		for (const entry of this.entries) {
 			if (!entry.returning || entry.gone) continue;
-			if (entry.landed) continue;
 			const p = entry.body.translation();
-			const v = entry.body.linvel();
-			const speed = Math.hypot(v.x, v.y, v.z);
-			const inTray =
-				p.x > tray.x - tray.halfX - 0.1 &&
-				p.x < tray.x + tray.halfX + 0.1 &&
-				p.z > tray.z - tray.halfZ - 0.1 &&
-				p.z < tray.z + tray.halfZ + 0.1 &&
-				p.y < tray.floorY + 0.4;
-			// 枠の中で遅くなったら着地。玉はそのまま枠に残って転がり続ける。
-			if (inTray && speed < 0.8) {
-				entry.landed = true;
-				this.onTray?.(entry.id, p.x, p.z);
+			if (p.y <= FALL_KILL_Y) {
+				entry.gone = true;
+				entry.captured = true;
+				this.tags.delete(entry.collider.handle);
+				this.world.removeRigidBody(entry.body);
+				this.onEscape?.(entry.id);
 				continue;
 			}
 			pending++;
 		}
-		// 枠に詰まって転がり続ける玉があっても、演出は必ず終わらせる。
-		if (pending === 0 || this.clearElapsed > 12) this.clearFinished = true;
+		if (pending === 0 || this.clearElapsed > 12) {
+			// 引っかかった玉は残さない（盤の下なので見えていない）。
+			for (const entry of this.entries) {
+				if (!entry.returning || entry.gone) continue;
+				entry.gone = true;
+				entry.captured = true;
+				this.tags.delete(entry.collider.handle);
+				this.world.removeRigidBody(entry.body);
+				this.onEscape?.(entry.id);
+			}
+			this.clearFinished = true;
+		}
 	}
 
 	// -----------------------------------------------------------------------
@@ -1205,8 +1069,7 @@ export class StagePhysics {
 			stuck: entry.stuck,
 			hole: entry.hole,
 			skin: entry.skin,
-			returning: entry.returning,
-			landed: entry.landed
+			returning: entry.returning
 		};
 	}
 
@@ -1226,12 +1089,12 @@ export class StagePhysics {
 		return this.entries.filter((entry) => !entry.gone).length;
 	}
 
-	/** 裏へ抜けて枠へ帰っている玉の数。 */
+	/** 板の裏へ抜けていく途中の玉の数。 */
 	returningCount(): number {
 		return this.entries.filter((entry) => entry.returning && !entry.gone).length;
 	}
 
-	/** 裏の帰り道がすべて終わったか（runtime の加算の合図）。 */
+	/** 抜けた玉がすべて盤の下へ落ちきったか（runtime の加算の合図）。 */
 	clearComplete(): boolean {
 		return this.clearFinished;
 	}
@@ -1263,8 +1126,8 @@ export class StagePhysics {
 		for (const entry of this.entries) {
 			if (entry.gone || entry.stuck) continue;
 			const p = entry.body.translation();
-			// 裏の樋・いいね！枠は板の下（y が負）にあるので、そこにいる玉は
-			// 落ちた玉ではない。本当に盤の外へ落ちたものだけ片づける。
+			// 全埋めで板の裏へ抜けていく玉は `watchReturn` が片づける。
+			// ここでは本当に盤の外へ落ちたものだけを消す。
 			if (p.y > -2.2 && Math.abs(p.x) < this.stage.board.innerHalfX + 4) continue;
 			entry.gone = true;
 			entry.captured = true;
@@ -1322,11 +1185,6 @@ function rayToRect(
 		}
 	}
 	return hit;
-}
-
-/** Quaternion (z 軸まわり)。樋の傾きに使う。 */
-function quatFromZAngle(angle: number): { x: number; y: number; z: number; w: number } {
-	return { x: 0, y: 0, z: Math.sin(angle / 2), w: Math.cos(angle / 2) };
 }
 
 /** Quaternion (y 軸まわり)。板面座標は z が手前向きなので符号を取る。 */
