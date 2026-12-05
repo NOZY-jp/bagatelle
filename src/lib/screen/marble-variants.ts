@@ -31,12 +31,12 @@ export type MarbleColor = {
 export const MARBLE_COLORS: readonly MarbleColor[] = [
 	{ id: 'red', name: '赤', body: '#e86a4a', ribbonA: '#e44f3b', ribbonB: '#f4b24a' },
 	{ id: 'green', name: '緑', body: '#4fb79a', ribbonA: '#2fa88f', ribbonB: '#cfe86a' },
-	{ id: 'blue', name: '青', body: '#5b93d6', ribbonA: '#3f7fd0', ribbonB: '#9fd7f2' },
+	{ id: 'blue', name: '青', body: '#2f6fbf', ribbonA: '#2a63c0', ribbonB: '#7fb6f0' },
 	{ id: 'amber', name: '琥珀', body: '#e9b23f', ribbonA: '#efb43a', ribbonB: '#f7e6b2' },
 	{ id: 'purple', name: '紫', body: '#a06fc6', ribbonA: '#9a5fc4', ribbonB: '#e78fc0' },
 	{ id: 'pink', name: '桃', body: '#e2788a', ribbonA: '#e06178', ribbonB: '#f7c2a0' },
 	{ id: 'ink', name: '墨', body: '#4a4642', ribbonA: '#3a3632', ribbonB: '#8a8078' },
-	{ id: 'aqua', name: '水色', body: '#3f9bb0', ribbonA: '#2f8fa6', ribbonB: '#a9e5d6' }
+	{ id: 'aqua', name: '水色', body: '#8fdfea', ribbonA: '#6fd0e2', ribbonB: '#d8f6fb' }
 ];
 
 /** 七色（水色を除く）。 */

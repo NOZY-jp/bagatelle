@@ -50,6 +50,42 @@ describe('ビー玉のバリエーション（Issue #42）', () => {
 		expect(ids.size).toBe(36);
 	});
 
+	test('青と水色は人が一目で見分けられる色差がある（Lab ΔE）', () => {
+		const toLab = (hex: string): [number, number, number] => {
+			const n = Number.parseInt(hex.slice(1), 16);
+			const channel = (c: number) => {
+				const v = c / 255;
+				return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+			};
+			const [r, g, b] = [channel((n >> 16) & 255), channel((n >> 8) & 255), channel(n & 255)];
+			const x = (r * 0.4124 + g * 0.3576 + b * 0.1805) / 0.95047;
+			const y = r * 0.2126 + g * 0.7152 + b * 0.0722;
+			const z = (r * 0.0193 + g * 0.1192 + b * 0.9505) / 1.08883;
+			const t = (v: number) => (v > 0.008856 ? Math.cbrt(v) : 7.787 * v + 16 / 116);
+			const [fx, fy, fz] = [t(x), t(y), t(z)];
+			return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+		};
+		const deltaE = (a: string, b: string) => {
+			const [l1, a1, b1] = toLab(a);
+			const [l2, a2, b2] = toLab(b);
+			return Math.hypot(l1 - l2, a1 - a2, b1 - b2);
+		};
+		const blue = MARBLE_COLORS.find((color) => color.id === 'blue')!;
+		const aqua = MARBLE_COLORS.find((color) => color.id === 'aqua')!;
+		// 40 以上なら並べたときに一目で別の色と分かる（20 前後は似て見えやすい）。
+		expect(deltaE(blue.body, aqua.body)).toBeGreaterThan(40);
+		expect(deltaE(blue.ribbonA, aqua.ribbonA)).toBeGreaterThan(40);
+		// 八色のどの 2 色も、少なくとも別の色と分かる差を保つ。
+		for (let i = 0; i < MARBLE_COLORS.length; i++) {
+			for (let j = i + 1; j < MARBLE_COLORS.length; j++) {
+				expect(
+					deltaE(MARBLE_COLORS[i].body, MARBLE_COLORS[j].body),
+					MARBLE_COLORS[i].name + ' と ' + MARBLE_COLORS[j].name
+				).toBeGreaterThan(25);
+			}
+		}
+	});
+
 	test('名前が付いていて、クリア同色系は中と外が同じ色味', () => {
 		for (const variant of MARBLE_VARIANTS) {
 			expect(marbleVariantName(variant).length).toBeGreaterThan(0);
