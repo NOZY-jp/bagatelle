@@ -27,7 +27,7 @@ export const FUNNEL_NAILS = defineStage({
 		wallThickness: 0.16,
 		wallHeight: 0.34,
 		launch: { x: 0.57, z: -2.28 },
-		launchSpeed: { min: 2.4, max: 5 },
+		launchSpeed: { min: 2.6, max: 6.6 },
 		slopeDeg: 16
 	},
 	holes,

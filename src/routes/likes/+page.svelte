@@ -1,0 +1,108 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import type { LikesRuntime } from '../../lib/likes/runtime';
+
+	let canvas: HTMLCanvasElement | undefined = $state();
+	let host: HTMLDivElement | undefined = $state();
+	let status: 'loading' | 'ready' | 'error' = $state('loading');
+	let failure = $state('');
+
+	function viewport() {
+		return {
+			width: Math.max(host?.clientWidth ?? window.innerWidth, 1),
+			height: Math.max(host?.clientHeight ?? window.innerHeight, 1)
+		};
+	}
+
+	onMount(() => {
+		const element = host;
+		const surface = canvas;
+		if (!element || !surface) return;
+
+		let runtime: LikesRuntime | null = null;
+		let disposed = false;
+		let source: EventSource | null = null;
+
+		import('../../lib/likes/runtime')
+			.then(async ({ createLikesRuntime }) => {
+				// 枠だけを見せる画面なので、数や文字は出さない（状態は検証用に
+				// `window.__bagatelleLikes.state()` から読める）。
+				const created = await createLikesRuntime({
+					canvas: surface,
+					viewport: viewport()
+				});
+				if (disposed) {
+					created.dispose();
+					return;
+				}
+				runtime = created;
+				status = 'ready';
+
+				// `/screen` の全埋めで抜けた玉の数が、サーバー経由でここへ来る。
+				const stream = new EventSource('/api/likes-stream');
+				source = stream;
+				stream.addEventListener('likes', (event: MessageEvent<string>) => {
+					try {
+						const data = JSON.parse(event.data) as { count?: number };
+						created.enqueue(Number(data.count ?? 0));
+					} catch {
+						// 壊れたイベントは捨てる
+					}
+				});
+			})
+			.catch((error: unknown) => {
+				status = 'error';
+				failure = error instanceof Error ? error.message : String(error);
+			});
+
+		const observer = new ResizeObserver(() => {
+			// リサイズは実行の内部（scene.resize）へ渡す。
+			runtime?.resize(viewport());
+		});
+		observer.observe(element);
+
+		return () => {
+			disposed = true;
+			observer.disconnect();
+			source?.close();
+			runtime?.dispose();
+			runtime = null;
+		};
+	});
+</script>
+
+<svelte:head>
+	<title>いいね！ | bagatelle</title>
+</svelte:head>
+
+<div class="likes" bind:this={host}>
+	<canvas bind:this={canvas} class="tray"></canvas>
+
+	{#if status === 'error'}
+		<p class="failure">読み込みに失敗しました: {failure}</p>
+	{/if}
+</div>
+
+<style>
+	.likes {
+		position: fixed;
+		inset: 0;
+		background: #e6dfd3;
+		overflow: hidden;
+	}
+
+	.tray {
+		display: block;
+		width: 100%;
+		height: 100%;
+	}
+
+	.failure {
+		position: absolute;
+		left: 24px;
+		bottom: 20px;
+		margin: 0;
+		font: 14px/1.5 system-ui, sans-serif;
+		color: #7a3a26;
+	}
+</style>

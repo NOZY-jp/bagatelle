@@ -11,6 +11,7 @@ import {
 	holeZone,
 	keepClear,
 	pocketRow,
+	staggerGrid,
 	type Zone
 } from './parts';
 import type { NailSpec } from './types';
@@ -52,7 +53,7 @@ export const WAVE_PINS = defineStage({
 		wallThickness: 0.16,
 		wallHeight: 0.34,
 		launch: { x: 0.57, z: -2.28 },
-		launchSpeed: { min: 2.4, max: 5 },
+		launchSpeed: { min: 2.6, max: 6.6 },
 		slopeDeg: 16
 	},
 	holes: HOLES,
@@ -64,7 +65,17 @@ export const WAVE_PINS = defineStage({
 			x: hole.x,
 			z: hole.z - 0.28,
 			halfGap: 0.22
-		}))
+		})),
+		// 下段の谷と穴のあいだを埋める千鳥。玉が最後まで跳ねる。
+		// 穴の下からポケットの手前まで。最後のひと跳ねを作る。
+		...staggerGrid({
+			columns: 4,
+			rows: 2,
+			spacingX: 0.34,
+			spacingZ: 0.26,
+			z0: 1.62,
+			keep: (x, z) => keepClear(x, z, ZONES)
+		})
 	].filter((nail) => Math.abs(nail.x) < 1.48 && keepClear(nail.x, nail.z, ZONES)),
 	pockets: pocketRow(1.6, [0, 2, 0, 1, 0, 2, 0]),
 	bumpers: [],

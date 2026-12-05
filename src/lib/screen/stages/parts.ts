@@ -5,6 +5,8 @@
  * 宣言するだけで、置けるかどうかの余白はここが面倒を見る。座標は板面座標
  * （x は幅、z は板を下る向き、1 単位 = 100 mm）。
  */
+import type { ArchLayout } from '../stage/arch';
+import { archClearance, archLayout, archOuterEdge } from '../stage/arch';
 import {
 	BALL_RADIUS,
 	NAIL_RADIUS,
@@ -232,13 +234,50 @@ export function bumper3(options: {
  * 下部ポケットの列。板の内法の幅を等分し、`payouts` を左から順に割り当てる。
  * 数字のないポケットは 0（ハズレ）。
  */
-export function pocketRow(innerHalfX: number, payouts: number[]): PocketSpec[] {
-	const width = (innerHalfX * 2) / payouts.length;
+export function pocketRow(
+	innerHalfX: number,
+	payouts: number[],
+	span?: { from: number; to: number }
+): PocketSpec[] {
+	const from = span?.from ?? -innerHalfX;
+	const to = span?.to ?? innerHalfX;
+	const width = (to - from) / payouts.length;
 	return payouts.map((payout, index) => ({
 		id: `pocket-${index + 1}`,
 		payout,
 		width
 	}));
+}
+
+/**
+ * 右の発射レーンと曲げ木アーチに掛かる釘を落とす判定を作る。
+ *
+ * `#39` 以降、玉は右下のレーンを駆け上がり、上のアーチを回って左へ
+ * 振り出される。盤の右上（レーンの中とアーチの通り道）に釘が 1 本でも
+ * 立つと、玉はレーンの中で減速してアーチに上がれない（実測: 100% で
+ * z = -0.79 までしか上がらず、そのままレーンの底で回収された）。
+ * ステージ側の `keep`（穴・ゴムの余白）と併せて使う。
+ *
+ * `clearance` はアーチの木から玉の半径＋余白ぶん離す距離。
+ */
+export function archKeep(
+	board: Pick<StageDefinition['board'], 'innerHalfX' | 'backZ' | 'frontZ'>,
+	clearance = 0.25
+): (x: number, z: number) => boolean {
+	const layout = archLayout(board);
+	const inLane = (x: number, z: number) =>
+		x > layout.lane.wallX - 0.06 && z > layout.lane.z1 - 0.3;
+	// レーンの仕切り壁は盤の手前まで続く。壁のすぐ左に釘を置くと、釘と壁の
+	// 隙間が玉の直径より少しだけ広い「挟まり」の幅になり、玉がそこで止まる
+	// （実測: 釘 1.085／壁 1.295 の 0.18 の隙間に停止）。壁沿いは空ける。
+	const nearLane = (x: number) => x > layout.lane.wallX - 0.3;
+	const outsideArch = (x: number, z: number) => {
+		const edge = archOuterEdge(layout, x);
+		if (edge === null) return true;
+		return z < edge + 0.09;
+	};
+	return (x, z) =>
+		!nearLane(x) && !inLane(x, z) && !outsideArch(x, z) && archClearance(layout, x, z) > clearance;
 }
 
 /**
@@ -251,16 +290,25 @@ export function defineStage(stage: StageDefinition): StageDefinition {
 		board: {
 			...stage.board,
 			slopeDeg: stage.board.slopeDeg ?? 16,
-			pocketZ: stage.board.pocketZ ?? stage.board.frontZ
+			pocketZ: stage.board.pocketZ ?? stage.board.frontZ,
+			pocketSpan: stage.board.pocketSpan ?? lanePockets(stage.board, archLayout(stage.board))
 		},
 		nails: stage.nails.map((nail, index) => ({ ...nail, id: nail.id ?? `nail-${index}` })),
 		bumpers: stage.bumpers.map((bumper) => ({ ...bumper, points: bumper.points.map((p) => ({ ...p })) })),
 		guides: stage.guides ?? []
 	};
 
-	// ポケットの合計幅が板の幅と食い違っていたら、幅を比例させて合わせる。
+	// 右のレーンと曲げ木アーチに掛かる釘は落とす。玉の通り道なので、
+	// ステージごとに `keep` を書き忘れてもここで揃う。
+	const clearOfArch = archKeep(normalized.board);
+	normalized.nails = normalized.nails.filter((nail) => clearOfArch(nail.x, nail.z));
+
+	// ポケットの合計幅が「ポケットの列が占める幅」と食い違っていたら、
+	// 幅を比例させて合わせる。右にレーンがある盤では板の幅より狭い。
 	const total = normalized.pockets.reduce((sum, pocket) => sum + pocket.width, 0);
-	const target = normalized.board.innerHalfX * 2;
+	const span =
+		normalized.board.pocketSpan ?? lanePockets(normalized.board, archLayout(normalized.board));
+	const target = span.to - span.from;
 	if (total > 0 && Math.abs(total - target) > 1e-6) {
 		normalized.pockets = normalized.pockets.map((pocket) => ({
 			...pocket,
@@ -269,4 +317,22 @@ export function defineStage(stage: StageDefinition): StageDefinition {
 	}
 
 	return normalized;
+}
+
+/**
+ * 右のレーンと下部ポケットの取り合いを、盤の寸法から 1 か所で決める。
+ *
+ * `/screen` の盤はどれも右に発射レーンを持つ（`stage/arch.ts`）。レーンの
+ * 仕切りは玉 1 個ぶんの幅を空けて板の内側に立つので、ポケットの列は
+ * その左で終わらせる。ここをステージごとに手で書くと、レーンを広げた
+ * ときにポケットがレーンへ食い込む（実測: 玉がポケットではなくレーンへ
+ * 落ちた）。寸法から決めれば、その食い違いが起きない。
+ *
+ * 戻り値はそのまま `board.pocketSpan` と `pocketRow()` に渡す。
+ */
+export function lanePockets(
+	board: Pick<StageDefinition['board'], 'innerHalfX'>,
+	arch: Pick<ArchLayout, 'lane'>
+): { from: number; to: number } {
+	return { from: -board.innerHalfX, to: arch.lane.wallX - 0.03 };
 }

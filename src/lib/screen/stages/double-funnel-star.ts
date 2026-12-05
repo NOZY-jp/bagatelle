@@ -44,7 +44,7 @@ export const DOUBLE_FUNNEL_STAR = defineStage({
 		wallThickness: 0.16,
 		wallHeight: 0.34,
 		launch: { x: 0.57, z: -2.28 },
-		launchSpeed: { min: 2.4, max: 5 },
+		launchSpeed: { min: 2.6, max: 6.6 },
 		slopeDeg: 16
 	},
 	holes: HOLES,
@@ -99,7 +99,42 @@ export const DOUBLE_FUNNEL_STAR = defineStage({
 				x: hole.x,
 				z: hole.z - 0.3,
 				halfGap: 0.22
-			}))
+			})),
+			// じょうごの下と星の穴のあいだを埋める千鳥。
+			...staggerGrid({
+				columns: 4,
+				rows: 4,
+				spacingX: 0.38,
+				spacingZ: 0.3,
+				z0: 0.36,
+				keep: (x, z) => Math.abs(x) < 1.4 && keepClear(x, z, ZONES)
+			}),
+			// 最下段（穴の下からポケットの手前まで）。最後のひと跳ねを作る。
+			...staggerGrid({
+				columns: 4,
+				rows: 2,
+				spacingX: 0.42,
+				spacingZ: 0.3,
+				z0: 1.6,
+				keep: (x, z) => Math.abs(x) < 1.4 && keepClear(x, z, ZONES)
+			}),
+			...staggerGrid({
+				columns: 3,
+				rows: 1,
+				spacingX: 0.42,
+				spacingZ: 0.3,
+				z0: 1.98,
+				keep: (x, z) => Math.abs(x) < 1.4 && keepClear(x, z, ZONES)
+			}),
+			// 最下段の千鳥。ポケットへ落ちる直前まで玉を散らす。
+			...staggerGrid({
+				columns: 2,
+				rows: 2,
+				spacingX: 0.44,
+				spacingZ: 0.24,
+				z0: 1.72,
+				keep: (x, z) => Math.abs(x) < 1.4 && keepClear(x, z, ZONES)
+			})
 		].filter((nail) => Math.abs(nail.x) < 1.48 && keepClear(nail.x, nail.z, ZONES))
 	),
 	pockets: pocketRow(1.6, [0, 1, 0, 2, 0, 1, 0]),
