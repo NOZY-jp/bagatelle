@@ -10,6 +10,7 @@ import {
 	effectiveHoleRadius,
 	stageLayout
 } from './layout';
+import { SHISHI_DEMO_DROP, SHISHI_DEMO_PIVOT, SHISHI_DEMO_STAGE } from '../../lab/shishi/stage';
 import { STUCK_CENTER_Y, StagePhysics } from './physics';
 
 const STEP = 1 / 60;
@@ -1008,5 +1009,75 @@ describe('右の隠されたレーン（完成形）', () => {
 		}
 		expect(gone).toBe(true);
 		physics.dispose();
+	});
+});
+
+describe('鹿威し（Issue #51）', () => {
+	const LIMIT = (45 * Math.PI) / 180;
+
+	test('羽根は玉に当たっても ±45° を超えず、左右のストッパー釘で止まる', async () => {
+		const physics = await StagePhysics.create({ stage: SHISHI_DEMO_STAGE });
+		let maxAbs = 0;
+		let reachedStopper = false;
+		let crossedMiddle = false;
+		try {
+			for (let shot = 0; shot < 3; shot++) {
+				const ball = physics.addBall(SHISHI_DEMO_DROP.x, SHISHI_DEMO_DROP.z, 0, 1.2);
+				for (let frame = 0; frame < 240; frame++) {
+					physics.step(STEP);
+					const abs = Math.abs(physics.shishiStates()[0].angle);
+					maxAbs = Math.max(maxAbs, abs);
+					if (abs >= LIMIT - 0.03) reachedStopper = true;
+					if (abs <= 0.15) crossedMiddle = true;
+					const b = physics.ballById(ball.id);
+					if (!b) break;
+				}
+				// 次の玉までに羽根を反対側へ振り切らせる。
+				for (let frame = 0; frame < 60; frame++) physics.step(STEP);
+			}
+		} finally {
+			physics.dispose();
+		}
+		expect(
+			maxAbs,
+			`羽根が ±45° を超えた（${((maxAbs * 180) / Math.PI).toFixed(1)}°）`
+		).toBeLessThanOrEqual(LIMIT + 0.02);
+		// ストッパー（±45°）まで倒れ、切り替えでは 0° をまたいで反対側へ振れる。
+		expect(reachedStopper).toBe(true);
+		expect(crossedMiddle).toBe(true);
+	});
+
+	test('上から連続で落とした玉は左右に交互へ振り分けられる', async () => {
+		const physics = await StagePhysics.create({ stage: SHISHI_DEMO_STAGE });
+		const exits: number[] = [];
+		const angles: number[] = [];
+		try {
+			for (let shot = 0; shot < 6; shot++) {
+				const ball = physics.addBall(SHISHI_DEMO_DROP.x, SHISHI_DEMO_DROP.z, 0, 1.2);
+				let exit: number | null = null;
+				for (let frame = 0; frame < 360 && exit === null; frame++) {
+					physics.step(STEP);
+					const b = physics.ballById(ball.id);
+					if (!b) break;
+					if (b.z > SHISHI_DEMO_PIVOT.z + 0.6) exit = b.x;
+				}
+				expect(exit, `${shot + 1} 球目が羽根の下を通れない（玉詰まり）`).not.toBeNull();
+				exits.push(exit ?? 0);
+				// 羽根の切り替え（当たってから 0.35 秒）を待つ。
+				for (let frame = 0; frame < 60; frame++) physics.step(STEP);
+				angles.push(physics.shishiStates()[0].angle);
+			}
+		} finally {
+			physics.dispose();
+		}
+		for (let i = 1; i < exits.length; i++) {
+			expect(
+				Math.sign(exits[i]),
+				`${i + 1} 球目が前の玉と同じ側へ流れた（x=${exits.map((x) => x.toFixed(2)).join(', ')}）`
+			).not.toBe(Math.sign(exits[i - 1]));
+			expect(Math.sign(angles[i])).not.toBe(Math.sign(angles[i - 1]));
+		}
+		// 玉は羽根の真下を抜けて、左右どちらかへ十分に振られている。
+		expect(Math.min(...exits.map(Math.abs))).toBeGreaterThan(0.4);
 	});
 });

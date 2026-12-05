@@ -61,6 +61,32 @@ export type BumperSpec = {
 	points: Vec2[];
 };
 
+/**
+ * 鹿威し（ししおどし）。T 字の羽根が、根元に刺した釘を軸に左右へ傾く。
+ *
+ * 羽根は盤に立てた T 字で、横棒が玉の高さに来る。玉が当たると羽根が
+ * 回り、行きすぎは左右のストッパー釘で止まる。羽根は倒れた側に留まるので、
+ * 次の玉は反対側へ振り分けられる（交互に振り分けるギミック）。
+ * 回転は板に垂直な軸（y 軸）まわりで、逆 T 字（横棒が x 方向）が 0°。
+ */
+export type ShishiSpec = {
+	id: string;
+	/** 回転軸（T 字の根元）の板面座標。 */
+	x: number;
+	z: number;
+	/** 横棒の全幅。 */
+	width: number;
+	/** 横棒の中心の、板からの高さ（釘と同じくらい）。 */
+	height: number;
+	/** 横棒の厚み（奥行き）と高さ。 */
+	thickness: number;
+	barHeight: number;
+	/** 傾きの上限（度）。45 で左右 45°。 */
+	limitDeg: number;
+	/** 羽根の色（パステルのプラスチック）。 */
+	tint: string;
+};
+
 /** ガイド木片・仕切り。板に立てた木の帯で、玉を導く。 */
 export type GuideSpec = {
 	id: string;
@@ -116,4 +142,6 @@ export type StageDefinition = {
 	nails: NailSpec[];
 	bumpers: BumperSpec[];
 	guides: GuideSpec[];
+	/** 鹿威し。省略時は無し（既存ステージはそのまま動く）。 */
+	shishi?: ShishiSpec[];
 };

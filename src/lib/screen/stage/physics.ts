@@ -37,6 +37,7 @@ import {
 	BALL_RADIUS,
 	BOARD_THICKNESS,
 	NAIL_RADIUS,
+	type ShishiSpec,
 	type StageDefinition,
 	type Vec2
 } from '../stages/types';
@@ -194,6 +195,7 @@ type Tag =
 	| { kind: 'wood' }
 	| { kind: 'nail'; index: number }
 	| { kind: 'rubber'; index: number }
+	| { kind: 'shishi'; index: number }
 	| { kind: 'ball'; index: number };
 
 type Entry = {
@@ -230,6 +232,16 @@ export class StagePhysics {
 	readonly route: StageLayout;
 	/** 右のレーンと曲げ木アーチの寸法（scene も同じ数字を読む）。 */
 	readonly arch: ArchLayout;
+	/** 鹿威しの羽根（回転軸まわりに ±45° で揺れる）。 */
+	private readonly shishi: Array<{
+		spec: ShishiSpec;
+		body: RAPIER.RigidBody;
+		joint: RAPIER.RevoluteImpulseJoint;
+		/** 玉が当たってから反対側へ振り切るまでの待ち（秒）。 */
+		flipTimer: number;
+		/** 続けて当たった玉で二重に振らないための冷却（秒）。 */
+		cooldown: number;
+	}> = [];
 	/** レーンの中にいる玉の id（発射ごとに 1 個まで）。 */
 	private readonly inLane = new Set<number>();
 	/** まだ判定していない、穴の中で揺れている玉の静止タイマー。 */
@@ -574,6 +586,68 @@ export class StagePhysics {
 				this.tag(collider, { kind: 'rubber', index: i });
 			}
 		}
+
+		// 鹿威し。T 字の羽根を、根元の釘を軸にした回転ジョイントで吊る。
+		//
+		// 羽根は板に垂直な軸（y）まわりに ±45° だけ回る。軸の制限は
+		// ジョイントのリミットで持ち、実際に止めるのは左右のストッパー釘
+		// （`shishiOdoshi()` が返す）。両方あるので、勢いの強い玉が当たっても
+		// 羽根が一周しない。羽根は対称なので重力のモーメントは 0 で、
+		// 当たった側に留まる。1 球ごとに反対へ振り切るのは `updateShishi`。
+		const shishiParts = stage.shishi ?? [];
+		for (let i = 0; i < shishiParts.length; i++) {
+			const part = shishiParts[i];
+			const limit = (part.limitDeg * Math.PI) / 180;
+			const barY = BOARD_THICKNESS + part.height;
+			// 最初から片側のストッパーに寄せておく（0° から始めると、
+			// 最初の 1 球だけ中央で弱く弾かれて振り分けが崩れる）。
+			const start = limit;
+			const body = this.world.createRigidBody(
+				RAPIER.RigidBodyDesc.dynamic()
+					.setTranslation(part.x, barY, part.z)
+					.setRotation({ x: 0, y: Math.sin(start / 2), z: 0, w: Math.cos(start / 2) })
+					// 振り切ったあと、ストッパーで跳ね返らずに止まる減衰。
+					// 並進はジョイントが拘束する。
+					.setLinearDamping(0.4)
+					.setAngularDamping(0.6)
+					.setCanSleep(false)
+					.setCcdEnabled(true)
+			);
+			const bar = this.world.createCollider(
+				RAPIER.ColliderDesc.cuboid(part.width / 2, part.barHeight / 2, part.thickness / 2)
+					// 玉 1 個（約 5 g）に押されても当たった瞬間は動かず、
+					// 羽根の角度どおりに玉を弾く重さ。振り切りは下の
+					// `updateShishi` が角速度で与える。
+					.setDensity(40)
+					.setFriction(0.05)
+					.setRestitution(0.9)
+					.setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
+				body
+			);
+			this.tag(bar, { kind: 'shishi', index: i });
+			// 根元（軸）には当たり判定を置かない。描画では真鍮の釘が見えるが、
+			// 物理で柱を持つと、玉がちょうど中央へ来たときに正面で止まる
+			// （実測: 玉詰まり）。羽根は横棒だけで受ける。
+
+			// 軸（板の面）に固定したアンカーとの回転ジョイント。
+			const anchor = this.world.createRigidBody(
+				RAPIER.RigidBodyDesc.fixed().setTranslation(part.x, BOARD_THICKNESS, part.z)
+			);
+			const joint = this.world.createImpulseJoint(
+				RAPIER.JointData.revolute(
+					{ x: 0, y: -part.height, z: 0 },
+					{ x: 0, y: 0, z: 0 },
+					{ x: 0, y: 1, z: 0 }
+				),
+				body,
+				anchor,
+				true
+			) as RAPIER.RevoluteImpulseJoint;
+			joint.setLimits(-limit, limit);
+			joint.setContactsEnabled(false);
+
+			this.shishi.push({ spec: part, body, joint, flipTimer: 0, cooldown: 0 });
+		}
 	}
 
 	// -----------------------------------------------------------------------
@@ -802,6 +876,56 @@ export class StagePhysics {
 				this.world.removeRigidBody(entry.body);
 			}
 		}
+	}
+
+	/**
+	 * 鹿威しの「切り替え」。玉が当たって 0.35 秒後に、反対側のストッパーへ
+	 * 振り切る（軽いスイッチのクリックと同じ）。
+	 *
+	 * 羽根は重く、当たった瞬間はほとんど動かない。だから玉は羽根の角度
+	 * どおりに左右へ弾かれる。玉が離れたころに羽根が反対側へ倒れるので、
+	 * 次の玉は反対側へ振り分けられる。玉が当たった瞬間に羽根を動かすと、
+	 * 玉が羽根と一緒に流れて弾かれない（実測）。回転は毎回ストッパー釘で
+	 * 止まり、ジョイントのリミット（±45°）が最後の受けになる。
+	 */
+	private updateShishi(dt: number): void {
+		for (const part of this.shishi) {
+			if (part.cooldown > 0) part.cooldown -= dt;
+			if (part.flipTimer <= 0) continue;
+			part.flipTimer -= dt;
+			if (part.flipTimer > 0) continue;
+			const q = part.body.rotation();
+			const angle = 2 * Math.atan2(q.y, q.w);
+			const limit = (part.spec.limitDeg * Math.PI) / 180;
+			// いまの側と反対のストッパーへ。向きは「0 をまたぐ側」。
+			const target = angle >= 0 ? -limit : limit;
+			part.body.setAngvel({ x: 0, y: Math.sign(target) * 10, z: 0 }, true);
+		}
+	}
+
+	/** 玉が羽根に当たった。少し待ってから反対側へ振る（連打では 1 回）。 */
+	private armShishiFlip(index: number, speed: number): void {
+		const part = this.shishi[index];
+		if (!part || part.cooldown > 0) return;
+		if (speed < 0.5) return;
+		// 玉が羽根から離れてから振り切る（当たった瞬間に動くと、玉が
+		// 弾かれずに羽根と一緒に流れてしまう）。
+		part.flipTimer = 0.35;
+		part.cooldown = 0.8;
+	}
+
+	/** 鹿威しの羽根の角度（rad、逆 T 字が 0）。描画と検証用。 */
+	shishiStates(): Array<{ id: string; angle: number; limit: number }> {
+		return this.shishi.map((entry) => {
+			const q = entry.body.rotation();
+			// y 軸まわりの回転だけなので quaternion から直接取り出す。
+			const angle = 2 * Math.atan2(q.y, q.w);
+			return {
+				id: entry.spec.id,
+				angle: Number.isFinite(angle) ? angle : 0,
+				limit: (entry.spec.limitDeg * Math.PI) / 180
+			};
+		});
 	}
 
 	/** いまレーンの中にいる玉（描画と検証用）。 */
@@ -1185,6 +1309,7 @@ export class StagePhysics {
 			this.capture(FIXED_STEP);
 			this.flushPendingLids(FIXED_STEP);
 			this.updateLaneGroups();
+			this.updateShishi(FIXED_STEP);
 			this.settlePockets();
 			this.watchReturn(FIXED_STEP);
 			this.flushPendingRestore();
@@ -1395,7 +1520,7 @@ export class StagePhysics {
 		}
 
 		this.events.drainCollisionEvents((h1, h2, started) => {
-			if (!started || !report) return;
+			if (!started) return;
 			const t1 = this.tags.get(h1);
 			const t2 = this.tags.get(h2);
 			if (!t1 || !t2) return;
@@ -1408,6 +1533,12 @@ export class StagePhysics {
 			const v = prev.get(entry.id);
 			if (!v) return;
 			const speed = Math.hypot(v.x, v.y, v.z);
+
+			// 鹿威しは音の有無にかかわらず、当たった玉で切り替える。
+			if (other.kind === 'shishi') {
+				this.armShishiFlip(other.index, speed);
+			}
+			if (!report) return;
 			const p = entry.body.translation();
 
 			if (other.kind === 'ball') {

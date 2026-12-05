@@ -14,6 +14,7 @@ import {
 	type HoleSpec,
 	type NailSpec,
 	type PocketSpec,
+	type ShishiSpec,
 	type StageDefinition,
 	type Vec2
 } from './types';
@@ -154,6 +155,57 @@ export function nailRow(options: {
 	return nails;
 }
 
+/** 鹿威しの羽根の色（パステルのプラスチック）。 */
+export const SHISHI_TINTS = ['#f08fab', '#8cc9ec', '#9fdcb4', '#f3d383', '#bda8e8'] as const;
+
+/**
+ * 鹿威しを置く。T 字の羽根と、傾きを止める 2 本のストッパー釘をセットで返す。
+ *
+ * 羽根は根元（`x`, `z`）の釘を軸に、板に垂直な軸まわりで左右 45° まで傾く。
+ * ストッパーは羽根の先端が振れる弧の上、前側（z が大きい側）に置く。
+ * 戻り値はそのまま `shishi: [part]` と `nails: [...nails]` に入れる。
+ */
+export function shishiOdoshi(options: {
+	id: string;
+	x: number;
+	z: number;
+	tint?: string;
+	width?: number;
+	limitDeg?: number;
+	height?: number;
+}): { shishi: ShishiSpec; nails: NailSpec[] } {
+	const width = options.width ?? 0.56;
+	const limitDeg = options.limitDeg ?? 45;
+	const thickness = 0.05;
+	// T 字の高さは釘（0.2）くらい。横棒は玉の中心の高さに来るように低く置く。
+	const height = options.height ?? 0.14;
+	const barHeight = 0.14;
+	const half = width / 2;
+	const limit = (limitDeg * Math.PI) / 180;
+	// 羽根の先端が振れる弧の、外側へ少し離した位置。ナイフエッジで止めず、
+	// 玉が通れる幅（玉の直径 0.16）を残す。
+	const reach = half + NAIL_RADIUS + thickness / 2 + 0.03;
+	const stopperX = Math.cos(limit) * reach;
+	const stopperZ = Math.sin(limit) * reach;
+	return {
+		shishi: {
+			id: options.id,
+			x: options.x,
+			z: options.z,
+			width,
+			height,
+			thickness,
+			barHeight,
+			limitDeg,
+			tint: options.tint ?? SHISHI_TINTS[0]
+		},
+		nails: [
+			{ x: options.x + stopperX, z: options.z + stopperZ, id: `${options.id}-stop-right` },
+			{ x: options.x - stopperX, z: options.z + stopperZ, id: `${options.id}-stop-left` }
+		]
+	};
+}
+
 /** 穴の口を挟む 2 本の釘（ゲート）。 */
 export function gatePair(options: {
 	idPrefix: string;
@@ -232,7 +284,8 @@ export function defineStage(stage: StageDefinition): StageDefinition {
 		},
 		nails: stage.nails.map((nail, index) => ({ ...nail, id: nail.id ?? `nail-${index}` })),
 		bumpers: stage.bumpers.map((bumper) => ({ ...bumper, points: bumper.points.map((p) => ({ ...p })) })),
-		guides: stage.guides ?? []
+		guides: stage.guides ?? [],
+		shishi: stage.shishi ?? []
 	};
 
 	// ポケットの合計幅が「ポケットの列が占める幅」と食い違っていたら、
