@@ -75,9 +75,11 @@ heartbeat は2秒ごとで、frame progress が更新されない状態が8秒�
 非表示と初期化中も受付を閉じます。
 表示復帰後は同じ世代の期限内未確認投を照合します。
 
-`createScreenRelay()` は `pause()`、`ready(callback)`、`frame()`、`dispose()` を公開します。
+`createScreenRelay()` は `suspend()`、`pause()`、`ready(callback)`、`frame()`、`dispose()` を公開します。
+カルーセルは移動開始時に `suspend()` で受付を止め、全埋め通知の保存応答（または60秒の再送期限）を待ってから世代を終了します。
+通知 HTTP は3秒で取消し、同じ operation ID で再送します。
 `startStage()` は runtime の破棄前に `pause()`、新 runtime の作成後に `ready()` を呼びます。
-#59 の物理世界再作成も同じ順序で接続します。
+#59 のカルーセルによる物理世界再作成も同じ順序で接続しています。
 終了した世代のローカル送信待ちを捨て、未確認投を次のステージへ移しません。
 別の運営画面が登録すると旧 screen の接続を閉じ、旧世代の heartbeat と ACK を拒否します。
 
