@@ -188,6 +188,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		clearing = true;
 		reportedEscape = false;
 		physics.releaseHoles();
+		scene.setHoleBottomsVisible(physics.holeCupsEnabled());
 		message = '全埋め！ 玉が盤の下へ抜けています';
 		push();
 	}
@@ -195,6 +196,8 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 	function finishClear(): void {
 		if (!clearing) return;
 		clearing = false;
+		physics.restoreHoles();
+		scene.setHoleBottomsVisible(physics.holeCupsEnabled());
 		round = releaseCleared(round, stage.rules.likesPerHole);
 		message = `いいね！ +${round.lastAward}`;
 		push();
@@ -234,6 +237,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		physics.step(dt);
 		physics.prune();
 		if (clearing && physics.clearComplete()) finishClear();
+		scene.setHoleBottomsVisible(physics.holeCupsEnabled());
 		scene.sync(physics.balls());
 		scene.render(dt);
 		frame = requestAnimationFrame(loop);
