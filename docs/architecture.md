@@ -50,8 +50,11 @@ src/
 │   │   ├── data/      端末識別IDと玉IDの対応の記録
 │   │   └── hub/       SSE の購読・配信と投球状態の管理
 │   ├── screen/
-│   │   ├── physics/   Rapier の world、固定ステップ
-│   │   └── render/    Three.js の scene、camera、盤面
+│   │   ├── rules.ts    ラウンドのルール（穴埋め・全埋め・ポケット・手持ち）
+│   │   ├── stages/     ステージ定義と部品ビルダー、登録リスト STAGES
+│   │   ├── stage/      新仕様の盤（物理・描画・実行）
+│   │   ├── physics/   Rapier の world、固定ステップ（16:9 固定盤の旧盤）
+│   │   └── render/    Three.js の scene、camera、盤面（旧盤）
 │   └── phone/
 │       ├── launcher/  ばね・チャージと Canvas 2D
 │       └── net/       投球送信と投球状態の確認
@@ -60,6 +63,10 @@ src/
     ├── phone/         来場者の発射台
     └── api/           発射・SSE・生成確認・スクリーンの準備通知
 ```
+
+- `/screen` は `screen/stages` の `STAGES` だけを読み、ステージを切り替えるたびに `screen/stage/runtime.ts` の実行を作り直す（盤面・穴・物理がまとめて初期化される）。ステージの増やし方は [screen-stages.md](screen-stages.md)。
+- `screen/rules.ts` は物理も描画も知らない純関数で、`bun test` がブラウザなしに検証する。
+- `screen/physics` と `screen/render` は 16:9 固定盤（Issue #12〜#18）の実装で、いまも `/api/stream` を受けない盤面の参考とテストに残している。
 
 - `shared/` はブラウザとサーバーで共通に使える型と検証を置く。
 - `server/` は `screen/` や `phone/` の描画・入力モジュールに依存しない。スマホとスクリーンのモジュールも互いを直接参照しない。

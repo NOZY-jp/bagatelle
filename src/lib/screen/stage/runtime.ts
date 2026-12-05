@@ -1,0 +1,231 @@
+/**
+ * `/screen` の 1 ステージぶんの実行。
+ *
+ * 物理（stage/physics）・ルール（rules）・描画（stage/scene）・音（/lab の
+ * 実録音）をつなぎ、画面が読む状態を押し出す。ステージを切り替えるときは
+ * この実行を捨てて作り直す（盤面・穴・物理がまとめて初期化される）。
+ */
+import { MarbleAudio } from '../../lab/marble/audio';
+import { CorinthAudio } from '../../lab/sound/audio';
+import {
+	createRound,
+	captureBall,
+	filledCount,
+	releaseCleared,
+	notePayout,
+	createStock,
+	spendBall,
+	grantBalls,
+	type RoundState
+} from '../rules';
+import type { StageDefinition } from '../stages/types';
+import { STUCK_CENTER_Y, StagePhysics } from './physics';
+import { createStageScene, type StageScene } from './scene';
+
+export type ScreenState = {
+	stageId: string;
+	stageName: string;
+	phase: RoundState['phase'];
+	filled: number;
+	holes: number;
+	likes: number;
+	lastAward: number;
+	rounds: number;
+	/** 画面単体で試すときの手持ち（実際の残数はサーバーが持つ）。 */
+	stock: number;
+	ballsOnBoard: number;
+	lastPayout: number | null;
+	message: string;
+};
+
+export type StageRuntime = {
+	/** 発射台から撃つ。撃てないときは false。 */
+	launch(power?: number, aim?: number): boolean;
+	/** 盤面の好きな位置に玉を落とす（クリック・検証用）。 */
+	drop(x: number, z: number, vx?: number, vz?: number): void;
+	/** 穴の真上に玉を落とす（穴埋めの検証用）。 */
+	dropIntoHole(index: number): void;
+	/** 全埋めの演出が終わるのを待たずに加算まで進める（検証用）。 */
+	finishClear(): void;
+	/** 画面の大きさが変わったとき（カメラを寄せ直す）。 */
+	resize(viewport: { width: number; height: number }): void;
+	setMuted(muted: boolean): void;
+	state(): ScreenState;
+	dispose(): void;
+};
+
+export type RuntimeOptions = {
+	canvas: HTMLCanvasElement;
+	stage: StageDefinition;
+	viewport: { width: number; height: number };
+	/** 切り替え前のいいね！総数（盤面全体の総数なので持ち越す）。 */
+	initialLikes?: number;
+	onState?: (state: ScreenState) => void;
+};
+
+export async function createStageRuntime(options: RuntimeOptions): Promise<StageRuntime> {
+	const { canvas, stage } = options;
+	const viewport = options.viewport;
+
+	let round = createRound(stage);
+	if (options.initialLikes) round = { ...round, likes: options.initialLikes };
+	const stock = createStock(stage.rules);
+	let message = 'クリックで玉を落とす / Space 長押しで発射';
+	let lastPayout: number | null = null;
+
+	const scene: StageScene = createStageScene(canvas, stage, viewport);
+	const marbleAudio = new MarbleAudio();
+	const boardAudio = new CorinthAudio({ volume: 0.8 });
+
+	const physics = await StagePhysics.create({
+		stage,
+		onImpact: (impact) => {
+			switch (impact.surface) {
+				case 'glass':
+					marbleAudio.impact(impact.speed, 0.08, `g:${impact.ball}`);
+					break;
+				case 'nail':
+					boardAudio.hit('nail', impact.speed, `n:${impact.ball}:${impact.x.toFixed(2)}`, 0.08);
+					break;
+				case 'rubber':
+					boardAudio.hit('wood', impact.speed * 1.1, `r:${impact.ball}`, 0.08);
+					break;
+				case 'wood':
+					boardAudio.hit('wood', impact.speed, `w:${impact.ball}`, 0.08);
+					break;
+			}
+		},
+		onCapture: (_ball, hole) => {
+			const result = captureBall(round, _ball, hole);
+			if (!result.captured) return;
+			round = result.state;
+			if (result.cleared) {
+				message = `全埋め！ ${round.holes.length} いいね！`;
+				startClear();
+			} else {
+				message = `穴にハマった（${filledCount(round)} / ${round.holes.length}）`;
+			}
+			push();
+		},
+		onPocket: (_ball, pocket, payout) => {
+			round = notePayout(round, payout);
+			lastPayout = payout;
+			grantBalls(stock, payout);
+			message =
+				payout > 0
+					? `ポケット${pocket + 1} で +${payout} 球`
+					: `ポケット${pocket + 1} はハズレ`;
+			push();
+		}
+	});
+
+	function push(): void {
+		options.onState?.(snapshot());
+	}
+
+	function snapshot(): ScreenState {
+		return {
+			stageId: stage.id,
+			stageName: stage.name,
+			phase: round.phase,
+			filled: filledCount(round),
+			holes: round.holes.length,
+			likes: round.likes,
+			lastAward: round.lastAward,
+			rounds: round.rounds,
+			stock: stock.balls,
+			ballsOnBoard: physics.ballCount(),
+			lastPayout,
+			message
+		};
+	}
+
+	let clearing = false;
+
+	function startClear(): void {
+		if (clearing) return;
+		clearing = true;
+		// ハマった玉の位置を控えてから、物理の玉を裏へ落とす。
+		const positions = stage.holes.map((hole) => ({ x: hole.x, z: hole.z }));
+		scene.celebrate(positions, () => {
+			finishClear();
+		});
+		physics.releaseHoles();
+		push();
+	}
+
+	function finishClear(): void {
+		if (!clearing) return;
+		clearing = false;
+		round = releaseCleared(round, stage.rules.likesPerHole);
+		message = `いいね！ +${round.lastAward}`;
+		push();
+	}
+
+	function launch(power = 0.8, aim = 0): boolean {
+		marbleAudio.unlock();
+		boardAudio.unlock();
+		if (!spendBall(stock)) {
+			message = '手持ちの玉がありません';
+			push();
+			return false;
+		}
+		physics.launch(power, aim);
+		push();
+		return true;
+	}
+
+	function drop(x: number, z: number, vx = 0, vz = 0): void {
+		marbleAudio.unlock();
+		boardAudio.unlock();
+		physics.addBall(x, z, vx, vz);
+		push();
+	}
+
+	function dropIntoHole(index: number): void {
+		const hole = stage.holes[index];
+		if (!hole) return;
+		physics.addBall(hole.x, hole.z, 0, 0.4);
+	}
+
+	let frame = 0;
+	let last = performance.now();
+	const loop = (now: number) => {
+		const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+		last = now;
+		physics.step(dt);
+		physics.prune();
+		scene.sync(physics.balls());
+		scene.render(dt);
+		frame = requestAnimationFrame(loop);
+	};
+	frame = requestAnimationFrame(loop);
+	push();
+
+	// 動作確認用のフック（ステージの当たり判定・カメラを外から見る）。
+	(window as unknown as { __bagatelleStageScene?: StageScene }).__bagatelleStageScene = scene;
+
+	return {
+		launch,
+		drop,
+		dropIntoHole,
+		finishClear,
+		resize(next) {
+			scene.resize(next);
+		},
+		setMuted(muted: boolean) {
+			marbleAudio.setMuted(muted);
+			boardAudio.setMuted(muted);
+		},
+		state: snapshot,
+		dispose() {
+			cancelAnimationFrame(frame);
+			physics.dispose();
+			scene.dispose();
+			marbleAudio.dispose();
+			boardAudio.dispose();
+		}
+	};
+}
+
+export { STUCK_CENTER_Y };
