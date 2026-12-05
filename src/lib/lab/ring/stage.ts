@@ -249,21 +249,19 @@ export function ringDropShot(
 		return { x: 0, z: -1.2, vx: 0, vz: 1.5 };
 	}
 	const layout = hangingRingLayout(target);
-	const minNailClear = BALL_RADIUS + NAIL_RADIUS + 0.025;
-	const shoulderDx = Math.min(
-		layout.outerRadius * 0.92,
-		Math.max(layout.outerRadius * 0.72, minNailClear)
-	);
-	const startZ = Math.max(stage.board.backZ + 0.35, target.z - 0.42);
+	const slopeRad = ((stage.board.slopeDeg ?? DEFAULT_SLOPE_DEG) * Math.PI) / 180;
+	const gz = 9.81 * Math.sin(slopeRad);
+	// 支点釘を通過する瞬間に確実にクリアできる横オフセット。
+	const nailSafeX = BALL_RADIUS + NAIL_RADIUS + 0.04;
+	const startZ = Math.max(stage.board.backZ + 0.35, target.z - 0.38);
+	const vz = 1.65;
+	const travelTime = (dz: number) => {
+		if (dz <= 0) return 0;
+		return gz > 1e-4 ? (-vz + Math.sqrt(vz * vz + 2 * gz * dz)) / gz : dz / vz;
+	};
 
-	if (offset === 'left') {
-		return { x: target.x - shoulderDx, z: startZ, vx: 0.08, vz: 1.65 };
-	}
-	if (offset === 'right') {
-		return { x: target.x + shoulderDx, z: startZ, vx: -0.08, vz: 1.65 };
-	}
-	// 中央ドロップ: 糸の長さに余裕があれば釘の下からリング天頂へ、短ければ釘の脇から中央寄りへ。
-	if (layout.stringLength >= BALL_DIAMETER + 0.08) {
+	if (offset === 'center' && layout.stringLength >= BALL_DIAMETER + NAIL_RADIUS + 0.04) {
+		// 糸が十分長いときは支点釘のすぐ下流からリング天頂へ落とす。
 		return {
 			x: target.x + 0.02,
 			z: target.z + NAIL_RADIUS + BALL_RADIUS + 0.025,
@@ -271,5 +269,21 @@ export function ringDropShot(
 			vz: 1.75
 		};
 	}
-	return { x: target.x + minNailClear * 0.55, z: startZ, vx: -0.05, vz: 1.7 };
+
+	const sign = offset === 'left' ? -1 : 1;
+	// リング上側（中心より外半径の 0.6 倍手前）付近の横狙い位置。
+	const hitZ = target.z + layout.stringLength + layout.outerRadius * 0.45;
+	const tNail = travelTime(target.z - startZ);
+	const tHit = travelTime(hitZ - startZ);
+	const hitOffset =
+		offset === 'center'
+			? Math.min(layout.outerRadius * 0.28, 0.045)
+			: Math.min(layout.outerRadius * 0.72, Math.max(layout.outerRadius * 0.48, 0.075));
+	const xAtNail = target.x + sign * Math.max(nailSafeX, hitOffset + 0.02);
+	const xAtHit = target.x + sign * hitOffset;
+	const dtSeg = Math.max(0.05, tHit - tNail);
+	const vx = Math.max(-1.4, Math.min(1.4, (xAtHit - xAtNail) / dtSeg));
+	const maxX = stage.board.innerHalfX - BALL_RADIUS - 0.06;
+	const x = Math.max(-maxX, Math.min(maxX, xAtNail - vx * tNail));
+	return { x, z: startZ, vx, vz };
 }

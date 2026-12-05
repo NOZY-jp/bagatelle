@@ -33,6 +33,8 @@
 	let tautness = $state(1);
 	let ballsOnBoard = $state(0);
 	let autoDrop = $state(false);
+	let aimX = $state(0);
+	let aimZ = $state(-1.2);
 
 	let runtime: StageRuntime | null = null;
 	let currentStage: StageDefinition = buildRingLabStage(DEFAULT_RING_LAB_CONFIG);
@@ -223,7 +225,21 @@
 		if (!runtime) return;
 		const point = runtime.boardPointAt(event.clientX, event.clientY);
 		if (!point) return;
+		aimX = point.x;
+		aimZ = point.z;
 		runtime.drop(point.x, point.z, 0, 0.35);
+	}
+
+	function nudgeAim(dx: number, dz: number) {
+		const maxX = Math.max(0.2, currentStage.board.innerHalfX - 0.25);
+		const minZ = currentStage.board.backZ + 0.4;
+		const maxZ = currentStage.board.frontZ - 0.35;
+		aimX = Math.max(-maxX, Math.min(maxX, +(aimX + dx).toFixed(2)));
+		aimZ = Math.max(minZ, Math.min(maxZ, +(aimZ + dz).toFixed(2)));
+	}
+
+	function dropAtAim() {
+		runtime?.drop(aimX, aimZ, 0, 0.35);
 	}
 
 	function telemetryTarget(rings: HangingRingState[]): HangingRingState | null {
@@ -278,7 +294,22 @@
 			else if (key === 't') toggleAutoDrop();
 			else if (key === 'r') resetBoard();
 			else if (key === 'm') toggleMute();
-			else if (event.code === 'Space' && !onInteractive) {
+			else if (!onInteractive && event.key === 'ArrowLeft') {
+				event.preventDefault();
+				nudgeAim(-0.12, 0);
+			} else if (!onInteractive && event.key === 'ArrowRight') {
+				event.preventDefault();
+				nudgeAim(0.12, 0);
+			} else if (!onInteractive && event.key === 'ArrowUp') {
+				event.preventDefault();
+				nudgeAim(0, -0.12);
+			} else if (!onInteractive && event.key === 'ArrowDown') {
+				event.preventDefault();
+				nudgeAim(0, 0.12);
+			} else if (!onInteractive && event.key === 'Enter') {
+				event.preventDefault();
+				dropAtAim();
+			} else if (event.code === 'Space' && !onInteractive) {
 				event.preventDefault();
 				launchLane();
 			}
@@ -309,9 +340,14 @@
 </svelte:head>
 
 <div class="stage" class:ready bind:this={host}>
-	<!-- svelte-ignore a11y_click_events_have_key_events -->
-	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<canvas class="canvas" bind:this={canvas} onclick={onBoardClick}></canvas>
+	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+	<canvas
+		class="canvas"
+		bind:this={canvas}
+		tabindex="0"
+		aria-label="吊りリング検証盤（クリック、または矢印キーで位置を調整し Enter で任意座標へ玉を投入）"
+		onclick={onBoardClick}
+	></canvas>
 	<div class="vignette" aria-hidden="true"></div>
 
 	<div class="ui">
@@ -352,7 +388,9 @@
 
 			<div class="hint">
 				<span class="dot" aria-hidden="true"></span>
-				<span class="hint-text">盤面クリックで任意ドロップ / 盤上 {ballsOnBoard} 球</span>
+				<span class="hint-text">
+					クリック / 矢印+Enter（{aimX.toFixed(2)}, {aimZ.toFixed(2)}）で投入 / 盤上 {ballsOnBoard} 球
+				</span>
 				<button class="btn compact" type="button" onclick={toggleMute} aria-pressed={muted}>
 					{muted ? '音を出す' : '消音'} <kbd>M</kbd>
 				</button>

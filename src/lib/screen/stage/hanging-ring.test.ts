@@ -74,6 +74,7 @@ describe('吊りリング障害物の寸法とビルダー（Issue #53）', () =
 
 	test('非有限値・盤面スケール超過・正でない質量は RangeError で拒否し、厚みと初期角は安全範囲へ収める', () => {
 		expect(() => hangingRingLayout({ id: 'bad-x', x: Number.NaN, z: 0, radius: 0.2 })).toThrow(RangeError);
+		expect(() => hangingRingLayout({ id: 'huge-x', x: 1e40, z: 0, radius: 0.2 })).toThrow(RangeError);
 		expect(() => hangingRingLayout({ id: 'bad-r', x: 0, z: 0, radius: Number.POSITIVE_INFINITY })).toThrow(
 			RangeError
 		);
@@ -123,6 +124,18 @@ describe('吊りリング障害物の寸法とビルダー（Issue #53）', () =
 		expect(keepClear(-0.71879, -0.37566, zones)).toBe(false);
 		// 十分離れた位置は置ける。
 		expect(keepClear(1.1, -1.2, zones)).toBe(true);
+
+		// 長い糸でも静止リングの肉厚内（中心から半径内）や先端の弧に隙間ができない。
+		const longRing = hangingRing({ id: 'long-ring', x: 0, z: -1.6, radius: 0.11, stringLength: 3 });
+		const longZones = hangingRingZone(longRing, maxSwing);
+		expect(keepClear(0, 1.61, longZones)).toBe(false);
+		const longLayout = hangingRingLayout(longRing);
+		for (let i = 0; i <= 40; i++) {
+			const a = -maxSwing + (i / 40) * maxSwing * 2;
+			const px = longRing.x + Math.sin(a) * longLayout.pendulumLength;
+			const pz = longRing.z + Math.cos(a) * longLayout.pendulumLength;
+			expect(keepClear(px, pz, longZones)).toBe(false);
+		}
 	});
 
 	test('defineStage は hangingRings を正規化し、未指定ステージには付け足さない', () => {

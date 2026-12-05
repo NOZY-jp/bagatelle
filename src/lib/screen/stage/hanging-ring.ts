@@ -14,6 +14,8 @@ export const RING_BOARD_CLEARANCE = 0.004;
 export const DEFAULT_RING_RADIUS = 0.21;
 /** リング外半径の安全下限（外径 0.22 > 玉の直径 0.16）。 */
 export const MIN_RING_RADIUS = 0.11;
+/** 支点座標の上限（Rapier の Float32 でも有限かつ盤面スケール内に収める）。 */
+export const MAX_RING_COORD = 1e4;
 /** リング外半径の上限（盤面スケール内の有限保証）。 */
 export const MAX_RING_RADIUS = 1.5;
 /** リングの高さ方向の厚みの既定値（玉の直径 0.16 に一致）。 */
@@ -140,8 +142,17 @@ export function wrapAngle(angle: number): number {
 
 /** 同じ寸法と面取りから、見た目と中空リングの当たり判定を作る。 */
 export function hangingRingLayout(spec: HangingRingSpec): HangingRingLayout {
-	if (!Number.isFinite(spec.x) || !Number.isFinite(spec.z)) {
-		throw new RangeError(`吊りリングの釘座標は有限値にしてください (${spec.id})`);
+	if (
+		!Number.isFinite(spec.x) ||
+		!Number.isFinite(spec.z) ||
+		!Number.isFinite(Math.fround(spec.x)) ||
+		!Number.isFinite(Math.fround(spec.z)) ||
+		Math.abs(spec.x) > MAX_RING_COORD ||
+		Math.abs(spec.z) > MAX_RING_COORD
+	) {
+		throw new RangeError(
+			`吊りリングの釘座標は絶対値 ${MAX_RING_COORD} 以下の有限値にしてください (${spec.id})`
+		);
 	}
 	if (!Number.isFinite(spec.radius) || spec.radius > MAX_RING_RADIUS) {
 		throw new RangeError(

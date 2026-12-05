@@ -24,6 +24,7 @@ import {
 	type HoleSpec,
 	type NailSpec,
 	type PocketSpec,
+	type ShishiSpec,
 	type StageDefinition,
 	type Vec2
 } from './types';
@@ -96,7 +97,8 @@ export function bumperZone(bumper: BumperSpec): Zone[] {
  * 吊りリングの支点釘と振り子可動域に釘を置かないための領域。
  *
  * 支点釘の周囲に加え、左右 `maxSwingRad` まで振れたときの両端・途中の弧・
- * 糸が緩んで内側へ寄る範囲までを連続して覆う。
+ * 糸が緩んで内側へ寄る範囲までを連続して覆う。長い糸でも先端の線分間や
+ * 静止中心に隙間が生じないよう、振り子長に応じた偶数分割と弧の膨らみ補正を入れる。
  */
 export function hangingRingZone(ring: HangingRingSpec, maxSwingRad = Math.PI * 0.42): Zone[] {
 	const layout = hangingRingLayout(ring);
@@ -105,15 +107,35 @@ export function hangingRingZone(ring: HangingRingSpec, maxSwingRad = Math.PI * 0
 	const ringClear = layout.outerRadius + NAIL_RADIUS + BALL_RADIUS;
 	const zones: Zone[] = [circleZone(anchor.x, anchor.z, NAIL_RADIUS + BALL_DIAMETER)];
 
-	const steps = Math.max(8, Math.ceil((clampedSwing * 2) / 0.14));
+	if (clampedSwing < 1e-6) {
+		zones.push(segmentZone(anchor, layout.restCenter, ringClear));
+		return zones;
+	}
+
+	// 振り子長に対して隣接線分間の最大隙間が ringClear より十分小さくなる角度刻みを決める。
+	const maxChordHalf = Math.min(0.95, (ringClear * 0.45) / Math.max(1e-4, layout.pendulumLength));
+	const maxStep = Math.min(0.14, 2 * Math.asin(maxChordHalf));
+	let steps = Math.max(8, Math.ceil((clampedSwing * 2) / Math.max(1e-3, maxStep)));
+	// 偶数分割にして真下（angle = 0、静止リング中心）を必ずサンプルに含める。
+	if (steps % 2 === 1) steps += 1;
+
+	const stepAngle = (clampedSwing * 2) / steps;
+	// 弦と円弧の最大差（矢高）を足して、扇形外周の膨らみまで確実に覆う。
+	const sagitta = layout.pendulumLength * (1 - Math.cos(stepAngle / 2));
+	const arcClear = ringClear + sagitta;
+
+	let prevEnd: Vec2 | null = null;
 	for (let i = 0; i <= steps; i++) {
-		const t = i / steps;
-		const angle = -clampedSwing + t * clampedSwing * 2;
+		const angle = -clampedSwing + i * stepAngle;
 		const end = {
 			x: anchor.x + Math.sin(angle) * layout.pendulumLength,
 			z: anchor.z + Math.cos(angle) * layout.pendulumLength
 		};
 		zones.push(segmentZone(anchor, end, ringClear));
+		if (prevEnd) {
+			zones.push(segmentZone(prevEnd, end, arcClear));
+		}
+		prevEnd = end;
 	}
 	return zones;
 }
@@ -234,6 +256,71 @@ export function nailRow(options: {
 	return nails;
 }
 
+/** 鹿威しの羽根の色（パステルのプラスチック）。 */
+export const SHISHI_TINTS = ['#f08fab', '#8cc9ec', '#9fdcb4', '#f3d383', '#bda8e8'] as const;
+
+/**
+ * 鹿威しを置く。逆 T 字の羽根と、回転を止める 2 本のストッパー釘を
+ * セットで返す。
+ *
+ * 羽根は xz 平面（上から見た形）の逆 T 字。根元（`x`, `z`）の釘を
+ * y 軸まわりの回転軸にして、−45°〜+45° で回る。ストッパー釘は横棒の
+ * 端が ±45° で**実際に当たる**位置に置く（端の面と釘の表面が接する距離。
+ * ここを離すと羽根は釘に当たらず、ジョイントのリミットまで回ってしまう）。
+ *
+ * 戻り値はそのまま `shishi: [part]` と `nails: [...nails]` に入れる。
+ */
+export function shishiOdoshi(options: {
+	id: string;
+	x: number;
+	z: number;
+	tint?: string;
+	width?: number;
+	stem?: number;
+	height?: number;
+	limitDeg?: number;
+}): { shishi: ShishiSpec; nails: NailSpec[] } {
+	const width = options.width ?? 0.6;
+	const stem = options.stem ?? 0.32;
+	const limitDeg = options.limitDeg ?? 45;
+	const thickness = 0.05;
+	// 高さは釘（0.2）と同じくらい。
+	const height = options.height ?? 0.2;
+	const half = width / 2;
+	const limit = (limitDeg * Math.PI) / 180;
+	// ストッパー釘は、羽根が ±45° に達したときの**横棒の先の角**が
+	// ちょうど触れる位置に置く。端の面の中心で狙うと、角が先に当たって
+	// 40° ほどで止まる（実測）。角の位置をそのまま使えば 45° で止まる。
+	const cornerRadius = Math.hypot(half, thickness / 2);
+	const outward = (cornerRadius + NAIL_RADIUS - 0.001) / cornerRadius;
+	// 回転方向の**先の角**が ±limit で釘に当たる。角は横棒の端の角なので、
+	// 端の中心で狙うと 5° ほど手前で止まる（実測）。
+	const rot = (x: number, z: number, deg: number) => {
+		const t = (deg * Math.PI) / 180;
+		return { x: x * Math.cos(t) + z * Math.sin(t), z: -x * Math.sin(t) + z * Math.cos(t) };
+	};
+	const left = rot(-half, thickness / 2, limitDeg);
+	const right = rot(half, thickness / 2, -limitDeg);
+	return {
+		shishi: {
+			id: options.id,
+			x: options.x,
+			z: options.z,
+			width,
+			stem,
+			thickness,
+			height,
+			limitDeg,
+			tint: options.tint ?? SHISHI_TINTS[0]
+		},
+		nails: [
+			// +45° で横棒の左下の角が当たる位置と、−45° で右下の角が当たる位置。
+			{ x: options.x + left.x * outward, z: options.z + left.z * outward, id: `${options.id}-stop-left` },
+			{ x: options.x + right.x * outward, z: options.z + right.z * outward, id: `${options.id}-stop-right` }
+		]
+	};
+}
+
 /** 穴の口を挟む 2 本の釘（ゲート）。 */
 export function gatePair(options: {
 	idPrefix: string;
@@ -331,7 +418,8 @@ export function defineStage(stage: StageDefinition): StageDefinition {
 					})
 				}
 			: {}),
-		guides: stage.guides ?? []
+		guides: stage.guides ?? [],
+		shishi: stage.shishi ?? []
 	};
 
 	// ポケットの合計幅が「ポケットの列が占める幅」と食い違っていたら、

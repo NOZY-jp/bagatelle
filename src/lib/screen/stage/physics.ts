@@ -47,6 +47,7 @@ import {
 	NAIL_RADIUS,
 	type HangingRingMaterial,
 	type HangingRingSpec,
+	type ShishiSpec,
 	type StageDefinition,
 	type Vec2
 } from '../stages/types';
@@ -187,6 +188,11 @@ export type StagePhysicsOptions = {
 	onPocket?: (ball: number, pocket: number, payout: number) => void;
 	/** 全埋めで穴から落ちた玉が盤の下へ抜けた瞬間（1 個につき 1 回）。 */
 	onEscape?: (ball: number) => void;
+	/**
+	 * 鹿威しのジョイントリミットを使うか（既定 true）。テストで false に
+	 * すると、羽根が本当にストッパー釘だけで止まるかを確かめられる。
+	 */
+	shishiLimits?: boolean;
 };
 
 /**
@@ -210,6 +216,7 @@ type Tag =
 	| { kind: 'nail'; index: number }
 	| { kind: 'rubber'; index: number }
 	| { kind: 'ring'; index: number; material: HangingRingMaterial }
+	| { kind: 'shishi'; index: number }
 	| { kind: 'ball'; index: number };
 
 type HangingRingEntry = {
@@ -245,6 +252,8 @@ export class StagePhysics {
 	private readonly cups: RAPIER.Collider[] = [];
 	private readonly spinners: RAPIER.RigidBody[] = [];
 	private readonly hangingRings: HangingRingEntry[] = [];
+	/** 1 ステップ内で重複通知を抑えるためのリング接触ペア集合（再利用）。 */
+	private readonly ringHitPairs = new Set<string>();
 	/** 埋まった穴の開口を塞ぐ見えない蓋コライダー（板面と面一）。 */
 	private readonly lids: Array<RAPIER.Collider | null>;
 	/** 同時進入した他球が抜けるまで蓋の設置を待つフラグ。 */
@@ -255,6 +264,12 @@ export class StagePhysics {
 	readonly route: StageLayout;
 	/** 右のレーンと曲げ木アーチの寸法（scene も同じ数字を読む）。 */
 	readonly arch: ArchLayout;
+	/** 鹿威しの羽根（回転軸まわりに ±45° で揺れる）。 */
+	private readonly shishi: Array<{
+		spec: ShishiSpec;
+		body: RAPIER.RigidBody;
+		joint: RAPIER.RevoluteImpulseJoint;
+	}> = [];
 	/** レーンの中にいる玉の id（発射ごとに 1 個まで）。 */
 	private readonly inLane = new Set<number>();
 	/** まだ判定していない、穴の中で揺れている玉の静止タイマー。 */
@@ -263,6 +278,7 @@ export class StagePhysics {
 	private readonly onCapture?: (ball: number, hole: number) => void;
 	private readonly onPocket?: (ball: number, pocket: number, payout: number) => void;
 	private readonly onEscape?: (ball: number) => void;
+	private readonly shishiLimits: boolean;
 	private readonly pocketZ: number;
 	private accumulator = 0;
 	private nextId = 1;
@@ -292,6 +308,7 @@ export class StagePhysics {
 		this.onCapture = options.onCapture;
 		this.onPocket = options.onPocket;
 		this.onEscape = options.onEscape;
+		this.shishiLimits = options.shishiLimits !== false;
 		this.filled = options.stage.holes.map(() => false);
 		this.lids = options.stage.holes.map(() => null);
 		this.pendingLids = options.stage.holes.map(() => false);
@@ -606,6 +623,77 @@ export class StagePhysics {
 				);
 				this.tag(collider, { kind: 'rubber', index: i });
 			}
+		}
+
+		// 鹿威し。上から見て逆 T 字の羽根を、根元の釘を y 軸まわりの
+		// 回転軸にして吊る。動力は無い（モーターもバネもタイマーも無し）。
+		//
+		// 羽根は板の上に立った高さ `height`（釘と同じくらい）の壁で、玉は
+		// 縦棒と横棒で作る 90° の V 字ポケットで受ける。玉の重みで羽根が
+		// 回り、横棒を伝って玉が外へ転がり出ると、羽根はそのまま反対側の
+		// ストッパー釘まで回って止まる。羽根は左右対称なので重力の
+		// モーメントは 0 で、次に玉が来るまで倒れた側に留まる。
+		const shishiParts = stage.shishi ?? [];
+		for (let i = 0; i < shishiParts.length; i++) {
+			const part = shishiParts[i];
+			const limit = (part.limitDeg * Math.PI) / 180;
+			const y = BOARD_THICKNESS + part.height / 2;
+			// 最初は片側（+45°）のストッパーに寄りかかった状態から始める。
+			// 0° で始めると、最初の玉が羽根の中央に当たって回らずに止まる。
+			const start = limit;
+			const body = this.world.createRigidBody(
+				RAPIER.RigidBodyDesc.dynamic()
+					.setTranslation(part.x, y, part.z)
+					.setRotation({ x: 0, y: Math.sin(start / 2), z: 0, w: Math.cos(start / 2) })
+					.setLinearDamping(0.4)
+					// 玉が離れたあと、ストッパーで跳ね返らずに止まる減衰。
+					.setAngularDamping(0.6)
+					.setCanSleep(false)
+					.setCcdEnabled(true)
+			);
+			// 横棒（一直線）。0° のとき x 方向。
+			const bar = this.world.createCollider(
+				RAPIER.ColliderDesc.cuboid(part.width / 2, part.height / 2, part.thickness / 2)
+					.setDensity(0.9)
+					.setFriction(0.12)
+					.setRestitution(0.2)
+					.setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
+				body
+			);
+			this.tag(bar, { kind: 'shishi', index: i });
+			// 縦棒（0° のとき -z 方向＝上向き）。横棒とで V 字ポケットを作る。
+			const stem = this.world.createCollider(
+				RAPIER.ColliderDesc.cuboid(
+					part.thickness / 2,
+					part.height / 2,
+					part.stem / 2
+				)
+					.setTranslation(0, 0, -part.stem / 2)
+					.setDensity(0.9)
+					.setFriction(0.12)
+					.setRestitution(0.2),
+				body
+			);
+			this.tag(stem, { kind: 'shishi', index: i });
+
+			// 根元の真鍮釘（見えるのは描画だけ）。ここを y 軸まわりの回転軸に
+			// する。根元に当たり判定は置かない（玉が交点で止まる）。
+			const anchor = this.world.createRigidBody(
+				RAPIER.RigidBodyDesc.fixed().setTranslation(part.x, y, part.z)
+			);
+			const joint = this.world.createImpulseJoint(
+				RAPIER.JointData.revolute({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }),
+				body,
+				anchor,
+				true
+			) as RAPIER.RevoluteImpulseJoint;
+			// リミットはストッパー釘の保険。実際に止めるのは左右の釘。
+			// テストでは `shishiLimits: false` で外し、釘だけで止まることを見る。
+			joint.setLimits(-limit, limit);
+			if (!this.shishiLimits) joint.setLimits(-Math.PI, Math.PI);
+			joint.setContactsEnabled(false);
+
+			this.shishi.push({ spec: part, body, joint });
 		}
 	}
 
@@ -1072,6 +1160,20 @@ export class StagePhysics {
 		}
 	}
 
+	/** 鹿威しの羽根の角度（rad、逆 T 字が 0）。描画と検証用。 */
+	shishiStates(): Array<{ id: string; angle: number; limit: number }> {
+		return this.shishi.map((entry) => {
+			const q = entry.body.rotation();
+			// y 軸まわりの回転だけなので quaternion から直接取り出す。
+			const angle = 2 * Math.atan2(q.y, q.w);
+			return {
+				id: entry.spec.id,
+				angle: Number.isFinite(angle) ? angle : 0,
+				limit: (entry.spec.limitDeg * Math.PI) / 180
+			};
+		});
+	}
+
 	/** いまレーンの中にいる玉（描画と検証用）。 */
 	laneBalls(): LaneBall[] {
 		const out: LaneBall[] = [];
@@ -1463,14 +1565,15 @@ export class StagePhysics {
 			}
 			const subDt = FIXED_STEP / substeps;
 			if (substeps > 1) this.world.timestep = subDt;
-			const ringHitPairs = this.hangingRings.length > 0 ? new Set<string>() : null;
+			const trackRingHits = this.hangingRings.length > 0;
+			if (trackRingHits) this.ringHitPairs.clear();
 			for (let s = 0; s < substeps; s++) {
 				const preStep = this.snapshotImpactVelocities();
 				this.applyHoleAssist(subDt);
 				this.updateHangingRings(subDt);
 				this.world.step(this.events);
 				this.clampHangingRingGeometry();
-				this.drainImpacts(preStep, ringHitPairs);
+				this.drainImpacts(preStep, trackRingHits ? this.ringHitPairs : null);
 			}
 			if (substeps > 1) this.world.timestep = FIXED_STEP;
 
@@ -1676,12 +1779,12 @@ export class StagePhysics {
 		}
 	}
 
-	/** 衝突音判定のため、ステップ直前の玉・リング速度を控える。 */
+	/** 衝突音判定のため、リングが存在するときだけステップ直前の玉・リング速度を控える。 */
 	private snapshotImpactVelocities(): {
 		balls: Map<number, { x: number; y: number; z: number }>;
-		rings: Array<{ x: number; y: number; z: number }>;
+		rings: Array<{ x: number; y: number; z: number; vx: number; vy: number; vz: number; wy: number }>;
 	} | null {
-		if (!this.onImpact) return null;
+		if (!this.onImpact || this.hangingRings.length === 0) return null;
 		const balls = new Map<number, { x: number; y: number; z: number }>();
 		for (const entry of this.entries) {
 			if (entry.gone || !entry.body.isValid()) continue;
@@ -1689,17 +1792,19 @@ export class StagePhysics {
 			balls.set(entry.id, { x: v.x, y: v.y, z: v.z });
 		}
 		const rings = this.hangingRings.map(({ ringBody }) => {
+			const pos = ringBody.translation();
 			const v = ringBody.linvel();
-			return { x: v.x, y: v.y, z: v.z };
+			const av = ringBody.angvel();
+			return { x: pos.x, y: pos.y, z: pos.z, vx: v.x, vy: v.y, vz: v.z, wy: av.y };
 		});
 		return { balls, rings };
 	}
 
-	/** 音のための接触。玉の速さ（リングは相対速度）がしきい値を超えたときだけ返す。 */
+	/** 音のための接触。玉の速さ（リングは接触点の相対速度）がしきい値を超えたときだけ返す。 */
 	private drainImpacts(
 		preStep: {
 			balls: Map<number, { x: number; y: number; z: number }>;
-			rings: Array<{ x: number; y: number; z: number }>;
+			rings: Array<{ x: number; y: number; z: number; vx: number; vy: number; vz: number; wy: number }>;
 		} | null,
 		ringHitPairs: Set<string> | null
 	): void {
@@ -1714,7 +1819,7 @@ export class StagePhysics {
 		}
 
 		this.events.drainCollisionEvents((h1, h2, started) => {
-			if (!started || !report) return;
+			if (!started) return;
 			const t1 = this.tags.get(h1);
 			const t2 = this.tags.get(h2);
 			if (!t1 || !t2) return;
@@ -1727,6 +1832,7 @@ export class StagePhysics {
 			const v = postBalls.get(entry.id);
 			if (!v) return;
 			const speed = Math.hypot(v.x, v.y, v.z);
+			if (!report) return;
 			const p = entry.body.translation();
 
 			if (other.kind === 'ball') {
@@ -1744,14 +1850,27 @@ export class StagePhysics {
 			} else if (other.kind === 'ring') {
 				// 24 分割コライダーの複数セグメント同時接触を 1 ステップ 1 通知にまとめる。
 				const pairKey = `${entry.id}:${other.index}`;
-				if (ringHitPairs) {
-					if (ringHitPairs.has(pairKey)) return;
-				}
+				if (ringHitPairs?.has(pairKey)) return;
 				const bv = preStep?.balls.get(entry.id) ?? v;
-				const rv = preStep?.rings[other.index] ?? { x: 0, y: 0, z: 0 };
-				const relSpeed = Math.hypot(bv.x - rv.x, bv.y - rv.y, bv.z - rv.z);
-				const effectiveSpeed = Math.max(relSpeed, speed);
-				if (effectiveSpeed < 0.5) return;
+				const ring = preStep?.rings[other.index];
+				// 玉の位置におけるリング側の表面速度 v_ring + ω × r との法線方向相対速度で判定する。
+				let rvx = 0;
+				let rvz = 0;
+				let nx = 0;
+				let nz = 1;
+				if (ring) {
+					const rx = p.x - ring.x;
+					const rz = p.z - ring.z;
+					const rLen = Math.hypot(rx, rz);
+					if (rLen > 1e-5) {
+						nx = rx / rLen;
+						nz = rz / rLen;
+					}
+					rvx = ring.vx + ring.wy * rz;
+					rvz = ring.vz - ring.wy * rx;
+				}
+				const relNormal = Math.abs((bv.x - rvx) * nx + (bv.z - rvz) * nz);
+				if (relNormal < 0.5) return;
 				ringHitPairs?.add(pairKey);
 				const surface: ImpactSurface =
 					other.material === 'brass'
@@ -1759,7 +1878,7 @@ export class StagePhysics {
 						: other.material === 'resin'
 							? 'plastic'
 							: 'wood';
-				report({ surface, speed: effectiveSpeed, ball: entry.id, x: p.x, z: p.z });
+				report({ surface, speed: relNormal, ball: entry.id, x: p.x, z: p.z });
 			} else {
 				if (speed < 1.1) return;
 				report({ surface: 'wood', speed, ball: entry.id, x: p.x, z: p.z });

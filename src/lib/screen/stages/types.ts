@@ -63,6 +63,39 @@ export type BumperSpec = {
 	points: Vec2[];
 };
 
+/**
+ * 鹿威し（ししおどし）。板の上に置いた、上から見て逆 T 字の羽根。
+ *
+ * 羽根は xz 平面上の逆 T 字（一直線の横棒と、その中央から上向き -z へ
+ * 直角に伸びる縦棒）。高さは釘と同じくらいで、根元（交点）に刺した釘を
+ * y 軸まわりの回転軸にして自由に回る。動力は無く、玉の重みと衝突だけで
+ * 左右のストッパー釘のあいだを行き来する。
+ *
+ * 0° は縦棒が上向き（-z）の状態。羽根は -45°〜+45° で、左右下の
+ * ストッパー釘に横棒の端が当たって止まる。玉は縦棒と横棒で作る 90° の
+ * V 字ポケットで受け、重みで羽根が回ると横棒を伝って外へ転がり出る。
+ * 羽根は倒れた側のストッパーに留まるので、次の玉は反対側の V 字に入り、
+ * 左右交互に振り分けられる。
+ */
+export type ShishiSpec = {
+	id: string;
+	/** 回転軸（横棒と縦棒の交点）の板面座標。 */
+	x: number;
+	z: number;
+	/** 横棒の全長。 */
+	width: number;
+	/** 縦棒の長さ（0° のとき上向き -z へ伸びる）。 */
+	stem: number;
+	/** 羽根の板に平行な厚み。 */
+	thickness: number;
+	/** 羽根の高さ（板からの高さ。釘と同じくらい）。 */
+	height: number;
+	/** 回転の上限（度）。45 で左右 45°。 */
+	limitDeg: number;
+	/** 羽根の色（パステルのプラスチック）。 */
+	tint: string;
+};
+
 /** 真鍮釘を軸に、ビー玉の衝突で回る風車。x / z は軸の位置。 */
 export type SpinnerSpec = Vec2 & {
 	id: string;
@@ -168,4 +201,6 @@ export type StageDefinition = {
 	spinners?: SpinnerSpec[];
 	hangingRings?: HangingRingSpec[];
 	guides: GuideSpec[];
+	/** 鹿威し。省略時は無し（既存ステージはそのまま動く）。 */
+	shishi?: ShishiSpec[];
 };

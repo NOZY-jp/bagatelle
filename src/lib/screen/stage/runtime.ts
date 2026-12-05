@@ -262,6 +262,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		if (clearing && physics.clearComplete()) finishClear();
 		activeScene.setHoleBottomsVisible(physics.holeCupsEnabled());
 		activeScene.sync(physics.balls(), physics.spinnerAngles(), physics.hangingRingStates());
+		activeScene.setShishiAngles(physics.shishiStates());
 		activeScene.render(dt);
 		frame = requestAnimationFrame(loop);
 	};
@@ -291,6 +292,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 			activeScene.setCharge(0);
 			activeScene.setHoleBottomsVisible(physics.holeCupsEnabled());
 			activeScene.sync(physics.balls(), physics.spinnerAngles(), physics.hangingRingStates());
+			activeScene.setShishiAngles(physics.shishiStates());
 			round = createRound(stage);
 			if (options.initialLikes) round = { ...round, likes: options.initialLikes };
 			stock.balls = stage.rules.initialBalls;
