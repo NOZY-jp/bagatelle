@@ -39,6 +39,8 @@ export type StageScene = {
 	sync(balls: StageBall[], spinnerAngles: readonly number[]): void;
 	/** 発射の溜め（0..1）。レーンの中の玉のあたりが光る。 */
 	setCharge(value: number): void;
+	/** 鹿威しの羽根を物理の角度に合わせる（rad、逆 T 字が 0）。 */
+	setShishiAngles(states: Array<{ id: string; angle: number }>): void;
 	/** 穴の暗い底の表示を物理の受け皿状態と同期する（全埋め解除中は非表示）。 */
 	setHoleBottomsVisible(visible: boolean): void;
 	/** 切り替え時のリセット（描いている玉を消す）。 */
@@ -617,6 +619,72 @@ export function createStageScene(
 		disposables.push(bumpers);
 	}
 
+	// ---- 鹿威し -------------------------------------------------------------
+	//
+	// パステルカラーのプラスチック。上から見て逆 T 字で、板の上に釘と同じ
+	// 高さで立つ。根元の真鍮釘が y 軸まわりの回転軸。物理は
+	// `stage/physics.ts` の回転ジョイントが持ち、ここは `setShishiAngles`
+	// で角度を写すだけ（動力は無い）。
+	const shishiViews = new Map<string, { group: THREE.Group; pivot: THREE.Group }>();
+	for (const part of stage.shishi ?? []) {
+		const body = new THREE.Group();
+		body.position.set(part.x, BOARD_THICKNESS, part.z);
+		const pivot = new THREE.Group();
+		body.add(pivot);
+
+		const tint = new THREE.Color(part.tint);
+		const plasticMat = new THREE.MeshPhysicalMaterial({
+			color: tint,
+			roughness: 0.34,
+			metalness: 0,
+			clearcoat: 0.65,
+			clearcoatRoughness: 0.28,
+			sheen: 0.25,
+			sheenColor: tint.clone().lerp(new THREE.Color('#ffffff'), 0.6)
+		});
+		disposables.push(plasticMat);
+
+		// 横棒（一直線）。
+		const barGeo = new RoundedBoxGeometry(part.width, part.height, part.thickness, 3, 0.012);
+		const bar = new THREE.Mesh(barGeo, plasticMat);
+		bar.position.y = part.height / 2;
+		bar.castShadow = true;
+		bar.receiveShadow = true;
+		pivot.add(bar);
+		disposables.push(barGeo);
+
+		// 縦棒（0° のとき上向き -z）。横棒とで V 字ポケットを作る。
+		const stemGeo = new RoundedBoxGeometry(part.thickness, part.height, part.stem, 3, 0.012);
+		const stem = new THREE.Mesh(stemGeo, plasticMat);
+		stem.position.set(0, part.height / 2, -part.stem / 2);
+		stem.castShadow = true;
+		pivot.add(stem);
+		disposables.push(stemGeo);
+
+		// 根元に刺さった真鍮釘（回転軸）。
+		const axleMat = new THREE.MeshStandardMaterial({
+			color: '#c8a24a',
+			roughness: 0.36,
+			metalness: 0.85
+		});
+		disposables.push(axleMat);
+		const axleGeo = new THREE.CylinderGeometry(0.02, 0.02, part.height + 0.02, 16);
+		const axle = new THREE.Mesh(axleGeo, axleMat);
+		axle.position.y = (part.height + 0.02) / 2;
+		axle.castShadow = true;
+		body.add(axle);
+		disposables.push(axleGeo);
+		const headGeo = new THREE.SphereGeometry(0.032, 18, 12);
+		const head = new THREE.Mesh(headGeo, axleMat);
+		head.position.y = part.height + 0.03;
+		head.castShadow = true;
+		body.add(head);
+		disposables.push(headGeo);
+
+		boardGroup.add(body);
+		shishiViews.set(part.id, { group: body, pivot });
+	}
+
 	// ---- 右のレーンと曲げ木アーチ ------------------------------------------
 	const archSpec = archLayout(stage.board);
 	const arch = archSpec.arch;
@@ -971,6 +1039,12 @@ export function createStageScene(
 		},
 		setCharge(value: number) {
 			chargeTarget = Math.min(1, Math.max(0, value));
+		},
+		setShishiAngles(states) {
+			for (const state of states) {
+				const view = shishiViews.get(state.id);
+				if (view) view.pivot.rotation.y = state.angle;
+			}
 		},
 		setHoleBottomsVisible(visible: boolean) {
 			for (const bottom of holeBottoms) bottom.visible = visible;

@@ -9,7 +9,7 @@ const output = process.env.PHONE_SHOTS || '/tmp/bagatelle-screen-smoothness';
 await mkdir(output, { recursive: true });
 const failures = [], results = [];
 try {
- for (const stage of ['first-board', 'rubber-board', 'nails-only', 'twin-windmills-rounded']) {
+ for (const stage of ['funnel-nails', 'diamond-forest', 'wave-pins', 'double-funnel-star', 'cascade-forest']) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.on('pageerror', error => failures.push(error.message));
   await page.addInitScript(() => {

@@ -33,7 +33,7 @@ try {
 		type, touchPoints: type === 'touchEnd' || type === 'touchCancel' ? [] : [{ x: 300, y }]
 	});
 	const results = [];
-	for (const stage of ['first-board', 'rubber-board']) {
+	for (const stage of ['funnel-nails', 'diamond-forest', 'wave-pins', 'double-funnel-star', 'cascade-forest']) {
 		await screen.goto(`${base}/screen?stage=${stage}`);
 		await screen.waitForFunction(() => window.__bagatelleScreen?.runtime);
 		for (const [label, target] of [['weak', 61], ['medium', 73], ['strong', 100]]) {
@@ -66,7 +66,7 @@ try {
 			if (label === 'weak') assert.ok(received.power > 0 && received.power < 0.04);
 			if (label === 'medium') assert.ok(received.power > 0.1 && received.power < 0.25);
 			if (label === 'strong') assert.ok(received.power > 0.9 && received.power <= 1);
-			let entered = false, descended = false, highest = 0, first = null;
+			let entered = false, enteredBoard = false, descended = false, captured = false, returned = false, highest = 0, first = null;
 			const trajectory = [];
 			for (let i = 0; i < 100; i++) {
 				const { balls, lane } = await screen.evaluate(() => window.__bagatelleScreen.runtime.debugBalls());
@@ -76,22 +76,29 @@ try {
 					trajectory.push({ t: i * 0.1, x: ball.x, z: ball.z });
 					assert.equal(ball.skin, received.variant);
 					assert.equal(ball.sessionId, received.sessionId);
-					highest = Math.max(highest, ball.y);
+					if (!descended) highest = Math.max(highest, ball.y);
 					entered ||= ball.z < lane.z1;
-					descended ||= entered && ball.x < lane.wallX - 0.1 && ball.z > 0;
+					enteredBoard ||= entered && ball.x < lane.wallX - 0.1;
+					descended ||= enteredBoard && ball.z > 0;
+					captured ||= enteredBoard && ball.stuck;
+					returned ||= enteredBoard && ball.x > lane.wallX && ball.z >= lane.z1;
+				} else if (enteredBoard && trajectory.length >= 2) {
+					// The lane recovery removes the ball between browser samples.
+					const last = trajectory.at(-1), previous = trajectory.at(-2);
+					returned ||= last.x > lane.wallX - 0.1 && last.z > lane.z1 - 0.3 && last.z > previous.z;
 				}
 				if (i === 10 || i === 35) await screen.screenshot({ path: `${shots}/${stage}-${label}-${i}.png` });
-				if (descended) break;
+				if (descended || captured || (label !== 'strong' && returned)) break;
 				await screen.waitForTimeout(100);
 			}
 			assert.ok(entered, `${stage} ${label} must leave the hidden lane`);
-			assert.ok(descended, `${stage} ${label} must roll down the board`);
+			assert.ok(descended || captured || (label !== 'strong' && returned), `${stage} ${label} must clear the arch before settling or returning`);
 			assert.ok(highest < 0.29, `${stage} ${label} must remain on the board surface`);
 			if (label === 'strong') {
 				assert.ok(trajectory.some(p => p.x < -1.4), `${stage} full pull sweeps the arch`);
 				assert.ok(trajectory.at(-1).t < 4, `${stage} full pull must promptly leave upper wall`);
 			}
-			results.push({ stage, label, power: received.power, first, highest, descended, trajectory });
+			results.push({ stage, label, power: received.power, first, highest, descended, captured, returned, trajectory });
 			console.log(JSON.stringify(results.at(-1)));
 		}
 	}

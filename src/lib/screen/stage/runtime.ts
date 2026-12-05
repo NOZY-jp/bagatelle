@@ -255,6 +255,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		if (clearing && physics.clearComplete()) finishClear();
 		scene.setHoleBottomsVisible(physics.holeCupsEnabled());
 		scene.sync(physics.renderBalls(), physics.renderSpinnerAngles());
+		scene.setShishiAngles(physics.shishiStates());
 		scene.render(dt);
 		frame = requestAnimationFrame(loop);
 	};

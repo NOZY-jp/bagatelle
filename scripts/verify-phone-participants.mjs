@@ -45,7 +45,7 @@ try {
    };
   });
  }
- await screen.goto(`${base}/screen?stage=first-board`);
+ await screen.goto(`${base}/screen?stage=funnel-nails`);
  await screen.waitForFunction(() => window.__bagatelleScreen?.runtime);
  await Promise.all(phones.map(async p => {
   await p.goto(`${base}/phone`);

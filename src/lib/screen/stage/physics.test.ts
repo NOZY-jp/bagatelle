@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { STAGES } from '../stages';
+import { STAGES, stageById } from '../stages';
 import { PhoneSession, PHONE } from '../../phone/session';
 import { BALL_RADIUS, BOARD_THICKNESS, type StageDefinition } from '../stages/types';
 import {
@@ -11,9 +11,113 @@ import {
 	effectiveHoleRadius,
 	stageLayout
 } from './layout';
+import { SHISHI_DEMO_DROP, SHISHI_DEMO_PIVOT, SHISHI_DEMO_STAGE } from '../../lab/shishi/stage';
 import { STUCK_CENTER_Y, StagePhysics } from './physics';
 
 const STEP = 1 / 60;
+
+/** 釘と穴だけで遊ぶ 5 ステージ（すべてゴム 0 本）。 */
+const NAIL_STAGES = [
+	'funnel-nails',
+	'diamond-forest',
+	'wave-pins',
+	'double-funnel-star',
+	'cascade-forest'
+];
+
+for (const id of NAIL_STAGES) {
+	test(`${id} は全穴へ届き、先に入った玉を残しても全穴を埋められる`, async () => {
+		const stage = stageById(id)!;
+		const hits = Array<number>(stage.holes.length).fill(0);
+		const powersForHole: number[][] = stage.holes.map(() => []);
+		let pockets = 0;
+
+		// 1. power 0〜100% を 0.5% 刻みで掃引する。速度の二乗への補間では
+		//    1% 刻みが穴へ届く軌道を飛ばすため、弱打も含めて細かく調べる。
+		//    途中で止まったまま（玉詰まり）にならないこと。
+		for (let percent = 0; percent <= 100; percent += 0.5) {
+			let settled = false;
+			const physics = await StagePhysics.create({
+				stage,
+				onCapture: (_, hole) => {
+					hits[hole]++;
+					powersForHole[hole].push(percent / 100);
+					settled = true;
+				},
+				onPocket: () => {
+					pockets++;
+					settled = true;
+				}
+			});
+			try {
+				const ball = physics.launch(percent / 100);
+				// 力を弱く撃つとアーチに届かず、レーンの底で静かに回収される
+				// （#39 の「下から弾いて上から出てくる」レーン）。それも決着と
+				// みなし、盤の上に残ったままだけを玉詰まりとする。玉が転がり
+				// きるまでに 10 秒を超えることがあるので余裕を取る。
+				for (let frame = 0; frame < 1200 && !settled; frame++) {
+					physics.step(STEP);
+					physics.prune();
+					if (!physics.ballById(ball.id)) settled = true;
+				}
+				expect(settled, `power=${percent}% が盤面で止まったまま`).toBe(true);
+			} finally {
+				physics.dispose();
+			}
+		}
+
+		expect(hits.every((count) => count > 0), `穴別捕獲数 ${hits}`).toBe(true);
+		expect(pockets).toBeGreaterThan(0);
+
+		// 2. 先に入った玉を残したまま、各穴へ入る強さで連続発射し、全穴を埋める。
+		const filled = new Set<number>();
+		const physics = await StagePhysics.create({ stage, onCapture: (_, hole) => filled.add(hole) });
+		try {
+			// 埋まった玉が盤面を変えるので、1 つの強さで決め打ちせず、
+			// その穴に入った強さの前後 1〜2% も含めて順に試す（人の狙い直しと
+			// 同じ）。それでも入らないときは全強度を試し、1 周で埋まらなかった
+			// 穴は残りを埋めたあとの次の周で再挑戦する。
+			const tryPower = (power: number) => {
+				const before = filled.size;
+				physics.launch(power);
+				for (let frame = 0; frame < 1200 && filled.size === before; frame++) {
+					physics.step(STEP);
+					physics.prune();
+				}
+				return filled.size > before;
+			};
+			for (let round = 0; round < 4 && filled.size < stage.holes.length; round++) {
+				for (let hole = 0; hole < stage.holes.length; hole++) {
+					if (filled.has(hole)) continue;
+					expect(
+						powersForHole[hole].length,
+						`穴 ${hole} へ入る強さが見つからない`
+					).toBeGreaterThan(0);
+					const tries = new Set<number>();
+					for (const power of powersForHole[hole]) {
+						for (const d of [0, -0.01, 0.01, -0.02, 0.02]) {
+							const p = Math.round((power + d) * 200) / 200;
+							if (p >= 0 && p <= 1) tries.add(p);
+						}
+					}
+					let done = false;
+					for (const power of tries) {
+						if ((done = tryPower(power))) break;
+					}
+					for (let percent = 0; percent <= 100 && !done; percent += 0.5) {
+						done = tryPower(percent / 100);
+					}
+				}
+			}
+			expect(filled.size, `全穴が埋まらない（${[...filled].join(',')}）`).toBe(
+				stage.holes.length
+			);
+			expect(physics.stuckHoles().filter((ball) => ball !== null)).toHaveLength(stage.holes.length);
+		} finally {
+			physics.dispose();
+		}
+	}, 120_000);
+}
 
 /** 玉を落として、止まるまで回す。 */
 async function run(stage: StageDefinition, seconds: number, action: (physics: StagePhysics) => void) {
@@ -956,21 +1060,6 @@ describe('下部ポケット（docs/game-rules.md §4）', () => {
 	});
 });
 
-test('上部の輪ゴムは玉を支え続けず、下の盤面へ流す', async () => {
-	const stage = STAGES.find((candidate) => candidate.id === 'rubber-board')!;
-	const physics = await StagePhysics.create({ stage });
-	const ball = physics.addBall(0.2, -1.95);
-	let descended = false;
-	for (let i = 0; i < 12 * 60; i++) {
-		physics.step(STEP);
-		const current = physics.ballById(ball.id);
-		if (!current) break;
-		descended ||= current.z > 0;
-	}
-	expect(descended).toBe(true);
-	physics.dispose();
-});
-
 describe('右の隠されたレーン（完成形）', () => {
 	for (const stage of STAGES)
 		for (const pull of [1, 1.2, PHONE.pull])
@@ -987,18 +1076,27 @@ describe('右の隠されたレーン（完成形）', () => {
 				expect(power).toBeGreaterThan(0);
 				const physics = await StagePhysics.create({ stage });
 				const ball = physics.launch(power, 0);
-				let entered = false, descended = false;
+				let entered = false, enteredBoard = false, descended = false, captured = false, returned = false;
 				let highest = 0;
+				let previous = ball;
 				for (let i = 0; i < 12 * 60; i++) {
 					physics.step(STEP);
 					const current = physics.ballById(ball.id);
-					if (!current) break;
-					highest = Math.max(highest, current.y);
+					if (!current) {
+						returned ||= enteredBoard && previous.x > physics.arch.lane.wallX - 0.02 && previous.z > physics.arch.lane.z1 - BALL_RADIUS;
+						break;
+					}
+					if (!descended) highest = Math.max(highest, current.y);
 					entered ||= current.z < physics.arch.lane.z1;
-					descended ||= entered && current.x < physics.arch.lane.wallX - 0.1 && current.z > 0;
+					enteredBoard ||= entered && current.x < physics.arch.lane.wallX - 0.1;
+					descended ||= enteredBoard && current.z > 0;
+					captured ||= enteredBoard && current.stuck;
+					returned ||= enteredBoard && current.x > physics.arch.lane.wallX && current.z >= physics.arch.lane.z1;
+					previous = current;
 				}
 				expect(entered).toBe(true);
-				expect(descended).toBe(true);
+				// A hole above z=0 or a nail returning a cleared shot is normal play.
+				expect(descended || captured || (pull < PHONE.pull && returned)).toBe(true);
 				expect(highest).toBeLessThan(BOARD_THICKNESS + BALL_RADIUS + 0.05);
 				physics.dispose();
 			});
@@ -1058,5 +1156,133 @@ describe('右の隠されたレーン（完成形）', () => {
 		}
 		expect(gone).toBe(true);
 		physics.dispose();
+	});
+});
+
+describe('鹿威し（Issue #51・無動力）', () => {
+	const LIMIT = (45 * Math.PI) / 180;
+
+	test('ストッパー釘だけで ±45° 付近に止まる（ジョイントリミット無しでも）', async () => {
+		// リミットを外して、釘だけで止まることを確かめる。
+		const physics = await StagePhysics.create({ stage: SHISHI_DEMO_STAGE, shishiLimits: false });
+		let maxAbs = 0;
+		let reachedStopper = false;
+		try {
+			for (let shot = 0; shot < 4; shot++) {
+				const ball = physics.addBall(SHISHI_DEMO_DROP.x, SHISHI_DEMO_DROP.z, 0, 0.4);
+				for (let frame = 0; frame < 300; frame++) {
+					physics.step(STEP);
+					const abs = Math.abs(physics.shishiStates()[0].angle);
+					maxAbs = Math.max(maxAbs, abs);
+					if (abs >= LIMIT - 0.1) reachedStopper = true;
+					if (!physics.ballById(ball.id)) break;
+				}
+				for (let frame = 0; frame < 90; frame++) physics.step(STEP);
+			}
+		} finally {
+			physics.dispose();
+		}
+		// 釘に当たって 45° 付近で止まる（超えない）。
+		expect(reachedStopper).toBe(true);
+		expect(maxAbs, `羽根が ±45° を超えた（${((maxAbs * 180) / Math.PI).toFixed(1)}°）`).toBeLessThanOrEqual(
+			LIMIT + 0.02
+		);
+	});
+
+	test('左右のストッパー釘が羽根の角の通り道にあり、隙間が無い', () => {
+		const stage = SHISHI_DEMO_STAGE;
+		const part = stage.shishi![0];
+		const limit = (part.limitDeg * Math.PI) / 180;
+		const half = part.width / 2;
+		const cornerRadius = Math.hypot(half, part.thickness / 2);
+		const rot = (x: number, z: number, deg: number) => {
+			const t = (deg * Math.PI) / 180;
+			return { x: x * Math.cos(t) + z * Math.sin(t), z: -x * Math.sin(t) + z * Math.cos(t) };
+		};
+		// ±45° のとき回転方向の先に来る角。
+		const leading = [
+			rot(-half, part.thickness / 2, part.limitDeg),
+			rot(half, part.thickness / 2, -part.limitDeg)
+		];
+		const stoppers = stage.nails.filter((nail) => nail.id?.startsWith(`${part.id}-stop`));
+		expect(stoppers).toHaveLength(2);
+		for (const corner of leading) {
+			const target = { x: part.x + corner.x, z: part.z + corner.z };
+			const nearest = Math.min(
+				...stoppers.map((nail) => Math.hypot(nail.x - target.x, nail.z - target.z))
+			);
+			// 角の位置と釘の中心が、釘の半径以内（＝表面が重なる）。
+			expect(nearest, 'ストッパー釘が羽根の角に届いていない').toBeLessThan(0.0165);
+			expect(nearest).toBeGreaterThan(0.01);
+			expect(Math.hypot(corner.x, corner.z)).toBeCloseTo(cornerRadius, 6);
+		}
+		expect(limit).toBeCloseTo(Math.PI / 4, 6);
+	});
+
+	test('無動力で、上から連続で落とした玉が左右に交互へ振り分けられる', async () => {
+		const physics = await StagePhysics.create({ stage: SHISHI_DEMO_STAGE });
+		const exits: number[] = [];
+		const angles: number[] = [];
+		try {
+			for (let shot = 0; shot < 6; shot++) {
+				const ball = physics.addBall(SHISHI_DEMO_DROP.x, SHISHI_DEMO_DROP.z, 0, 0);
+				let exit: number | null = null;
+				for (let frame = 0; frame < 420 && exit === null; frame++) {
+					physics.step(STEP);
+					const b = physics.ballById(ball.id);
+					if (!b) break;
+					if (b.z > SHISHI_DEMO_PIVOT.z + 0.7) exit = b.x;
+				}
+				expect(exit, `${shot + 1} 球目が羽根の下を通れない（玉詰まり）`).not.toBeNull();
+				exits.push(exit ?? 0);
+				for (let frame = 0; frame < 90; frame++) physics.step(STEP);
+				angles.push(physics.shishiStates()[0].angle);
+			}
+		} finally {
+			physics.dispose();
+		}
+		for (let i = 1; i < exits.length; i++) {
+			expect(
+				Math.sign(exits[i]),
+				`${i + 1} 球目が前の玉と同じ側へ流れた（x=${exits.map((x) => x.toFixed(2)).join(', ')}）`
+			).not.toBe(Math.sign(exits[i - 1]));
+			expect(Math.abs(angles[i])).toBeLessThanOrEqual(LIMIT + 0.02);
+		}
+		expect(Math.min(...exits.map(Math.abs))).toBeGreaterThan(0.3);
+	});
+
+	test('速さと横位置を変えても詰まらず、交互に振り分けられる', async () => {
+		for (const speed of [0, 0.8, 1.6]) {
+			for (const offset of [-0.12, -0.04, 0.08]) {
+				const physics = await StagePhysics.create({ stage: SHISHI_DEMO_STAGE });
+				const exits: number[] = [];
+				try {
+					for (let shot = 0; shot < 4; shot++) {
+						const ball = physics.addBall(SHISHI_DEMO_DROP.x + offset, SHISHI_DEMO_DROP.z, 0, speed);
+						let exit: number | null = null;
+						for (let frame = 0; frame < 420 && exit === null; frame++) {
+							physics.step(STEP);
+							const b = physics.ballById(ball.id);
+							if (!b) break;
+							if (b.z > SHISHI_DEMO_PIVOT.z + 0.7) exit = b.x;
+						}
+						expect(
+							exit,
+							`speed=${speed} offset=${offset}: ${shot + 1} 球目が詰まった`
+						).not.toBeNull();
+						exits.push(exit ?? 0);
+						for (let frame = 0; frame < 90; frame++) physics.step(STEP);
+					}
+				} finally {
+					physics.dispose();
+				}
+				for (let i = 1; i < exits.length; i++) {
+					expect(
+						Math.sign(exits[i]),
+						`speed=${speed} offset=${offset}: 交互にならない（${exits.map((x) => x.toFixed(2)).join(', ')}）`
+					).not.toBe(Math.sign(exits[i - 1]));
+				}
+			}
+		}
 	});
 });

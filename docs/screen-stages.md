@@ -1,8 +1,7 @@
 # ステージの増やし方
 
-遊びの仕様は PR #36（`docs/game-rules` ブランチの `docs/game-rules.md`）のコアルールに従う。
-本 PR はその仕様を `/screen` に実装したもので、盤面の寸法・物理の考え方は [game-design.md](game-design.md) を参照する。
-#36 がマージされたら、この文書のリンクを `game-rules.md` に差し替える。
+遊びの仕様は [game-rules.md](game-rules.md)（コアルール）、盤面の寸法・物理の
+考え方は [game-design.md](game-design.md) を参照する。
 
 `/screen` の盤面は「部品を組み合わせたステージ定義」でできている。
 新しいステージはファイル 1 つと登録 1 行で増える。
@@ -12,51 +11,106 @@
 ```text
 src/lib/screen/
 ├── rules.ts              ラウンドのルール（穴埋め・全埋め・ポケット・手持ち）
+├── marble-variants.ts    ビー玉 36 種類（地の色 × 中模様）の定義
 ├── stages/
 │   ├── types.ts          ステージ定義の型（座標・玉・釘・穴・ポケット）
-│   ├── parts.ts          部品ビルダー（格子・列・ゲート・輪ゴム・ポケット列）
-│   ├── first-board.ts    ステージ 1「はじめての工作盤」
-│   ├── rubber-board.ts   ステージ 2「輪ゴムバウンド盤」
-│   └── index.ts          登録リスト `STAGES`
+│   ├── parts.ts          部品ビルダーと共通の盤面テンプレート（`SCREEN_BOARD`）
+│   ├── funnel-nails.ts       ステージ 1「じょうごの釘盤」（既定）
+│   ├── diamond-forest.ts     ステージ 2「千本釘のダイヤ盤」
+│   ├── wave-pins.ts          ステージ 3「波打ち釘のパチンコ盤」
+│   ├── double-funnel-star.ts ステージ 4「二段じょうごの星盤」
+│   ├── cascade-forest.ts     ステージ 5「大瀑布の乱釘盤」
+│   └── index.ts          登録リスト `STAGES` と `DEFAULT_STAGE_ID`
 └── stage/
+    ├── arch.ts           右の発射レーンと曲げ木アーチの寸法・軌道
+    ├── layout.ts         穴の受け皿・下部ポケットの寸法（物理と描画で共有）
     ├── physics.ts        Rapier の盤（穴の捕捉・ポケット・音の接触）
     ├── scene.ts          工作素材での描画（木・釘・輪ゴム・ビー玉）
     └── runtime.ts        物理・ルール・描画・音をつなぐ 1 ステージぶんの実行
 ```
 
+## 収録ステージ
+
+`STAGES` の 5 面。すべて `bumpers: []` / `guides: []`（輪ゴム・ガイド木片
+なし）。既定は `funnel-nails`（`DEFAULT_STAGE_ID`）。`/screen` は `S` キーか
+`?stage=<id>` で切り替える。
+
+| ID | 名前 | ピン | 穴 | 手持ち | ポケット |
+| --- | --- | --- | --- | --- | --- |
+| `funnel-nails` | じょうごの釘盤 | 43 | 4 | 7 | 0,1,0,2,0,1,0 |
+| `diamond-forest` | 千本釘のダイヤ盤 | 50 | 5 | 8 | 0,1,0,2,0,1,0 |
+| `wave-pins` | 波打ち釘のパチンコ盤 | 54 | 5 | 8 | 0,2,0,1,0,2,0 |
+| `double-funnel-star` | 二段じょうごの星盤 | 50 | 5 | 8 | 0,1,0,2,0,1,0 |
+| `cascade-forest` | 大瀑布の乱釘盤 | 51 | 6 | 9 | 1,0,2,0,2,0,1 |
+
+ピンの本数は `defineStage` がレーン・アーチ上の釘を落としたあとの実測値。
+
+## 共通の盤面テンプレート
+
+盤の寸法は `parts.ts` の `SCREEN_BOARD` 1 か所に置く。ステージは
+`screenBoard()` で受け取る。ステージごとに寸法を写すと、発射位置・レーン・
+アーチの計算が少しずつずれて「アーチの外に釘」「レーンに穴」が生まれる。
+
+| 値 | 内容 |
+| --- | --- |
+| `innerHalfX: 1.6` / `backZ: -2.5` / `frontZ: 2.0` | 盤の内法と奥行き |
+| `wallThickness: 0.16` / `wallHeight: 0.34` | 枠板 |
+| `slopeDeg: 16` | 台の傾き（物理では重力の向き） |
+| `launch: { x: 1.52, z: -2.28 }` | 発射位置（レーンの中） |
+| `launchSpeed: { min: 2.6, max: 6.6 }` | 発射の強さの範囲。アーチを回るには 3.6 m/s 以上要る |
+
+`screenBoard()` は `lanePockets()` で `pocketSpan` も決める。右のレーンと
+下部ポケットの取り合い（レーンの仕切りより左でポケットを終わらせる）は
+ここだけで計算し、ステージ側は `pocketSpan` を書かない。
+
+```ts
+const BOARD = screenBoard();
+// ...
+board: BOARD,
+pockets: pocketRow(1.6, [0, 2, 0, 1, 0, 0]),
+```
+
 ## 追加の手順
 
 1. `src/lib/screen/stages/<id>.ts` を書き、`defineStage({...})` を 1 つ返す。
+   盤は `screenBoard()`、ポケットは `pocketRow()`（`pocketSpan` は `defineStage`
+   が `lanePockets` の範囲へ合わせる）。
 2. そのファイルのステージを `stages/index.ts` の `STAGES` に並べる。
-3. `bun test` が定義の整合（穴の重なり、釘の余白、ポケット幅の合計、輪ゴムの掛かり）を検査する。
+3. `bun test` が定義の整合を検査する（下表）。
 
-最小の雛形は次。坐标は板面座標で、x は幅（左が負）、z は板を下る向き、
+| 検査 | 内容 |
+| --- | --- |
+| ピン本数・ゴム | 新 4 面はピン 50 本以上・ゴム 0 本 |
+| 穴 | 口が重ならず、玉 1 個ぶん以上離れている |
+| 釘の間隔 | 全ペアの中心距離 `>= 2 × (0.08 + 0.0165) = 0.193`、重複 0 |
+| 余白 | 釘が穴の口・輪ゴムの真下・板の外に出ていない |
+| レーン・アーチ | 釘と穴が発射位置・レーン内・アーチの通過域・アーチ外側に無い |
+| ポケット | 幅の合計が `pocketSpan` と一致する |
+| 輪ゴム | 掛かりが実在する釘の上にある |
+
+最小の雛形は次。座標は板面座標で、x は幅（左が負）、z は板を下る向き、
 1 単位 = 100 mm、玉の半径は 0.08。
 
 ```ts
 import type { StageDefinition } from './types';
-import { defineStage, holeZone, keepClear, pocketRow, staggerGrid } from './parts';
+import { defineStage, holeZone, keepClear, pocketRow, screenBoard, staggerGrid } from './parts';
 
 const HOLES = [
 	{ id: 'hole-left', x: -0.82, z: 0.28, radius: 0.13 },
 	{ id: 'hole-centre', x: 0, z: 0.28, radius: 0.13 }
 ];
 
+const ZONES = HOLES.map(holeZone);
+
+/** 盤の寸法。釘の余白計算に先に要る。 */
+const BOARD = screenBoard();
+
 export const MY_BOARD: StageDefinition = defineStage({
 	id: 'my-board',
 	name: '新しい盤',
 	tagline: '一言の説明',
 	rules: { initialBalls: 6, likesPerHole: 1 },
-	board: {
-		innerHalfX: 1.6,
-		backZ: -2.5,
-		frontZ: 2.0,
-		wallThickness: 0.16,
-		wallHeight: 0.34,
-		slopeDeg: 16,
-		launch: { x: 0.9, z: -2.28 },
-		launchSpeed: { min: 2.4, max: 5.0 }
-	},
+	board: BOARD,
 	holes: HOLES,
 	pockets: pocketRow(1.6, [0, 2, 0, 1, 0, 0]),
 	nails: staggerGrid({
@@ -65,19 +119,29 @@ export const MY_BOARD: StageDefinition = defineStage({
 		columns: 5,
 		rows: 12,
 		z0: -2.1,
-		keep: (x, z) => Math.abs(x) < 1.4 && z < 1.05 && keepClear(x, z, HOLES.map(holeZone))
+		keep: (x, z) => Math.abs(x) < 1.4 && z < 1.05 && keepClear(x, z, ZONES)
 	}),
 	bumpers: [],
 	guides: []
 });
 ```
 
+`defineStage` は仕上げに `archKeep()` を全釘へ掛ける。右のレーンの中・
+曲げ木アーチの通過域・アーチの外側（奥の枠板とのデッドスペース）・レーン
+壁ぎわの釘は、ステージ側で `keep` を書き忘れてもここで落ちる。落とした
+ぶんピンが減るので、本数はステージ側で足しておく。
+
 ## 使える部品（`parts.ts`）
 
 | 部品 | ビルダー | 使いどころ |
 | --- | --- | --- |
+| 盤の寸法 | `SCREEN_BOARD` / `screenBoard()` | 全ステージ共通。`pocketSpan` も込み |
+| ポケットの範囲 | `lanePockets` | レーンとポケットの取り合い（`screenBoard` が使う） |
+| アーチの余白 | `archKeep` | レーン・アーチ・アーチ外側の釘を落とす（`defineStage` が使う） |
 | 釘の格子（千鳥） | `staggerGrid` | 盤面の基本。`keep` で障害物のまわりを空ける |
 | 釘の列 | `nailRow` | 一直線の障壁 |
+| 斜めの釘の列 | `diagonalRow` | じょうごの壁・山形・V 字の受け |
+| 近すぎる釘を落とす | `dedupeNails` | 複数のビルダーを重ねたときの仕上げ |
 | 穴を挟む 2 本 | `gatePair` | 穴の口に的を作る |
 | 輪ゴム 2 ピン | `bumper2` | 平たいバー。玉を弾き返す |
 | 輪ゴム 3 ピン | `bumper3` | 三角のバンパー |
@@ -85,8 +149,18 @@ export const MY_BOARD: StageDefinition = defineStage({
 | ガイド木片 | `guides` に直接 | 板に立てた帯で玉を導く |
 | 下部ポケット | `pocketRow` | 数字が当たり、なしはハズレ |
 
-余白のための `Zone`（`holeZone` / `guideZone` / `bumperZone` / `circleZone`）を
-`keepClear` に渡すと、釘が穴・ガイド・輪ゴムを貫かない。
+余白のための `Zone`（`holeZone` / `guideZone` / `bumperZone` / `circleZone` /
+`segmentZone`）を `keepClear` に渡すと、釘が穴・ガイド・輪ゴムを貫かない。
+釘と穴のあいだは、玉が通れる幅（中心距離 0.193 以上）を空ける。
+
+## レーンとアーチの余白（`stage/arch.ts`）
+
+- `archLayout(board)` が右レーンと曲げ木アーチの寸法を盤の寸法から決める。
+- `archPath` / `laneWallX` / `laneCoverEdge` は物理（`trimesh`）と描画で
+  同じ点列・面を共有するためのもの。
+- `archClearance(layout, x, z)` はアーチの中心線までの距離、
+  `archOuterEdge(layout, x)` はアーチの外側（奥）の縁。`archKeep()` と
+  `rules.test.ts` はこの 2 つで「盤の右上に釘と穴を置かない」を判定する。
 
 ## 物理の考え方（`stage/physics.ts`）
 
@@ -94,7 +168,8 @@ export const MY_BOARD: StageDefinition = defineStage({
   `THREE.ShapeUtils.triangulateShape` で三角分割し、`trimesh` の床にする。
   穴の下には平たい受け皿（すり鉢）があり、玉は縁から落ちて底へ転がり、
   上半分を板の上に出して止まる。落ちて静止したのを見てから「ハマった」
-  にするので、**瞬間移動はない**。
+  にするので、**瞬間移動はない**。埋まった穴は透明な蓋で塞がり、次の玉は
+  落ちずに減速もしない。
 - **全埋めは受け皿を抜くだけ**。玉は本物の重力で穴の下へ落ち、板の裏へ
   抜けて盤の下で消える。ワープも整列もない。**いいね！枠は `/screen` に
   無い**（別ページ `/likes`）。抜けた数だけをサーバー経由で知らせ、
@@ -120,7 +195,9 @@ export const MY_BOARD: StageDefinition = defineStage({
   玉を落とす操作は無い**。`/phone` からの SSE も同じ経路（右レーン）。
 - **ポケットは屋根付き**。桶に入った玉は木の屋根の下へ転がり込んでから
   回収されるので、玉がプツッと消えるところが見えない。数字は当たりの
-  ポケットだけに焼き付ける。
+  ポケットだけに焼き付ける。仕切りは床から浮かせ（下端 0.20）、桶の床と
+  板の縁のあいだの棚は埋めてある。どちらも玉が挟まって止まる実測例への
+  対処で、床を転がる玉は仕切りの下をそのまま回収線まで通る。
 - 玉は `setCanSleep(false)`。眠ると皿の途中で固まる。
 - **trimesh には `FIX_INTERNAL_EDGES_TWO_SIDED` を付ける**。付けないと、
   平らな床の三角形の継ぎ目で玉が跳ね上げられる（実測: 面と水平に
