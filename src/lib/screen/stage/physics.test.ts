@@ -40,11 +40,12 @@ describe('盤面途中の穴（docs/game-rules.md §2）', () => {
 		expect(stuck).toBeDefined();
 		// 上半分だけ頭を出す: 中心は板の面の高さにあり、球の上端は板の上、
 		// 下端は板の下（穴に沈む）。
-		expect(Math.abs((stuck?.y ?? 0) - STUCK_CENTER_Y)).toBeLessThan(1e-3);
+		// 受け皿の上に座るので、設計値から数ミリ以内（板の面の高さ）。
+		expect(Math.abs((stuck?.y ?? 0) - STUCK_CENTER_Y)).toBeLessThan(0.01);
 		expect(STUCK_CENTER_Y + BALL_RADIUS).toBeGreaterThan(BOARD_THICKNESS);
 		expect(STUCK_CENTER_Y - BALL_RADIUS).toBeLessThan(BOARD_THICKNESS);
-		// 穴の中心に居る（動かない）。
-		expect(Math.hypot((stuck?.x ?? 0) - hole.x, (stuck?.z ?? 0) - hole.z)).toBeLessThan(1e-3);
+		// 穴の中心に座っている（受け皿のすり鉢が中心へ落とす）。
+		expect(Math.hypot((stuck?.x ?? 0) - hole.x, (stuck?.z ?? 0) - hole.z)).toBeLessThan(0.02);
 	});
 
 	test('ハマった玉は障害物になり、同じ穴には次の玉が入らない', async () => {
@@ -78,9 +79,13 @@ describe('盤面途中の穴（docs/game-rules.md §2）', () => {
 		expect(balls.length).toBe(1);
 	});
 
-	test('全埋めのあと releaseHoles で玉が盤面から消え、穴が空になる', async () => {
+	test('全埋めのあと releaseHoles で玉は裏の樋を通り、いいね！枠へ帰る', async () => {
 		const stage = STAGES[0];
-		const physics = await StagePhysics.create({ stage });
+		const landed: number[] = [];
+		const physics = await StagePhysics.create({
+			stage,
+			onTray: (ball) => landed.push(ball)
+		});
 		for (const hole of stage.holes) {
 			physics.addBall(hole.x, hole.z + 0.04, 0, 0.3);
 		}
@@ -88,8 +93,20 @@ describe('盤面途中の穴（docs/game-rules.md §2）', () => {
 		expect(physics.stuckHoles().every((id) => id !== null)).toBe(true);
 
 		physics.releaseHoles();
-		expect(physics.ballCount()).toBe(0);
 		expect(physics.stuckHoles().every((id) => id === null)).toBe(true);
+
+		// ワープしない: 玉は落ちて樋を転がり、枠の床に着く。
+		for (let i = 0; i < 1200 && !physics.clearComplete(); i++) physics.step(STEP);
+		expect(physics.clearComplete()).toBe(true);
+		expect(landed.length).toBe(stage.holes.length);
+
+		// 枠の中に全員いる（板の下の樋ではなく、枠の床の上）。
+		const tray = physics.route.tray;
+		for (const ball of physics.balls()) {
+			expect(Math.abs(ball.x - tray.x)).toBeLessThan(tray.halfX + 0.2);
+			expect(Math.abs(ball.z - tray.z)).toBeLessThan(tray.halfZ + 0.2);
+			expect(ball.y).toBeGreaterThan(tray.floorY - 0.1);
+		}
 		physics.dispose();
 	});
 });

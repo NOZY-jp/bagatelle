@@ -43,10 +43,14 @@ export type StageRuntime = {
 	launch(power?: number, aim?: number): boolean;
 	/** 盤面の好きな位置に玉を落とす（クリック・検証用）。 */
 	drop(x: number, z: number, vx?: number, vz?: number): void;
+	/** 画面座標（clientX/clientY）→ 板面座標。盤の外なら null。 */
+	boardPointAt(clientX: number, clientY: number): { x: number; z: number } | null;
 	/** 穴の真上に玉を落とす（穴埋めの検証用）。 */
 	dropIntoHole(index: number): void;
 	/** 全埋めの演出が終わるのを待たずに加算まで進める（検証用）。 */
 	finishClear(): void;
+	/** 発射の引き絞り（0..1、プランジャーの見た目）。 */
+	setPull(value: number): void;
 	/** 画面の大きさが変わったとき（カメラを寄せ直す）。 */
 	resize(viewport: { width: number; height: number }): void;
 	setMuted(muted: boolean): void;
@@ -142,15 +146,18 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 
 	let clearing = false;
 
+	/**
+	 * 全埋めの開始。
+	 *
+	 * 受け皿を抜くだけで、玉はあとは**本物の物理**が運ぶ: 穴の中へ落ち、
+	 * 板の裏の樋を左へ転がり、枠の開口からいいね！枠へ入って溜まる。
+	 * ワープも整列もない。加算は全部が枠に着いてから（`finishClear`）。
+	 */
 	function startClear(): void {
 		if (clearing) return;
 		clearing = true;
-		// ハマった玉の位置を控えてから、物理の玉を裏へ落とす。
-		const positions = stage.holes.map((hole) => ({ x: hole.x, z: hole.z }));
-		scene.celebrate(positions, () => {
-			finishClear();
-		});
 		physics.releaseHoles();
+		message = '全埋め！ 玉が枠へ帰っています';
 		push();
 	}
 
@@ -195,6 +202,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		last = now;
 		physics.step(dt);
 		physics.prune();
+		if (clearing && physics.clearComplete()) finishClear();
 		scene.sync(physics.balls());
 		scene.render(dt);
 		frame = requestAnimationFrame(loop);
@@ -208,8 +216,12 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 	return {
 		launch,
 		drop,
+		boardPointAt: (clientX, clientY) => scene.boardPointAt(clientX, clientY),
 		dropIntoHole,
 		finishClear,
+		setPull(value) {
+			scene.setPlungerPull(value);
+		},
 		resize(next) {
 			scene.resize(next);
 		},

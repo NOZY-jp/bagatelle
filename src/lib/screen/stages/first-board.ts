@@ -7,6 +7,7 @@
  */
 import type { StageDefinition } from './types';
 import { defineStage, holeZone, keepClear, pocketRow, staggerGrid, zoneDistance } from './parts';
+import { archClearance, archLayout, archOuterEdge } from '../stage/arch';
 
 const HOLES = [
 	{ id: 'hole-left', x: -0.82, z: 0.28, radius: 0.13 },
@@ -21,6 +22,21 @@ const ZONES = HOLES.map(holeZone).concat([
 	{ kind: 'circle' as const, x: 0.9, z: -2.2, r: 0.55 }
 ]);
 
+/** 盤の寸法。釘を切るのに先に要る（アーチ・レーンの余白計算）。 */
+const BOARD = {
+	innerHalfX: 1.6,
+	backZ: -2.5,
+	frontZ: 2.0,
+	wallThickness: 0.16,
+	wallHeight: 0.34,
+	slopeDeg: 16,
+	launch: { x: 1.52, z: -2.28 },
+	// アーチを上りきって左まで回るには、レーンを抜けた時点で 3.6 m/s 以上
+	// 要る（アーチの頂点は板の面から 1.5 上、重力の板面成分 2.7 m/s² で
+	// 登る）。`/lab/corinth` の実測値（3.6〜5.55）に合わせる。
+	launchSpeed: { min: 3.9, max: 6.0 }
+} as const;
+
 export const FIRST_BOARD: StageDefinition = defineStage({
 	id: 'first-board',
 	name: 'はじめての工作盤',
@@ -29,31 +45,42 @@ export const FIRST_BOARD: StageDefinition = defineStage({
 		initialBalls: 6,
 		likesPerHole: 1
 	},
-	board: {
-		innerHalfX: 1.6,
-		backZ: -2.5,
-		frontZ: 2.0,
-		wallThickness: 0.16,
-		wallHeight: 0.34,
-		slopeDeg: 16,
-		launch: { x: 0.9, z: -2.28 },
-		launchSpeed: { min: 2.4, max: 5.0 }
-	},
+	board: BOARD,
 	holes: HOLES,
 	pockets: pocketRow(1.6, [0, 2, 0, 1, 0, 0]),
-	nails: staggerGrid({
-		spacingX: 0.38,
-		spacingZ: 0.34,
-		columns: 5,
-		rows: 12,
-		z0: -2.1,
-		keep: (x, z) =>
-			Math.abs(x) < 1.4 &&
-			z < 1.05 &&
-			keepClear(x, z, ZONES) &&
-			// 穴の間の通り道は残す（穴の口のまわりは holeZone が見ている）。
-			ZONES.every((zone) => zoneDistance(zone, x, z) > 0.02)
-	}),
+	nails: (() => {
+		// 右のレーンと曲げ木アーチには釘を置かない。アーチは玉を運ぶ道で、
+		// 途中に釘が 1 本でも立つと乗り上げて跳ねる（`/lab/corinth` と同じ
+		// 余白の取り方）。
+		const layout = archLayout({ board: BOARD } as StageDefinition);
+		const clearance = 0.08 * 2 + 0.09;
+		// レーンの中と、アーチの**外側**（上枠とのデッドスペース）には
+		// 釘を置かない。アーチは半円なので、その外側は玉が通らない場所で、
+		// 釘があると「アーチの外に取り残された釘」に見える。
+		const inLane = (x: number, z: number) =>
+			x > layout.lane.wallX - 0.06 && z > layout.lane.z1 - 0.3;
+		const outsideArch = (x: number, z: number) => {
+			const edge = archOuterEdge(layout, x);
+			if (edge === null) return true; // アーチの外（横方向）
+			return z < edge + 0.09;
+		};
+		return staggerGrid({
+			spacingX: 0.38,
+			spacingZ: 0.34,
+			columns: 5,
+			rows: 12,
+			z0: -2.1,
+			keep: (x, z) =>
+				Math.abs(x) < 1.4 &&
+				z < 1.05 &&
+				keepClear(x, z, ZONES) &&
+				// 穴の間の通り道は残す（穴の口のまわりは holeZone が見ている）。
+				ZONES.every((zone) => zoneDistance(zone, x, z) > 0.02) &&
+				!inLane(x, z) &&
+				!outsideArch(x, z) &&
+				archClearance(layout, x, z) > clearance
+		});
+	})(),
 	bumpers: [],
 	guides: []
 });
