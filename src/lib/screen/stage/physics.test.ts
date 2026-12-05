@@ -5,18 +5,29 @@ import { STUCK_CENTER_Y, StagePhysics } from './physics';
 
 const STEP = 1 / 60;
 
-/** 釘と穴だけで遊ぶ 5 ステージ（すべてゴム 0 本）。 */
-const NAIL_STAGES = [
+/** 掃引する 10 ステージ（釘のみ 5 面＋輪ゴム 5 面）。 */
+const SWEEP_STAGES = [
 	'funnel-nails',
 	'diamond-forest',
 	'wave-pins',
 	'double-funnel-star',
-	'cascade-forest'
+	'cascade-forest',
+	'trampoline-return',
+	'triple-triangle',
+	'cross-bank',
+	'funnel-bounce',
+	'center-delta'
 ];
 
-for (const id of NAIL_STAGES) {
+/** 輪ゴム盤は跳ね返りで時間がかかるので、決着までの猶予を長く取る。 */
+function settleFrames(stage: StageDefinition): number {
+	return stage.bumpers.length > 0 ? 1800 : 600;
+}
+
+for (const id of SWEEP_STAGES) {
 	test(`${id} は全穴へ届き、先に入った玉を残しても全穴を埋められる`, async () => {
 		const stage = stageById(id)!;
+		const frames = settleFrames(stage);
 		const hits = Array<number>(stage.holes.length).fill(0);
 		const powersForHole: number[][] = stage.holes.map(() => []);
 		let pockets = 0;
@@ -39,7 +50,7 @@ for (const id of NAIL_STAGES) {
 			});
 			try {
 				physics.launch(percent / 100);
-				for (let frame = 0; frame < 600 && !settled; frame++) physics.step(STEP);
+				for (let frame = 0; frame < frames && !settled; frame++) physics.step(STEP);
 				expect(settled, `power=${percent}% が盤面で止まったまま`).toBe(true);
 			} finally {
 				physics.dispose();
@@ -61,7 +72,7 @@ for (const id of NAIL_STAGES) {
 				for (const power of powersForHole[hole]) {
 					if (filled.size > before) break;
 					physics.launch(power);
-					for (let frame = 0; frame < 600 && filled.size === before; frame++) physics.step(STEP);
+					for (let frame = 0; frame < frames && filled.size === before; frame++) physics.step(STEP);
 				}
 				expect(filled.size, `穴 ${hole} が埋まらない`).toBe(before + 1);
 			}
@@ -69,7 +80,7 @@ for (const id of NAIL_STAGES) {
 		} finally {
 			physics.dispose();
 		}
-	}, 120_000);
+	}, 240_000);
 }
 
 /** 玉を落として、止まるまで回す。 */

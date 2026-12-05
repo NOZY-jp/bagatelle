@@ -22,7 +22,12 @@ describe('ステージ定義', () => {
 		{ id: 'diamond-forest', name: '千本釘のダイヤ盤', holes: 5, stock: 8, payouts: [0, 1, 0, 2, 0, 1, 0] },
 		{ id: 'wave-pins', name: '波打ち釘のパチンコ盤', holes: 5, stock: 8, payouts: [0, 2, 0, 1, 0, 2, 0] },
 		{ id: 'double-funnel-star', name: '二段じょうごの星盤', holes: 5, stock: 8, payouts: [0, 1, 0, 2, 0, 1, 0] },
-		{ id: 'cascade-forest', name: '大瀑布の乱釘盤', holes: 6, stock: 9, payouts: [1, 0, 2, 0, 2, 0, 1] }
+		{ id: 'cascade-forest', name: '大瀑布の乱釘盤', holes: 6, stock: 9, payouts: [1, 0, 2, 0, 2, 0, 1] },
+		{ id: 'trampoline-return', name: 'トランポリン返し盤', holes: 5, stock: 8, payouts: [0, 1, 0, 2, 0, 1, 0] },
+		{ id: 'triple-triangle', name: '三角バンパー連打盤', holes: 5, stock: 8, payouts: [0, 1, 0, 2, 0, 1, 0] },
+		{ id: 'cross-bank', name: 'クロス跳ね返り盤', holes: 5, stock: 8, payouts: [0, 1, 0, 2, 0, 1, 0] },
+		{ id: 'funnel-bounce', name: 'じょうご＋跳ね返し盤', holes: 5, stock: 8, payouts: [0, 1, 0, 2, 0, 1, 0] },
+		{ id: 'center-delta', name: '大三角バンパーと釘の森', holes: 5, stock: 8, payouts: [1, 0, 2, 0, 2, 0, 1] }
 	])('$name は釘と穴だけで遊べる', ({ id, name, holes, stock, payouts }) => {
 		const stage = stageById(id)!;
 		expect(stage).toBeDefined();
@@ -31,7 +36,6 @@ describe('ステージ定義', () => {
 		expect(stage.rules.initialBalls).toBe(stock);
 		expect(stage.pockets.map((pocket) => pocket.payout)).toEqual([...payouts]);
 		expect(stage.nails.length).toBeGreaterThan(0);
-		expect(stage.bumpers).toEqual([]);
 		expect(stage.guides).toEqual([]);
 	});
 
@@ -45,8 +49,18 @@ describe('ステージ定義', () => {
 		}
 	});
 
-	test('ステージは 5 面（じょうごの釘盤＋新 4 面）', () => {
-		expect(STAGES).toHaveLength(5);
+	test('輪ゴムの 5 面はピン 50 本以上・輪ゴム 2 本以上・ガイドなし', () => {
+		for (const id of ['trampoline-return', 'triple-triangle', 'cross-bank', 'funnel-bounce', 'center-delta']) {
+			const stage = stageById(id)!;
+			expect(stage.nails.length).toBeGreaterThanOrEqual(50);
+			expect(stage.nails.length).toBeLessThanOrEqual(80);
+			expect(stage.bumpers.length).toBeGreaterThanOrEqual(2);
+			expect(stage.guides).toEqual([]);
+		}
+	});
+
+	test('ステージは 10 面（釘 5 面＋輪ゴム 5 面）', () => {
+		expect(STAGES).toHaveLength(10);
 		expect(DEFAULT_STAGE_ID).toBe('funnel-nails');
 		expect(STAGES[0].id).toBe('funnel-nails');
 	});

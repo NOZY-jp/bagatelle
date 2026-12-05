@@ -11,9 +11,14 @@
  * `/screen` の切り替え UI と物理・描画は `STAGES` だけを読む。
  */
 import { CASCADE_FOREST } from './cascade-forest';
+import { CENTER_DELTA } from './center-delta';
+import { CROSS_BANK } from './cross-bank';
 import { DIAMOND_FOREST } from './diamond-forest';
 import { DOUBLE_FUNNEL_STAR } from './double-funnel-star';
+import { FUNNEL_BOUNCE } from './funnel-bounce';
 import { FUNNEL_NAILS } from './funnel-nails';
+import { TRAMPOLINE_RETURN } from './trampoline-return';
+import { TRIPLE_TRIANGLE } from './triple-triangle';
 import { WAVE_PINS } from './wave-pins';
 import type { StageDefinition } from './types';
 
@@ -22,7 +27,12 @@ export const STAGES: readonly StageDefinition[] = [
 	DIAMOND_FOREST,
 	WAVE_PINS,
 	DOUBLE_FUNNEL_STAR,
-	CASCADE_FOREST
+	CASCADE_FOREST,
+	TRAMPOLINE_RETURN,
+	TRIPLE_TRIANGLE,
+	CROSS_BANK,
+	FUNNEL_BOUNCE,
+	CENTER_DELTA
 ];
 
 export const DEFAULT_STAGE_ID = FUNNEL_NAILS.id;
