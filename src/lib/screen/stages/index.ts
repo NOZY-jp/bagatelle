@@ -16,6 +16,8 @@ import { DOUBLE_FUNNEL_STAR } from './double-funnel-star';
 import { FUNNEL_NAILS } from './funnel-nails';
 import { WAVE_PINS } from './wave-pins';
 import { STAGGERED_HOLES } from './staggered-holes';
+import { HANGING_RING_CASCADE } from './hanging-rings';
+import { TWIN_WINDMILLS } from './twin-windmills';
 import type { StageDefinition } from './types';
 
 export const STAGES: readonly StageDefinition[] = [
@@ -24,7 +26,9 @@ export const STAGES: readonly StageDefinition[] = [
 	WAVE_PINS,
 	DOUBLE_FUNNEL_STAR,
 	CASCADE_FOREST,
-	STAGGERED_HOLES
+	STAGGERED_HOLES,
+	HANGING_RING_CASCADE,
+	TWIN_WINDMILLS
 ];
 
 export const DEFAULT_STAGE_ID = FUNNEL_NAILS.id;
