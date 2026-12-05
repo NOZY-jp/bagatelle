@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { BOARD, LAYOUT, buildBoard } from './data';
 import { toRenderModel } from './renderModel';
+import { WINDMILL } from './windmill';
 
 describe('描画モデル', () => {
 	test('物理と同じ盤面データから作る（要素が 1 対 1 で対応する）', () => {
@@ -42,18 +43,20 @@ describe('描画モデル', () => {
 		}
 	});
 
-	test('風車は掃過円で描く（実盤面には #17 まで置かない）', () => {
-		// #12 の実盤面に風車は無い（#17・#18 の担当）。掃過円の描画は配置を差し替えて確かめる。
-		expect(BOARD.elements.some((element) => element.kind === 'windmill')).toBe(false);
+	test('風車は掃過円で描く（#18）', () => {
+		// #18 で実盤面に 2 基置いた。掃過円の半径は羽根の外形を含む 85px。
+		const mills = BOARD.elements.filter((element) => element.kind === 'windmill');
+		expect(mills.length).toBe(2);
 		const board = buildBoard({
 			...LAYOUT,
 			pockets: LAYOUT.pockets.filter((pocket) => pocket.role === 'bottom'),
-			windmills: [{ id: 'windmill-test', x: 110, y: 620 }]
+			windmills: [{ id: 'windmill-test', x: 110, y: 620, direction: 1 }]
 		});
 		const model = toRenderModel(board);
 		const windmill = board.elements.find((element) => element.kind === 'windmill');
 		expect(windmill?.motion.type).toBe('rotate');
 		if (windmill?.motion.type === 'rotate') {
+			expect(windmill.motion.sweepRadius).toBe(WINDMILL.sweepRadius);
 			const primitive = model.primitives.find((p) => p.id === windmill.id);
 			if (primitive?.type === 'circle') expect(primitive.radius).toBe(windmill.motion.sweepRadius);
 		}

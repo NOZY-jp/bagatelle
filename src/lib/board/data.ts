@@ -13,6 +13,7 @@
 import { distancePointSegment, pointInPolygon, polylineSegments } from './geometry';
 import { bladePassGap, tulipClosedBlades } from './tulip';
 import type { Board, BoardElement, PocketRole, Rect, Vec2 } from './types';
+import { WINDMILL, windmillSweptCircle, type WindmillDirection } from './windmill';
 
 const DIMENSIONS = {
 	width: 1920,
@@ -53,9 +54,10 @@ export const CLEARANCE = {
 	/** 穴と壁: 玉の半径（穴の入口に玉が入れる） */
 	pocketToWall: DIMENSIONS.ballRadius,
 	/**
-	 * 可動役物の掃過域と釘: 表面間で玉の半径。
-	 * 可動役物は玉を弾くので、釘同士のような「通り抜けの余白」は要求しない。
-	 * 代わりに掃過円が釘に触れないこと、玉が挟まらないこと（玉の半径）を要求する。
+	 * 可動役物（チューリップの羽根）の掃過域と釘: 表面間で玉の半径。
+	 * チューリップの羽根は口のまわりだけを動くので、`bladePassGap` の規則で釘を外す。
+	 * **風車はこれを使わない**。掃過円 85px と周囲の間隔は玉の直径 80px を要求する
+	 * （`windmill.ts` の `WINDMILL.clearance`。#18）。
 	 */
 	pegToMovingPart: DIMENSIONS.ballRadius,
 	/** 可動役物の掃過域と穴: 表面間で玉の半径（可動域で穴の入口を塞がない） */
@@ -156,12 +158,16 @@ export type PocketSpec = {
 
 export type PegRowSpec = { y: number; firstX: number; count: number };
 
+export type WindmillSpec = { id: string; x: number; y: number; direction: WindmillDirection };
+
 export type LayoutSpec = {
 	/** 釘の並び。行ごとに半分ずらした千鳥にする。 */
 	pegRows: PegRowSpec[];
 	pegSpacing: number;
-	windmills: { id: string; x: number; y: number }[];
+	windmills: WindmillSpec[];
 	windmillRadius: number;
+	/** 羽根の太さ（px）。検証の掃過円は radius + bladeThickness になる（#18）。 */
+	windmillBladeThickness: number;
 	tulip: { id: string; x: number; y: number; radius: number };
 	/** チューリップ以外の穴。 */
 	pockets: PocketSpec[];
@@ -178,7 +184,10 @@ export type LayoutSpec = {
  *   中穴と増玉穴は釘の第3列と第4列の間（y=770）に、第4列の釘の x に合わせて置く。
  *   こうすると各穴が消す釘は真下の 1 本だけで、下段の釘が痩せない（設計書 4.2 の「実装中に決める」）。
  * - 底穴は y=930 に 240 間隔で 7 個。中央だけ +1 球。
- * - 風車は #17・#18 の担当なので、この盤面には置かない（掃過域の検証は検証器のテストで残す）。
+ * - 風車 2 基（#18）はチューリップの左右の上、(575,580) と (1460,585)。
+ *   掃過円（半径 65 + 羽根の太さ 20 = 85）と周囲の釘・穴・壁の間隔を玉の直径 80px 以上
+ *   空けるため、このまわりの釘は `pegAllowed` が置かない（28 → 17 本）。
+ *   2 基は逆方向に回す（左が時計回り、右が反時計回り）。
  */
 export const LAYOUT: LayoutSpec = {
 	pegRows: [
@@ -189,8 +198,13 @@ export const LAYOUT: LayoutSpec = {
 		{ y: 820, firstX: 130, count: 11 }
 	],
 	pegSpacing: 148,
-	windmills: [],
-	windmillRadius: 65,
+	windmills: [
+		// チューリップの左右の上。2 基を 340px 離して置き、間と下に玉が抜けられるようにする。
+		{ id: 'windmill-left', x: 575, y: 580, direction: 1 },
+		{ id: 'windmill-right', x: 1460, y: 585, direction: -1 }
+	],
+	windmillRadius: WINDMILL.radius,
+	windmillBladeThickness: WINDMILL.bladeThickness,
 	tulip: { id: 'tulip-center', x: 960, y: 700, radius: 70 },
 	pockets: [
 		// 中穴（+1）。当たり穴はこのうち 1 つ（#14）。左右 2 つずつ。
@@ -289,9 +303,11 @@ function pegAllowed(center: Vec2, layout: LayoutSpec): boolean {
 		}
 	}
 	for (const mill of layout.windmills) {
+		// 風車の掃過円。羽根は玉を弾くが、玉が挟まらないように玉の直径を空ける（#18）。
+		const swept = windmillSweptCircle(mill);
 		if (
-			surfaceGap(Math.hypot(center.x - mill.x, center.y - mill.y), layout.windmillRadius) <
-			CLEARANCE.pegToMovingPart
+			surfaceGap(Math.hypot(center.x - swept.center.x, center.y - swept.center.y), swept.radius) <
+			WINDMILL.clearance
 		) {
 			return false;
 		}
@@ -492,9 +508,15 @@ function buildElements(layout: LayoutSpec): BoardElement[] {
 		elements.push({
 			id: mill.id,
 			kind: 'windmill',
-			shape: { type: 'circle', center: { x: mill.x, y: mill.y }, radius: layout.windmillRadius },
-			// 羽根が回るので、半径全体が掃過域になる。
-			motion: { type: 'rotate', pivot: { x: mill.x, y: mill.y }, sweepRadius: layout.windmillRadius },
+			// 掃過円を shape にも持たせる。検証・到達性は掃過円で見る（#18）。
+			shape: { type: 'circle', center: { x: mill.x, y: mill.y }, radius: WINDMILL.sweepRadius },
+			motion: {
+				type: 'rotate',
+				pivot: { x: mill.x, y: mill.y },
+				sweepRadius: WINDMILL.sweepRadius,
+				direction: mill.direction,
+				angularSpeed: WINDMILL.angularSpeed
+			},
 			solid: true,
 			label: '風車'
 		});

@@ -19,6 +19,7 @@ import {
 	type TulipState
 } from '../../board/tulip';
 import type { Board, BoardElement, Vec2 } from '../../board/types';
+import { WINDMILL } from '../../board/windmill';
 import { createTulipBlades, type TulipBladeBodies } from './tulipBlades';
 
 let rapierReady: Promise<void> | null = null;
@@ -68,6 +69,8 @@ export type HeadlessBoard = {
 	dropBall(point: Vec2, velocity?: Vec2): BallHandle;
 	/** 風車の角度を 0 に戻す（投球ごとに再現できるようにする）。 */
 	resetWindmills(): void;
+	/** 風車のいまの角度（rad・向きを含む）と回転数。テストと描画の確認用。 */
+	windmills(): { id: string; angle: number; direction: 1 | -1; speed: number }[];
 	/** チューリップのいまの状態（テストと掃引の確認用）。 */
 	tulip(): {
 		mode: TulipMode;
@@ -167,7 +170,17 @@ export async function createHeadlessBoard(
 		);
 	}
 
-	const windmills: { body: RAPIER.RigidBody; pivot: Vec2 }[] = [];
+	const windmills: {
+		id: string;
+		body: RAPIER.RigidBody;
+		pivot: Vec2;
+		/** 回転の向き（+1 / -1）。2 基は逆方向（#18）。 */
+		direction: 1 | -1;
+		/** 角速度（rad/s）。 */
+		speed: number;
+		/** いまの角度（rad）。 */
+		angle: number;
+	}[] = [];
 
 	for (const element of board.elements) {
 		if (!element.solid) continue;
@@ -189,20 +202,28 @@ export async function createHeadlessBoard(
 			const body = world.createRigidBody(
 				RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(pivot.x, pivot.y, 0)
 			);
-			// 羽根 2 枚。掃過円の内側だけを動く。
+			// 羽根 4 枚（#18）。2 本の直方体を直交させて 4 枚にする。太さは WINDMILL.bladeThickness。
+			const half = WINDMILL.bladeThickness / 2;
 			world.createCollider(
-				RAPIER.ColliderDesc.cuboid(sweepRadius, 5, 6)
+				RAPIER.ColliderDesc.cuboid(WINDMILL.radius, half, half)
 					.setRestitution(pegRestitution)
 					.setFriction(FRICTION),
 				body
 			);
 			world.createCollider(
-				RAPIER.ColliderDesc.cuboid(5, sweepRadius, 6)
+				RAPIER.ColliderDesc.cuboid(half, WINDMILL.radius, half)
 					.setRestitution(pegRestitution)
 					.setFriction(FRICTION),
 				body
 			);
-			windmills.push({ body, pivot });
+			windmills.push({
+				id: element.id,
+				body,
+				pivot,
+				direction: element.motion.direction,
+				speed: options.windmillAngularSpeed ?? element.motion.angularSpeed,
+				angle: 0
+			});
 			continue;
 		}
 	}
@@ -305,8 +326,7 @@ export async function createHeadlessBoard(
 		return createBall(x, y, { x: -speed, y: velocity.y });
 	}
 
-	/** 風車の角速度（rad/s）。掃過円の内側だけを回る。 */
-	const WINDMILL_ANGULAR_SPEED = options.windmillAngularSpeed ?? 1.6;
+	/** 風車の角速度（rad/s）。既定は盤面データ（#18: 1.2）。 */
 	let windmillAngle = 0;
 
 	function step() {
@@ -320,10 +340,17 @@ export async function createHeadlessBoard(
 		}
 
 		if (windmills.length > 0) {
-			windmillAngle += WINDMILL_ANGULAR_SPEED * board.dimensions.fixedDt;
-			const half = windmillAngle / 2;
-			const rotation = { x: 0, y: 0, z: Math.sin(half), w: Math.cos(half) };
-			for (const mill of windmills) mill.body.setNextKinematicRotation(rotation);
+			windmillAngle += board.dimensions.fixedDt;
+			for (const mill of windmills) {
+				mill.angle = mill.direction * mill.speed * windmillAngle;
+				const half = mill.angle / 2;
+				mill.body.setNextKinematicRotation({
+					x: 0,
+					y: 0,
+					z: Math.sin(half),
+					w: Math.cos(half)
+				});
+			}
 		}
 		world.step();
 	}
@@ -364,6 +391,7 @@ export async function createHeadlessBoard(
 	function resetWindmills() {
 		windmillAngle = 0;
 		for (const mill of windmills) {
+			mill.angle = 0;
 			mill.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
 			mill.body.setNextKinematicRotation({ x: 0, y: 0, z: 0, w: 1 });
 		}
@@ -379,6 +407,13 @@ export async function createHeadlessBoard(
 		pocketAt,
 		dropBall,
 		resetWindmills,
+		windmills: () =>
+			windmills.map((mill, index) => ({
+				id: mill.id || `windmill-${index}`,
+				angle: mill.angle,
+				direction: mill.direction,
+				speed: mill.speed
+			})),
 		tulip: () => ({
 			mode: tulipMode,
 			phase: tulipPoseAt(tulipState.elapsed).phase,

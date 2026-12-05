@@ -58,6 +58,7 @@ import {
 } from '../config';
 import { advanceLift, liftDelayFor, type LiftProgress } from '../launch/lift';
 import { createTulipBlades, type TulipBladeBodies } from './tulipBlades';
+import { WINDMILL } from '../../board/windmill';
 
 /** プレイヤーの色の番号（0..5）。色そのものは描画側が決める（§4.5 の6色）。 */
 export type Owner = number;
@@ -113,6 +114,8 @@ export type TulipView = {
 	hold: number;
 	/** タイマーの経過秒（予告の脈を描くのに使う）。 */
 	elapsed: number;
+	/** 開いている残り秒（開でなければ 0）。#18 の残り時間の弧に使う。 */
+	openRemaining: number;
 };
 
 /** 画面が持つローカルの払い出し累計（#15 でサーバーの Cookie に接続する）。 */
@@ -133,6 +136,19 @@ export type BallView = {
 	trail: Vec2[];
 	/** 放出からの秒数（放出直後の閃光に使う）。flight でだけ意味がある。 */
 	flightAge: number;
+	/** いまの速さ（px/s）。トレイルの長さを速さで変える（#18）。 */
+	speed: number;
+};
+
+/** 風車の見えている状態（#18）。角度は物理と同じキネマティックの角度。 */
+export type WindmillView = {
+	id: string;
+	/** 設計座標の回転中心。 */
+	center: Vec2;
+	/** いまの角度（rad・向きを含む）。 */
+	angle: number;
+	direction: 1 | -1;
+	angularSpeed: number;
 };
 
 /** 放出の閃光。描画だけが使う。 */
@@ -147,6 +163,8 @@ export type BoardView = {
 	hot: HotPocketView;
 	/** 中央チューリップの開閉（#17）。 */
 	tulip: TulipView;
+	/** 風車 2 基の角度（#18）。 */
+	windmills: WindmillView[];
 	/** リフトのシュート（ワールド座標）。描画は常にこれを描く。 */
 	chute: Vec2[];
 	/** 曲がり区間の始点（描画でまっすぐなレールと曲がりを塗り分ける）。 */
@@ -170,7 +188,7 @@ export type BoardWorld = {
 	cull(): void;
 	/** 捕捉イベントを取り出す（取り出したら消える）。実況と #15 の送信に使う。 */
 	takeCaptures(): CaptureEvent[];
-	/** チューリップの羽根（描画と確認用。設計座標ではなくワールド座標）。 */
+	/** チューリップの羽根（描画と確認用）。 */
 	tulipBlades(): { left: { hinge: Vec2; tip: Vec2 }; right: { hinge: Vec2; tip: Vec2 } } | null;
 	/** ローカルの払い出し累計（#15 でサーバーの Cookie に置き換える）。 */
 	payoutTotals(): PayoutTotals;
@@ -307,6 +325,55 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 	const tulip = tulipSpec(layout.board);
 	/** チューリップの羽根（キネマティック）。閉時は屋根、開時は左右へ退く。 */
 	const blades: TulipBladeBodies | null = createTulipBlades(world, layout.board, toWorld);
+
+	/**
+	 * 風車（#18）。キネマティックの羽根 4 枚（直交する 2 本の直方体）を毎ステップ回す。
+	 * 角度は設計座標の回転中心に対して向き（±1）付きで進める。描画も同じ角度を使う。
+	 */
+	const windmills: {
+		id: string;
+		center: Vec2;
+		body: RAPIER.RigidBody;
+		direction: 1 | -1;
+		angularSpeed: number;
+		angle: number;
+	}[] = [];
+	for (const element of layout.board.elements) {
+		if (element.kind !== 'windmill' || element.motion.type !== 'rotate') continue;
+		if (element.shape.type !== 'circle') continue;
+		const pivot = toWorld(element.motion.pivot);
+		const body = world.createRigidBody(
+			RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(pivot.x, pivot.y, 0)
+		);
+		const half = WINDMILL.bladeThickness / 2;
+		for (const [hx, hy] of [
+			[WINDMILL.radius, half],
+			[half, WINDMILL.radius]
+		]) {
+			world.createCollider(
+				RAPIER.ColliderDesc.cuboid(hx, hy, half)
+					.setRestitution(RESTITUTION_PEG)
+					.setFriction(0.05),
+				body
+			);
+		}
+		windmills.push({
+			id: element.id,
+			center: { ...element.shape.center },
+			body,
+			direction: element.motion.direction,
+			angularSpeed: element.motion.angularSpeed,
+			angle: 0
+		});
+	}
+
+	function windmillStep() {
+		for (const mill of windmills) {
+			mill.angle += mill.direction * mill.angularSpeed * FIXED_DT;
+			const half = mill.angle / 2;
+			mill.body.setNextKinematicRotation({ x: 0, y: 0, z: Math.sin(half), w: Math.cos(half) });
+		}
+	}
 	/** 開閉のタイマー（画面の 1 本）。ページを再読み込みすると 0 に戻る。 */
 	let tulipState: TulipState = createTulipState();
 	/** 当たり穴の状態（§3.3）。物理の固定刻みで進む。 */
@@ -603,6 +670,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		let steps = 0;
 		while (accumulator >= FIXED_DT && steps < MAX_SUBSTEPS) {
 			tulipStep();
+			windmillStep();
 			world.step();
 			captureStep();
 			accumulator -= FIXED_DT;
@@ -671,6 +739,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		const balls: BallView[] = [];
 		for (const entry of entries.values()) {
 			const { x, y } = entry.body.translation();
+			const velocity = entry.body.linvel();
 			balls.push({
 				id: entry.id,
 				x,
@@ -680,7 +749,8 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 				phase: entry.phase,
 				age: entry.age,
 				trail: entry.trail.map((point) => ({ ...point })),
-				flightAge: entry.flightAge
+				flightAge: entry.flightAge,
+				speed: Math.hypot(velocity.x, velocity.y)
 			});
 		}
 		const pose = tulipPoseAt(tulipState.elapsed);
@@ -695,8 +765,16 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 				warningProgress: pose.warningProgress,
 				open: tulipCaptureEnabled(tulipState),
 				hold: tulipState.hold,
-				elapsed: tulipState.elapsed
+				elapsed: tulipState.elapsed,
+				openRemaining: pose.openRemaining
 			},
+			windmills: windmills.map((mill) => ({
+				id: mill.id,
+				center: { ...mill.center },
+				angle: mill.angle,
+				direction: mill.direction,
+				angularSpeed: mill.angularSpeed
+			})),
 			chute: path.samples.map(toWorld),
 			turnStart: toWorld(path.turnStart)
 		};

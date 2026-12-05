@@ -24,7 +24,7 @@ function windmill(id: string, x: number, y: number, radius = 65): BoardElement {
 		id,
 		kind: 'windmill',
 		shape: { type: 'circle', center: { x, y }, radius },
-		motion: { type: 'rotate', pivot: { x, y }, sweepRadius: radius },
+		motion: { type: 'rotate', pivot: { x, y }, sweepRadius: radius, direction: 1, angularSpeed: 1.2 },
 		solid: true
 	};
 }

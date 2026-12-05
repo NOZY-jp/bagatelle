@@ -22,7 +22,10 @@ import type { DebugModel } from '../../board/debug';
 import { toRenderModel, type RenderPrimitive } from '../../board/renderModel';
 import type { Board } from '../../board/types';
 import { DESIGN_HEIGHT, DESIGN_WIDTH } from '../config';
-import type { BallView, BoardView, HotPocketView, TulipView } from '../physics/world';
+import type { BallView, BoardView, HotPocketView, TulipView, WindmillView } from '../physics/world';
+import { WINDMILL, windmillBlades } from '../../board/windmill';
+import { trailPointsFor } from './trail';
+import { PULSE, pulse01 } from './pulse';
 import {
 	burstConfetti,
 	confettiActive,
@@ -182,7 +185,8 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 		flashes: [],
 		captures: [],
 		hot: { pocketId: HOT_POCKET_ORDER[0], remaining: 0 },
-		tulip: { phase: 'closed', openness: 0, warningProgress: 0, open: false, hold: 0, elapsed: 0 },
+		tulip: { phase: 'closed', openness: 0, warningProgress: 0, open: false, hold: 0, elapsed: 0, openRemaining: 0 },
+		windmills: [],
 		chute: [],
 		turnStart: { x: 0, y: 0 }
 	};
@@ -559,27 +563,38 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 		g.restore();
 	}
 
-	/** 軌跡（色付きの粒）。飛んでいる玉は少し薄く、短く見せる（§6.2）。 */
+	/** 軌跡（色付きの尾）。速い玉ほど長く、玉が多いときは短くする（#18）。 */
 	function drawTrail(
 		g: CanvasRenderingContext2D,
-		trail: { x: number; y: number }[],
-		owner: number,
-		flying = false
+		ball: BallView,
+		flying: boolean
 	) {
+		const trail = ball.trail;
 		if (trail.length === 0) return;
-		const color = playerColor(owner).hex;
-		// 飛んでいる玉は軌跡が長く伸びるので、古い側を薄く・小さくする。
-		const points = flying ? trail.slice(-8) : trail;
+		const points = trailPointsFor(ball.speed, view.balls.length, { lift: !flying });
+		const shown = trail.slice(-points);
+		if (shown.length < 2) return;
+
+		const color = playerColor(ball.owner).hex;
+		const last = designPoint(shown[shown.length - 1]);
 		g.save();
-		points.forEach((point, index) => {
-			const t = (index + 1) / (points.length + 1);
+		g.beginPath();
+		shown.forEach((point, index) => {
 			const at = designPoint(point);
-			g.beginPath();
-			g.arc(at.x, at.y, (flying ? 3 : 4) + (flying ? 7 : 12) * t, 0, Math.PI * 2);
-			g.fillStyle = color;
-			g.globalAlpha = (flying ? 0.08 : 0.1) + (flying ? 0.22 : 0.35) * t;
-			g.fill();
+			if (index === 0) g.moveTo(at.x, at.y);
+			else g.lineTo(at.x, at.y);
 		});
+		g.lineTo(last.x, last.y);
+		g.lineCap = 'round';
+		g.lineJoin = 'round';
+		// 外側の淡い光 → 内側の濃い芯の 2 本で、点を重ねずに尾を描く（40 球でも負荷が増えない）。
+		g.globalAlpha = flying ? 0.2 : 0.16;
+		g.strokeStyle = color;
+		g.lineWidth = flying ? 16 : 20;
+		g.stroke();
+		g.globalAlpha = flying ? 0.7 : 0.46;
+		g.lineWidth = flying ? 7 : 8;
+		g.stroke();
 		g.restore();
 	}
 
@@ -617,7 +632,7 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 		const at = designPoint(ball);
 		const sprite = ballSprites[ball.owner % ballSprites.length];
 		const flying = ball.phase === 'flight';
-		drawTrail(g, ball.trail, ball.owner, flying);
+		drawTrail(g, ball, flying);
 		if (!flying) drawCup(g, at.x, at.y, ball.owner);
 		g.drawImage(sprite, at.x - spriteSize / 2, at.y - spriteSize / 2, spriteSize, spriteSize);
 		drawBallNumber(g, at.x, at.y, ball.number);
@@ -652,9 +667,8 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 		const pocket = pocketShapes.get(hot.pocketId);
 		if (!pocket) return;
 		const { center, radius } = pocket;
-		const seconds = performance.now() / 1000;
-		// 1.05 秒で 1 回、ゆっくり脈打つ。
-		const pulse = 0.5 + 0.5 * Math.sin((seconds / 1.05) * Math.PI * 2);
+		// 点滅は pulse.ts の周波数だけを使う（3Hz 以下）。
+		const pulse = pulse01(performance.now() / 1000, PULSE.hotPocketHz);
 
 		g.save();
 
@@ -779,15 +793,192 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 	}
 
 	/**
+	 * 風車（#18）。羽根 4 枚を物理と同じ角度（`BoardView.windmills`）で描く。
+	 * 回転中心は真鍮の軸、羽根は木に真鍮の縁。掃過円はうっすら見せて可動域を伝える。
+	 */
+	function drawWindmills(g: CanvasRenderingContext2D, mills: WindmillView[]) {
+		for (const mill of mills) {
+			const center = mill.center;
+			const blades = windmillBlades(center, mill.angle);
+
+			g.save();
+			// 掃過円（可動域）。玉はここまでしか来られない。
+			g.beginPath();
+			g.arc(center.x, center.y, WINDMILL.sweepRadius, 0, Math.PI * 2);
+			g.strokeStyle = 'rgba(194, 136, 56, 0.16)';
+			g.setLineDash([10, 10]);
+			g.lineWidth = 2;
+			g.stroke();
+			g.setLineDash([]);
+
+			// 羽根の影（右下）→ 羽根 → 上面の光。
+			for (const pass of ['shadow', 'blade', 'shine'] as const) {
+				for (const blade of blades) {
+					const dx = blade.tip.x - blade.hinge.x;
+					const dy = blade.tip.y - blade.hinge.y;
+					const length = Math.hypot(dx, dy) || 1;
+					const nx = (-dy / length) * (blade.thickness / 2);
+					const ny = (dx / length) * (blade.thickness / 2);
+					const offset = pass === 'shadow' ? 6 : 0;
+					const scale = pass === 'shine' ? 0.45 : 1;
+
+					g.beginPath();
+					g.moveTo(blade.hinge.x + nx * scale + offset, blade.hinge.y + ny * scale + offset);
+					g.lineTo(blade.tip.x + nx * scale + offset, blade.tip.y + ny * scale + offset);
+					g.lineTo(blade.tip.x - nx * scale + offset, blade.tip.y - ny * scale + offset);
+					g.lineTo(blade.hinge.x - nx * scale + offset, blade.hinge.y - ny * scale + offset);
+					g.closePath();
+
+					if (pass === 'shadow') {
+						g.fillStyle = 'rgba(40, 24, 12, 0.28)';
+						g.fill();
+						continue;
+					}
+					if (pass === 'blade') {
+						const fill = g.createLinearGradient(
+							blade.hinge.x - nx,
+							blade.hinge.y - ny,
+							blade.hinge.x + nx,
+							blade.hinge.y + ny
+						);
+						fill.addColorStop(0, '#f0c173');
+						fill.addColorStop(0.5, BRASS);
+						fill.addColorStop(1, '#8a5a20');
+						g.fillStyle = fill;
+						g.fill();
+						g.lineJoin = 'round';
+						g.lineWidth = 2;
+						g.strokeStyle = 'rgba(36, 26, 18, 0.7)';
+						g.stroke();
+						continue;
+					}
+					g.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+					g.lineWidth = 2;
+					g.stroke();
+				}
+			}
+
+			// 軸。
+			g.beginPath();
+			g.arc(center.x, center.y, 12, 0, Math.PI * 2);
+			g.fillStyle = '#f0c173';
+			g.fill();
+			g.lineWidth = 3;
+			g.strokeStyle = '#8a5a20';
+			g.stroke();
+			g.beginPath();
+			g.arc(center.x - 2, center.y - 2, 4, 0, Math.PI * 2);
+			g.fillStyle = 'rgba(255, 255, 255, 0.75)';
+			g.fill();
+			g.restore();
+		}
+	}
+
+	/**
 	 * チューリップ（#17）。羽根の角度は物理と同じ `tulipBlades()` から取る。
 	 * 閉 = 口の上の屋根、開 = 左右へ退く。予告は縮むリングと光（2Hz、3Hz 以下）。
+	 */
+	/** チューリップの状態を示す小さな札（5m からでも読めるように状態を文字でも出す）。 */
+	function drawTulipPill(
+		g: CanvasRenderingContext2D,
+		x: number,
+		y: number,
+		text: string,
+		style: 'closed' | 'warning' | 'open',
+		alpha = 1
+	) {
+		g.save();
+		g.font = `700 28px ${FONT}`;
+		g.textAlign = 'center';
+		g.textBaseline = 'middle';
+		g.globalAlpha = alpha;
+		const width = Math.max(g.measureText(text).width + 34, 84);
+		const height = 46;
+		const fill =
+			style === 'open' ? 'rgba(255, 211, 92, 0.95)' : style === 'warning' ? 'rgba(38, 22, 8, 0.92)' : 'rgba(38, 22, 8, 0.88)';
+		const stroke = style === 'closed' ? 'rgba(247, 241, 230, 0.7)' : HOT_GOLD;
+		g.fillStyle = fill;
+		roundRect(g, x - width / 2, y - height / 2, width, height, 12);
+		g.fill();
+		g.lineWidth = 3;
+		g.strokeStyle = stroke;
+		g.stroke();
+		g.fillStyle = style === 'open' ? '#241a12' : style === 'warning' ? HOT_GOLD : LABEL;
+		g.fillText(text, x, y + 1);
+		g.restore();
+	}
+
+	/** 残り時間の弧（12 時から時計回り。`remaining` 0..1）。 */
+	function drawCountdownRing(
+		g: CanvasRenderingContext2D,
+		center: { x: number; y: number },
+		radius: number,
+		remaining: number,
+		color: string,
+		width = 6
+	) {
+		const start = -Math.PI / 2;
+		const end = start + Math.PI * 2 * Math.min(Math.max(remaining, 0), 1);
+		g.save();
+		g.beginPath();
+		g.arc(center.x, center.y, radius, start, end);
+		g.strokeStyle = color;
+		g.lineWidth = width;
+		g.lineCap = 'round';
+		g.stroke();
+		g.restore();
+	}
+
+	/**
+	 * チューリップ（#17・#18）。羽根の角度は物理と同じ `tulipBlades()` から取る。
+	 *
+	 * 5m から見ても **閉（屋根）と開（口）が判別できる**ように、#18 で次を強めた:
+	 * - 閉: 屋根を濃い緑の板として太い輪郭で描き、下に濃い影を落とす。口は屋根で隠れる。
+	 * - 開: 口を大きな濃茶の円として見せ、金の縁と内側の光を付ける。残り時間の弧を出す。
+	 * - 予告: 縮むリング（2Hz）に加えて、残り時間の弧と「まもなく開く」の札を出す。
+	 * - どの状態でも口の上に「閉」「開 +3球」の札を出し、色だけで意味を伝えない。
 	 */
 	function drawTulip(g: CanvasRenderingContext2D, view2: TulipView) {
 		if (!tulip) return;
 		const { center, radius } = tulip;
-		const pulse = tulipWarningPulse(view2.elapsed);
+		const pulse = pulse01(view2.elapsed, PULSE.tulipWarningHz);
+		const openness = Math.min(Math.max(view2.openness, 0), 1);
+		const bars = tulipBlades(center, radius, openness);
 
-		// 予告: 外から縮むリングと、口の内側の光。開く 1 秒前だけ。
+		// 1. 口（穴）。閉じている間は屋根の板が上に重なるので見えない。
+		g.save();
+		const mouth = g.createRadialGradient(
+			center.x,
+			center.y + radius * 0.2,
+			radius * 0.15,
+			center.x,
+			center.y,
+			radius
+		);
+		mouth.addColorStop(0, HOLE_DEEP);
+		mouth.addColorStop(1, HOLE);
+		g.beginPath();
+		g.arc(center.x, center.y, radius, 0, Math.PI * 2);
+		g.fillStyle = mouth;
+		g.fill();
+		// 開いているときは金の太い縁（開いていることが 5m から分かる）。
+		g.lineWidth = openness > 0.5 ? 8 : 5;
+		g.strokeStyle = openness > 0.5 ? HOT_GOLD : BRASS;
+		g.stroke();
+
+		if (openness > 0.02) {
+			const glow = g.createRadialGradient(center.x, center.y, radius * 0.1, center.x, center.y, radius);
+			glow.addColorStop(0, `rgba(255, 211, 92, ${0.5 * openness})`);
+			glow.addColorStop(0.6, `rgba(255, 211, 92, ${0.18 * openness})`);
+			glow.addColorStop(1, 'rgba(255, 211, 92, 0)');
+			g.beginPath();
+			g.arc(center.x, center.y, radius, 0, Math.PI * 2);
+			g.fillStyle = glow;
+			g.fill();
+		}
+		g.restore();
+
+		// 2. 予告: 外から縮むリング（2Hz・3Hz 以下）と、残り 1 秒の弧。
 		if (view2.phase === 'warning') {
 			const t = Math.min(Math.max(view2.warningProgress, 0), 1);
 			const ringRadius = radius * 2.1 - radius * 1.0 * t;
@@ -795,43 +986,79 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 			g.beginPath();
 			g.arc(center.x, center.y, ringRadius, 0, Math.PI * 2);
 			g.strokeStyle = `rgba(255, 211, 92, ${0.45 + 0.45 * pulse})`;
-			g.lineWidth = 5;
+			g.lineWidth = 6;
 			g.shadowColor = HOT_GOLD;
 			g.shadowBlur = 16 + 18 * pulse;
 			g.stroke();
 			g.shadowBlur = 0;
-
-			const glow = g.createRadialGradient(center.x, center.y, radius * 0.2, center.x, center.y, radius);
-			glow.addColorStop(0, `rgba(255, 211, 92, ${0.28 + 0.22 * pulse})`);
-			glow.addColorStop(1, 'rgba(255, 211, 92, 0)');
-			g.beginPath();
-			g.arc(center.x, center.y, radius, 0, Math.PI * 2);
-			g.fillStyle = glow;
-			g.fill();
 			g.restore();
+			drawCountdownRing(g, center, radius + 16, 1 - t, HOT_GOLD, 9);
 		}
 
-		// 開いている口の内側の金色の光。
-		if (view2.openness > 0.02) {
+		// 3. 開いている残り時間（2.5 秒）の弧。閉じる予告にもなる。
+		if (view2.phase === 'open' && openness >= 1) {
+			const ratio = Math.min(Math.max((view2.openRemaining ?? 0) / 2.5, 0), 1);
+			drawCountdownRing(g, center, radius + 12, ratio, 'rgba(255, 211, 92, 0.95)', 8);
+		}
+
+		// 4. 閉じた屋根の「板」。羽根 2 枚だけだと 5m からは線にしか見えないので、
+		//    口を覆う濃緑の円板として描く（開くと羽根の退避に合わせて消える）。
+		//    座標と口径は変えない（閉 = 口が塞がっている、開 = 口が開いている、を形で示す）。
+		if (openness < 0.5) {
+			const lid = 1 - openness * 2;
+			const pivot = bars.left.hinge;
+			const lidRadius = radius + 8;
 			g.save();
-			const glow = g.createRadialGradient(center.x, center.y, radius * 0.1, center.x, center.y, radius);
-			glow.addColorStop(0, `rgba(255, 211, 92, ${0.3 * view2.openness})`);
-			glow.addColorStop(1, 'rgba(255, 211, 92, 0)');
+			g.globalAlpha = lid;
+			// 影（板が口を覆っていることを立体で見せる）。
 			g.beginPath();
-			g.arc(center.x, center.y, radius, 0, Math.PI * 2);
-			g.fillStyle = glow;
+			g.ellipse(center.x + 5, center.y + 12, lidRadius, lidRadius * 0.92, 0, 0, Math.PI * 2);
+			g.fillStyle = 'rgba(24, 18, 10, 0.32)';
 			g.fill();
+			g.beginPath();
+			g.arc(center.x, center.y, lidRadius, 0, Math.PI * 2);
+			const lidFill = g.createLinearGradient(center.x, center.y - lidRadius, center.x, center.y + lidRadius);
+			lidFill.addColorStop(0, '#d9e9b3');
+			lidFill.addColorStop(0.45, TULIP);
+			lidFill.addColorStop(1, '#31451d');
+			g.fillStyle = lidFill;
+			g.fill();
+			g.lineWidth = 6;
+			g.strokeStyle = 'rgba(24, 18, 10, 0.9)';
+			g.stroke();
+			// 真鍮の縁と、屋根の稜線（左右の羽根の合わせ目）。
+			g.beginPath();
+			g.arc(center.x, center.y, lidRadius - 3, 0, Math.PI * 2);
+			g.lineWidth = 3;
+			g.strokeStyle = 'rgba(194, 136, 56, 0.9)';
+			g.stroke();
+			g.beginPath();
+			g.moveTo(center.x - lidRadius + 6, center.y - 2);
+			g.lineTo(pivot.x, pivot.y - 3);
+			g.lineTo(center.x + lidRadius - 6, center.y - 2);
+			g.lineWidth = 5;
+			g.lineJoin = 'round';
+			g.strokeStyle = BRASS;
+			g.stroke();
 			g.restore();
 		}
 
-		// 羽根 2 枚。
-		const bars = tulipBlades(center, radius, view2.openness);
+		// 5. 羽根 2 枚（見た目と物理で同じ角度）。
 		for (const bar of [bars.left, bars.right]) {
 			const angle = (bladeAngleDeg(bar) * Math.PI) / 180;
 			const nx = Math.sin(angle) * (TULIP_BLADE.thickness / 2);
 			const ny = -Math.cos(angle) * (TULIP_BLADE.thickness / 2);
 
 			g.save();
+			if (openness < 0.5) {
+				g.beginPath();
+				g.moveTo(bar.hinge.x + 8, bar.hinge.y + 14);
+				g.lineTo(bar.tip.x + nx + 8, bar.tip.y + ny + 14);
+				g.lineTo(bar.tip.x - nx + 8, bar.tip.y - ny + 14);
+				g.closePath();
+				g.fillStyle = 'rgba(20, 14, 10, 0.35)';
+				g.fill();
+			}
 			g.beginPath();
 			g.moveTo(bar.hinge.x, bar.hinge.y);
 			g.lineTo(bar.tip.x + nx, bar.tip.y + ny);
@@ -843,49 +1070,56 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 				bar.tip.x + nx,
 				bar.tip.y + ny
 			);
-			fill.addColorStop(0, '#b7cf8a');
+			fill.addColorStop(0, openness < 0.5 ? '#c8dd9c' : '#b7cf8a');
 			fill.addColorStop(0.45, TULIP);
-			fill.addColorStop(1, '#4f6b32');
+			fill.addColorStop(1, '#3d5527');
 			g.fillStyle = fill;
 			g.fill();
-			g.lineWidth = 3;
+			g.lineWidth = openness < 0.5 ? 5 : 3;
 			g.lineJoin = 'round';
-			g.strokeStyle = 'rgba(36, 26, 18, 0.75)';
+			g.strokeStyle = 'rgba(24, 18, 10, 0.85)';
 			g.stroke();
-
-			// 上面の光。
 			g.beginPath();
 			g.moveTo(bar.hinge.x + nx * 0.4, bar.hinge.y + ny * 0.4);
 			g.lineTo(bar.tip.x + nx * 0.72, bar.tip.y + ny * 0.72);
-			g.strokeStyle = 'rgba(255, 255, 255, 0.5)';
-			g.lineWidth = 2;
+			g.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+			g.lineWidth = 3;
 			g.stroke();
 			g.restore();
 		}
 
-		// 回転軸。
+		// 6. 回転軸。
 		g.save();
 		g.beginPath();
-		g.arc(bars.left.hinge.x, bars.left.hinge.y, 5, 0, Math.PI * 2);
+		g.arc(bars.left.hinge.x, bars.left.hinge.y, 6, 0, Math.PI * 2);
 		g.fillStyle = BRASS;
 		g.fill();
 		g.strokeStyle = 'rgba(20, 14, 10, 0.7)';
-		g.lineWidth = 1.5;
+		g.lineWidth = 2;
 		g.stroke();
 		g.restore();
 
-		// 払い出し（羽根の上に出す。開閉で隠れない）。
+		// 7. 払い出し（羽根の上に出す。開閉で隠れない）。
 		g.save();
-		g.font = `700 30px ${FONT}`;
+		g.font = `700 34px ${FONT}`;
 		g.textAlign = 'center';
 		g.textBaseline = 'middle';
-		g.lineWidth = 5;
-		g.strokeStyle = 'rgba(20, 13, 8, 0.85)';
+		g.lineWidth = 6;
+		g.strokeStyle = 'rgba(20, 13, 8, 0.9)';
 		g.fillStyle = LABEL;
-		const text = `+${TULIP_PAYOUT}`;
-		g.strokeText(text, center.x, center.y + 1);
-		g.fillText(text, center.x, center.y + 1);
+		g.strokeText(`+${TULIP_PAYOUT}`, center.x, center.y + 1);
+		g.fillText(`+${TULIP_PAYOUT}`, center.x, center.y + 1);
 		g.restore();
+
+		// 8. 状態の札（色だけに頼らない）。
+		const pillY = center.y - radius - 40;
+		if (view2.phase === 'open' && openness >= 0.5) {
+			drawTulipPill(g, center.x, pillY, '開 +3球', 'open');
+		} else if (view2.phase === 'warning') {
+			drawTulipPill(g, center.x, pillY, 'まもなく開く', 'warning', 0.7 + 0.3 * pulse);
+		} else {
+			drawTulipPill(g, center.x, pillY, '閉', 'closed');
+		}
 	}
 
 	/** 大当たりの「+3球」（点は出さない）。 */
@@ -909,8 +1143,9 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 		g.lineWidth = 8;
 		g.strokeStyle = 'rgba(20, 13, 8, 0.85)';
 		g.fillStyle = HOT_GOLD;
-		g.strokeText('+3球', at.x, at.y - 96 - rise);
-		g.fillText('+3球', at.x, at.y - 96 - rise);
+		// 状態の札（口の上 40px）と重ならない高さに出す。
+		g.strokeText('+3球', at.x, at.y - 190 - rise);
+		g.fillText('+3球', at.x, at.y - 190 - rise);
 		g.restore();
 	}
 
@@ -980,6 +1215,7 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 			context.setTransform(scale, 0, 0, scale, 0, 0);
 
 			drawChute(context);
+			drawWindmills(context, view.windmills ?? []);
 			drawTulip(context, view.tulip);
 
 			for (const ball of view.balls) {
@@ -1003,7 +1239,8 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 				flashes: [],
 				captures: [],
 				hot: { pocketId: HOT_POCKET_ORDER[0], remaining: 0 },
-				tulip: { phase: 'closed', openness: 0, warningProgress: 0, open: false, hold: 0, elapsed: 0 },
+				tulip: { phase: 'closed', openness: 0, warningProgress: 0, open: false, hold: 0, elapsed: 0, openRemaining: 0 },
+				windmills: [],
 				chute: [],
 				turnStart: { x: 0, y: 0 }
 			};

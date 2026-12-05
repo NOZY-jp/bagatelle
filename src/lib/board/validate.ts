@@ -28,6 +28,7 @@ import {
 	TULIP_MIN_ROOF_TILT_DEG
 } from './tulip';
 import type { Board, BoardElement, CircleShape, Vec2 } from './types';
+import { WINDMILL, windmillSpeedAllowed } from './windmill';
 
 export type ValidationCode =
 	| 'out-of-bounds'
@@ -40,6 +41,7 @@ export type ValidationCode =
 	| 'pocket-clearance'
 	| 'pocket-wall-clearance'
 	| 'moving-part-clearance'
+	| 'windmill'
 	| 'tulip-blade'
 	| 'element-overlap'
 	| 'lane-overlap'
@@ -695,11 +697,138 @@ function checkLaunchPath(board: Board): ValidationIssue[] {
 	return issues;
 }
 
+/**
+ * 風車（#18）の検証。設計書 §4.4 の 8 と Issue #18 の条件。
+ *
+ * - 掃過円（半径 65 + 羽根の太さ 20 = 85px）を障害物として扱い、周囲の釘・穴・壁との
+ *   表面間隔が **玉の直径 80px 以上** あること。玉が風車と周囲の間に挟まらない。
+ * - 発射レーンに掛からない。盤の外に出ない。
+ * - 2 基は逆方向に回す。回転数は 1.0〜1.5 rad/s。
+ */
+function checkWindmills(board: Board): ValidationIssue[] {
+	const issues: ValidationIssue[] = [];
+	const mills = board.elements.filter((element) => element.kind === 'windmill');
+	if (mills.length === 0) return issues;
+
+	const seen = new Set<string>();
+	for (const mill of mills) {
+		const shape = circleShape(mill);
+		if (!shape || mill.motion.type !== 'rotate') {
+			issues.push(issue('windmill', [mill.id], anchor(mill), `${mill.id} が円の回転役物ではない`));
+			continue;
+		}
+		const { pivot, sweepRadius, direction, angularSpeed } = mill.motion;
+		const center = shape.center;
+		const at = { x: round2(center.x), y: round2(center.y) };
+
+		if (
+			Math.abs(sweepRadius - WINDMILL.sweepRadius) > WINDMILL.epsilon ||
+			Math.abs(shape.radius - WINDMILL.sweepRadius) > WINDMILL.epsilon
+		) {
+			issues.push(
+				issue(
+					'windmill',
+					[mill.id],
+					at,
+					`${mill.id} の掃過円の半径が ${round2(sweepRadius)}px（設計は半径 ${WINDMILL.radius} + 羽根の太さ ${WINDMILL.bladeThickness} = ${WINDMILL.sweepRadius}px）`
+				)
+			);
+		}
+		if (Math.hypot(pivot.x - center.x, pivot.y - center.y) > WINDMILL.epsilon) {
+			issues.push(issue('windmill', [mill.id], at, `${mill.id} の回転中心が円の中心と違う`));
+		}
+		if (!windmillSpeedAllowed(angularSpeed)) {
+			issues.push(
+				issue(
+					'windmill',
+					[mill.id],
+					at,
+					`${mill.id} の回転数が ${round2(angularSpeed)}rad/s（${WINDMILL.minAngularSpeed}〜${WINDMILL.maxAngularSpeed} に収める）`
+				)
+			);
+		}
+		if (direction !== 1 && direction !== -1) {
+			issues.push(issue('windmill', [mill.id], at, `${mill.id} の回転の向きが ±1 でない`));
+		}
+
+		// 周囲の壁。
+		const toWall = wallClearance(board, center, sweepRadius);
+		if (toWall < WINDMILL.clearance) {
+			issues.push(
+				issue(
+					'windmill',
+					[mill.id],
+					at,
+					`${mill.id} の掃過円と壁の間隔が ${round2(toWall)}px（必要 ${WINDMILL.clearance}px）`
+				)
+			);
+		}
+
+		// 発射レーン。
+		const toLane = distancePointRect(center, board.launch.lane) - sweepRadius;
+		if (toLane < 0) {
+			issues.push(
+				issue(
+					'windmill',
+					[mill.id],
+					at,
+					`${mill.id} の掃過円が発射レーンに ${round2(-toLane)}px 重なっている`
+				)
+			);
+		}
+
+		// 釘・穴・他の風車。
+		for (const other of board.elements) {
+			if (other.id === mill.id) continue;
+			if (other.kind !== 'peg' && !isPocket(other) && other.kind !== 'windmill') continue;
+			const otherShape = circleShape(other);
+			if (!otherShape) continue;
+			const gap =
+				Math.hypot(center.x - otherShape.center.x, center.y - otherShape.center.y) -
+				sweepRadius -
+				obstacleRadius(other);
+			if (gap >= WINDMILL.clearance - WINDMILL.epsilon) continue;
+			const key = [mill.id, other.id].sort().join('|');
+			if (seen.has(key)) continue;
+			seen.add(key);
+			issues.push(
+				issue(
+					'windmill',
+					[mill.id, other.id],
+					at,
+					`${mill.id} の掃過円と ${other.id} の間隔が ${round2(gap)}px（必要 ${WINDMILL.clearance}px。玉が挟まる）`,
+					{ gap: round2(gap), required: WINDMILL.clearance }
+				)
+			);
+		}
+	}
+
+	// 2 基は逆方向。隣り合う風車の向きが同じなら、見た目の動きが揃ってしまう。
+	const directions = mills.map((mill) =>
+		mill.motion.type === 'rotate' ? mill.motion.direction : 0
+	);
+	for (let i = 1; i < directions.length; i++) {
+		if (directions[i] === directions[i - 1]) {
+			issues.push(
+				issue(
+					'windmill',
+					[mills[i - 1].id, mills[i].id],
+					anchor(mills[i]),
+					`${mills[i - 1].id} と ${mills[i].id} が同じ向きに回る（2 基は逆方向にする）`
+				)
+			);
+		}
+	}
+
+	return issues;
+}
+
 /** 静的検証だけ（到達性を含まない）。 */
 export function validateStatic(board: Board): ValidationIssue[] {
 	return [
 		...checkPlacement(board, board.elements),
 		...checkPairs(board),
+		...checkWindmills(board),
 		...checkLaunchPoint(board),
 		...checkLaunchPath(board),
 		...checkBarriers(board),

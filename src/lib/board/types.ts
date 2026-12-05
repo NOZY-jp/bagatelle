@@ -26,7 +26,18 @@ export type Shape = CircleShape | SegmentShape | PolylineShape | PolygonShape;
  */
 export type Motion =
 	| { type: 'static' }
-	| { type: 'rotate'; pivot: Vec2; sweepRadius: number }
+	/**
+	 * 回転役物（風車）。`sweepRadius` の円が掃過域になる。
+	 * `direction` は回転の向き（+1 / -1）で、2 基は逆方向に回す（#18）。
+	 * `angularSpeed` は rad/s。設計書 §4.2 の 1.2（1.0〜1.5 に収める）。
+	 */
+	| {
+			type: 'rotate';
+			pivot: Vec2;
+			sweepRadius: number;
+			direction: 1 | -1;
+			angularSpeed: number;
+		}
 	| { type: 'openClose' };
 
 export type ElementKind = 'wall' | 'peg' | 'pocket' | 'tulip' | 'windmill' | 'tray';

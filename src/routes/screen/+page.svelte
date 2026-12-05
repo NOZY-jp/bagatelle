@@ -12,6 +12,7 @@
 		DESIGN_WIDTH,
 		type Viewport
 	} from '../../lib/screen/config';
+	import { HUD } from '../../lib/screen/hud';
 
 	let canvas: HTMLCanvasElement | undefined = $state();
 	let stage: HTMLDivElement | undefined = $state();
@@ -255,6 +256,56 @@
 				status = 'ready';
 				pushCommentary(`${timeLabel()} 盤面の準備ができました`);
 
+				// 開発時だけ: 1 フレームの描画 + 物理の実測（FPS の代わりに 1 フレームの仕事を測る）。
+				// 会場の Chrome ウィンドウが遮蔽されて rAF が 1Hz に絞られる環境でも、
+				// 「60fps に収まるか」を同じ描画経路で確かめられるようにする。
+				if (dev) {
+					(
+						globalThis as {
+							__bagatelleBench?: (options?: { frames?: number; keepBalls?: number }) => {
+								frames: number;
+								avgMs: number;
+								p95Ms: number;
+								maxMs: number;
+								fps: number;
+								balls: number;
+								minBalls: number;
+							};
+						}
+					).__bagatelleBench = (options = {}) => {
+						const frames = Math.max(1, Math.round(options.frames ?? 120));
+						const keepBalls = Math.max(0, Math.round(options.keepBalls ?? 0));
+						const times: number[] = [];
+						let minBalls = Number.POSITIVE_INFINITY;
+						for (let i = 0; i < frames; i++) {
+							// 盤面の玉数を保つ（間引きと同じ上限で切る）。
+							while (keepBalls > 0 && world.ballCount() < keepBalls) {
+								world.spawn(Math.random() * 1500 - 750, 540 - (320 + Math.random() * 160));
+							}
+							if (keepBalls > 0) world.trim(keepBalls);
+							minBalls = Math.min(minBalls, world.ballCount());
+							const started = performance.now();
+							world.step(1 / 60);
+							world.cull();
+							world.trim(BALL_LIMIT);
+							scene.sync(world.view());
+							scene.render();
+							times.push(performance.now() - started);
+						}
+						const sorted = [...times].sort((a, b) => a - b);
+						const avgMs = times.reduce((a, b) => a + b, 0) / times.length;
+						return {
+							frames,
+							avgMs: Number(avgMs.toFixed(2)),
+							p95Ms: Number(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))].toFixed(2)),
+							maxMs: Number(sorted[sorted.length - 1].toFixed(2)),
+							fps: Number((1000 / avgMs).toFixed(1)),
+							balls: world.ballCount(),
+							minBalls: Number.isFinite(minBalls) ? minBalls : world.ballCount()
+						};
+					};
+				}
+
 				// デバッグ表示（開発時のみ）。
 				const setDebug = (on: boolean) => {
 					debugOn = on;
@@ -274,6 +325,9 @@
 					source.close();
 					canvasElement.removeEventListener('pointerdown', onPointerDown);
 					(globalThis as { __bagatelleDebug?: (on: boolean) => void }).__bagatelleDebug = undefined;
+					(
+						globalThis as { __bagatelleBench?: unknown }
+					).__bagatelleBench = undefined;
 					world.destroy();
 					scene.destroy();
 				};
@@ -300,7 +354,15 @@
 </svelte:head>
 
 <div class="viewport">
-	<div class="stage" bind:this={stage} style={`--s: ${scale}`} data-testid="stage">
+	<!--
+	文字の大きさ・行数は HUD（lib/screen/hud.ts）から CSS 変数で渡す。#18 の実測値を 1 か所に持つ。
+-->
+<div
+	class="stage"
+	bind:this={stage}
+	style={`--s: ${scale}; --fs-title: ${HUD.titlePx}px; --fs-rule: ${HUD.rulePx}px; --fs-commentary: ${HUD.commentaryPx}px; --fs-participants: ${HUD.participantsPx}px; --fs-balls: ${HUD.ballCountPx}px; --fs-balls-unit: ${HUD.ballCountUnitPx}px; --fs-connection: ${HUD.connectionPx}px; --balls-ch: ${HUD.ballDigits}ch; --line-height-commentary: ${HUD.commentaryPx}px`}
+	data-testid="stage"
+>
 		<canvas bind:this={canvas} data-testid="board"></canvas>
 
 		<div class="hud">
@@ -416,7 +478,7 @@
 
 	h1 {
 		margin: 0;
-		font-size: calc(54px * var(--s));
+		font-size: calc(var(--fs-title) * var(--s));
 		line-height: 1.05;
 		letter-spacing: 0.04em;
 		font-weight: 700;
@@ -424,7 +486,7 @@
 
 	.rule {
 		margin: calc(8px * var(--s)) 0 0;
-		font-size: calc(28px * var(--s));
+		font-size: calc(var(--fs-rule) * var(--s));
 		line-height: 1.15;
 		white-space: nowrap;
 	}
@@ -445,19 +507,29 @@
 
 	.participants {
 		margin: 0;
-		font-size: calc(30px * var(--s));
-		opacity: 0.9;
+		font-size: calc(var(--fs-participants) * var(--s));
+		font-variant-numeric: tabular-nums;
+		opacity: 0.95;
 	}
 
 	.balls {
 		margin: calc(6px * var(--s)) 0 0;
-		font-size: calc(46px * var(--s));
+		font-size: calc(var(--fs-balls-unit) * var(--s));
 		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
 	}
 
+	/*
+	 * 玉数は 3 桁ぶんの幅を先に確保する（桁が増えてもヘッダーが揺れない）。
+	 * 数字は等幅（tabular-nums）。
+	 */
 	.balls b {
-		font-size: calc(56px * var(--s));
+		display: inline-block;
+		min-width: calc(var(--balls-ch) + 0.15em);
+		text-align: right;
+		font-size: calc(var(--fs-balls) * var(--s));
 		font-weight: 700;
+		font-variant-numeric: tabular-nums;
 	}
 
 	.qr-wrap {
@@ -510,8 +582,8 @@
 	/* 3 行が実況フィード（設計 92px）に収まり、下端に文字が触れない高さ。 */
 	.line {
 		margin: 0;
-		min-height: calc(28px * var(--s));
-		font-size: calc(28px * var(--s));
+		min-height: calc(var(--line-height-commentary) * var(--s));
+		font-size: calc(var(--fs-commentary) * var(--s));
 		line-height: 1;
 		white-space: nowrap;
 		overflow: hidden;
@@ -523,8 +595,8 @@
 		right: calc(40px * var(--s));
 		bottom: calc(6px * var(--s));
 		margin: 0;
-		font-size: calc(20px * var(--s));
-		opacity: 0.7;
+		font-size: calc(var(--fs-connection) * var(--s));
+		opacity: 0.8;
 	}
 
 	.debug {
