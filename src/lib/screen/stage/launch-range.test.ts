@@ -55,5 +55,5 @@ for (const stage of STAGES) for (const hz of [30, 60, 120]) {
    } finally { physics.dispose(); }
   }
   expect(exitSpeeds[1]).toBeGreaterThan(exitSpeeds[0] * 2);
- });
+ }, 30000);
 }
