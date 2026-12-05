@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { createRibbonGeometry } from '../marble/marble';
 import { MARBLE_RADIUS } from './layout';
+import { MARBLE_VARIANTS } from '../../screen/marble-variants';
 
 /**
  * The marble of the corinth board: clear glass around a vivid ribbon.
@@ -51,17 +52,16 @@ export interface MarbleSkin {
 	seed: number;
 }
 
-/** Eight colours, so a long session cycles through a visible palette. */
-export const MARBLE_SKINS: MarbleSkin[] = [
-	{ ribbonA: '#e2492f', ribbonB: '#f7cd5c', attenuation: '#e2703f', seed: 1.3 },
-	{ ribbonA: '#2b9d86', ribbonB: '#d6ec74', attenuation: '#4fb096', seed: 2.7 },
-	{ ribbonA: '#3c78cc', ribbonB: '#b3e2f7', attenuation: '#5a8fd6', seed: 3.9 },
-	{ ribbonA: '#9a5fc4', ribbonB: '#f6a3cb', attenuation: '#a97fc9', seed: 5.1 },
-	{ ribbonA: '#e8a11f', ribbonB: '#fdeab0', attenuation: '#e5ab3d', seed: 6.4 },
-	{ ribbonA: '#2f8fa6', ribbonB: '#b0e8dc', attenuation: '#4a9fb2', seed: 7.2 },
-	{ ribbonA: '#e06186', ribbonB: '#fbc7ad', attenuation: '#e37e95', seed: 8.6 },
-	{ ribbonA: '#6fae3f', ribbonB: '#e4f2a2', attenuation: '#7cb44d', seed: 9.8 }
-];
+/**
+ * 36 colours: the glass base 6 (Issue #42) × the ribbon 6. A long session
+ * cycles through every combination once before repeating.
+ */
+export const MARBLE_SKINS: MarbleSkin[] = MARBLE_VARIANTS.map((variant) => ({
+	ribbonA: variant.pattern.a,
+	ribbonB: variant.pattern.b,
+	attenuation: variant.base.attenuation,
+	seed: variant.seed
+}));
 
 export interface ClearMarble {
 	group: THREE.Group;
@@ -144,8 +144,8 @@ function createClearGlass(skin: MarbleSkin): THREE.MeshPhysicalMaterial {
 export class MarbleKit {
 	private readonly sphere = new THREE.SphereGeometry(MARBLE_RADIUS, 40, 30);
 	private readonly bubbleGeometry = new THREE.SphereGeometry(1, 12, 9);
-	private readonly ribbonGeometries = new Map<number, THREE.BufferGeometry>();
-	private readonly glassMaterials = new Map<number, THREE.MeshPhysicalMaterial>();
+	private readonly ribbonGeometries = new Map<string, THREE.BufferGeometry>();
+	private readonly glassMaterials = new Map<string, THREE.MeshPhysicalMaterial>();
 	private readonly ribbonMaterial: THREE.MeshBasicMaterial;
 	private readonly bubbleMaterial: THREE.MeshStandardMaterial;
 
@@ -168,8 +168,11 @@ export class MarbleKit {
 		});
 	}
 
+	/** リボンの形は模様の色だけで決まる（地の色では変わらない）。 */
 	private ribbonFor(skin: number): THREE.BufferGeometry {
-		let geo = this.ribbonGeometries.get(skin);
+		const variant = MARBLE_VARIANTS[skin % MARBLE_VARIANTS.length];
+		const key = variant.pattern.id;
+		let geo = this.ribbonGeometries.get(key);
 		if (!geo) {
 			const spec = MARBLE_SKINS[skin % MARBLE_SKINS.length];
 			// A shade under the ball's own proportion in `/lab/marble`: the vane
@@ -182,16 +185,19 @@ export class MarbleKit {
 				new THREE.Color(spec.ribbonA),
 				new THREE.Color(spec.ribbonB)
 			);
-			this.ribbonGeometries.set(skin, geo);
+			this.ribbonGeometries.set(key, geo);
 		}
 		return geo;
 	}
 
+	/** ガラスの色は地の色だけで決まるので、6 種類を使い回す。 */
 	private glassFor(skin: number): THREE.MeshPhysicalMaterial {
-		let material = this.glassMaterials.get(skin);
+		const variant = MARBLE_VARIANTS[skin % MARBLE_VARIANTS.length];
+		const key = variant.base.id;
+		let material = this.glassMaterials.get(key);
 		if (!material) {
 			material = createClearGlass(MARBLE_SKINS[skin % MARBLE_SKINS.length]);
-			this.glassMaterials.set(skin, material);
+			this.glassMaterials.set(key, material);
 		}
 		return material;
 	}
