@@ -5,7 +5,8 @@
 	"type": "module",
 	"packageManager": "bun@1.4.5",
 	"engines": {
-		"bun": ">=1.4.5"
+		"bun": ">=1.4.5",
+		"node": ">=22.12.0"
 	},
 	"imports": {
 		"#lib": "./src/lib/index.js",
@@ -15,7 +16,14 @@
 		"dev": "vite dev",
 		"build": "vite build",
 		"preview": "vite preview",
-		"start": "bun ./build",
+		"start": "node scripts/workers.mjs dev",
+		"workers:dev": "node scripts/workers.mjs dev",
+		"workers:types": "node node_modules/wrangler/bin/wrangler.js types --include-runtime false --config wrangler.jsonc worker-configuration.d.ts && node node_modules/wrangler/bin/wrangler.js types --include-runtime false --config workers/realtime/wrangler.jsonc workers/realtime/worker-configuration.d.ts",
+		"workers:check": "tsc -p workers/realtime/tsconfig.json && node scripts/workers.mjs verify",
+		"workers:dry-run": "node scripts/workers.mjs dry-run",
+		"test:workers": "node scripts/verify-workers.mjs",
+		"deploy:staging": "node scripts/workers.mjs deploy staging",
+		"deploy:production": "node scripts/workers.mjs deploy production",
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
@@ -23,14 +31,18 @@
 		"test:sweep": "bun run scripts/sweep.ts"
 	},
 	"devDependencies": {
-		"@sveltejs/adapter-bun": "^1.0.3",
+		"@cloudflare/workers-types": "^5.20261203.1",
+		"@sveltejs/adapter-cloudflare": "9.0.1",
 		"@sveltejs/kit": "^3.2.0",
 		"@sveltejs/vite-plugin-svelte": "^7.3.1",
+		"@types/bun": "^1.4.5",
 		"@types/three": "^0.187.0",
+		"playwright": "^1.65.2",
 		"svelte": "^5.57.3",
 		"svelte-check": "^4.7.8",
 		"typescript": "^6.0.3",
-		"vite": "^8.3.8"
+		"vite": "^8.3.8",
+		"wrangler": "4.171.0"
 	},
 	"dependencies": {
 		"@dimforge/rapier3d-compat": "^0.21.0",

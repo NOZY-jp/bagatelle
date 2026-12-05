@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { trackConnection } from '../../lib/realtime/connection';
 	import type { LikesRuntime } from '../../lib/likes/runtime';
 
 	let canvas: HTMLCanvasElement | undefined = $state();
@@ -21,7 +22,7 @@
 
 		let runtime: LikesRuntime | null = null;
 		let disposed = false;
-		let source: EventSource | null = null;
+		let releaseStream = () => {};
 
 		import('../../lib/likes/runtime')
 			.then(async ({ createLikesRuntime }) => {
@@ -39,11 +40,18 @@
 				status = 'ready';
 
 				// `/screen` の全埋めで抜けた玉の数が、サーバー経由でここへ来る。
+				const joined = await fetch('/api/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ role: 'viewer' }) });
+				if (!joined.ok) throw new Error('表示セッションを作成できませんでした');
+				if (disposed) return;
+				const seen = new Set<number>();
 				const stream = new EventSource('/api/likes-stream');
-				source = stream;
+				releaseStream = trackConnection(stream, 'viewer');
 				stream.addEventListener('likes', (event: MessageEvent<string>) => {
 					try {
-						const data = JSON.parse(event.data) as { count?: number };
+						const data = JSON.parse(event.data) as { id: number; count: number; at: number };
+						if (seen.has(data.id) || Date.now() - data.at > 60_000) return;
+						seen.add(data.id);
+						if (seen.size > 4096) seen.delete(seen.values().next().value!);
 						created.enqueue(Number(data.count ?? 0));
 					} catch {
 						// 壊れたイベントは捨てる
@@ -64,7 +72,7 @@
 		return () => {
 			disposed = true;
 			observer.disconnect();
-			source?.close();
+			releaseStream();
 			runtime?.dispose();
 			runtime = null;
 		};

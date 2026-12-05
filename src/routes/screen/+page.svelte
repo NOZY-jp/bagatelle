@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { Throw } from '../../lib/server/throws';
+	import type { Throw } from '../../lib/realtime/protocol';
+	import { createScreenRelay } from '../../lib/realtime/screen';
 	import { DEFAULT_STAGE_ID, STAGES, stageById, nextStage } from '../../lib/screen/stages';
 	import type { StageRuntime } from '../../lib/screen/stage/runtime';
 	import type { StageDefinition } from '../../lib/screen/stages/types';
@@ -23,21 +24,12 @@
 	 * 全埋めで盤の下へ抜けた玉の数だけをサーバーへ送り、`/likes` が
 	 * その数だけ玉を上から落とす。
 	 */
-	async function reportEscape(event: { count: number; likes: number }) {
-		try {
-			await fetch('/api/likes', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ count: event.count, likes: event.likes })
-			});
-		} catch {
-			// 枠の画面が繋がっていなくても、盤の進行は止めない
-		}
+	function reportEscape(event: { count: number; likes: number }) {
+		relay?.escape(event);
 	}
 
 	/** SSE の投球を、いまのステージの実行に渡す。 */
-	let deliver: ((event: Throw) => void) | null = null;
-	const pendingThrows: Throw[] = [];
+	let relay: ReturnType<typeof createScreenRelay> | null = null;
 
 	let runtime: StageRuntime | null = null;
 	let generation = 0;
@@ -57,10 +49,10 @@
 
 	async function startStage(next: StageDefinition, keepLikes = true) {
 		const mine = ++generation;
+		relay?.pause();
 		runtime?.dispose();
 		runtime = null;
 		status = 'loading';
-		deliver = null;
 		const carried = keepLikes ? (likesTotal ?? 0) : 0;
 
 		try {
@@ -76,10 +68,7 @@
 					likesTotal = state.likes;
 				},
 				onPocket: (event) => {
-					void fetch('/api/pocket', {
-						method: 'POST', headers: { 'content-type': 'application/json' },
-						body: JSON.stringify(event)
-					}).catch(() => {});
+					if (mine === generation) relay?.pocket(event);
 				},
 				onEscape: (event) => {
 					if (mine !== generation) return;
@@ -96,14 +85,13 @@
 			// 動作確認用のフック（Playwright から穴へ落とす・全埋めを進める）。
 			(window as unknown as { __bagatelleScreen?: { runtime: StageRuntime; stageId: string } })
 				.__bagatelleScreen = { runtime: created, stageId: next.id };
-			deliver = (event) => {
+			await relay?.ready((event: Throw) => {
 				const { power, angle, randomness } = event;
 				// 既存の SSE の角度（0 = 真上、右肩上がり）を、盤面の左右の振りへ写す。
 				const maxAngle = Math.PI / 2;
 				const aim = -Math.min(1, Math.max(0, angle / maxAngle)) * (0.4 + randomness * 0.6);
-				created.launch(power, aim, event);
-			};
-			for (const event of pendingThrows.splice(0)) deliver(event);
+				return created.launch(power, aim, event);
+			});
 		} catch (error) {
 			status = 'error';
 			failure = error instanceof Error ? error.message : String(error);
@@ -133,7 +121,7 @@
 
 		let disposed = false;
 		let frame = 0;
-		let source: EventSource | null = null;
+		relay = createScreenRelay();
 
 		// `?stage=<id>` でステージを指定できる（カードを置かない代わりの入口）。
 		const requested = new URLSearchParams(window.location.search).get('stage');
@@ -203,23 +191,8 @@
 		});
 		observer.observe(element);
 
-		const sourceRef = new EventSource('/api/stream');
-		source = sourceRef;
-
-		sourceRef.addEventListener('throw', (event: MessageEvent<string>) => {
-			try {
-				const data = JSON.parse(event.data) as Throw;
-				if (deliver) deliver(data);
-				else {
-					pendingThrows.push(data);
-					if (pendingThrows.length > 128) pendingThrows.shift();
-				}
-			} catch {
-				// 壊れたイベントは捨てる
-			}
-		});
-
 		const tick = () => {
+			relay?.frame();
 			if (charging) {
 				const held = (performance.now() - chargeAt) / 1000;
 				// 溜めは蓋の板が明るくなることで見せる（プランジャーは無い）。
@@ -233,7 +206,8 @@
 			disposed = true;
 			cancelAnimationFrame(frame);
 			observer.disconnect();
-			sourceRef.close();
+			relay?.dispose();
+			relay = null;
 			element.removeEventListener('pointerdown', onPointerDown);
 			element.removeEventListener('pointerup', onPointerUp);
 			element.removeEventListener('pointercancel', onPointerCancel);
@@ -241,8 +215,7 @@
 			window.removeEventListener('keyup', onKeyUp);
 			runtime?.dispose();
 			runtime = null;
-			deliver = null;
-			pendingThrows.length = 0;
+			generation++;
 			void disposed;
 		};
 	});

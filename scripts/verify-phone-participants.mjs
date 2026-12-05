@@ -1,7 +1,6 @@
 // Production browser integration. Same environment overrides as verify-phone.mjs.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const browser = await chromium.launch({ headless: true,
  ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -14,8 +13,10 @@ const balls = page => page.evaluate(() => window.__bagatellePhone.session.stock.
 try {
  // Deliberately never renew this connection. A half-open client must expire
  // even if TCP accepts server writes and no FIN/abort arrives.
- const zombieId = randomUUID();
- const zombieResponse = await fetch(`${base}/api/phone-stream?sessionId=${zombieId}`);
+ const joined = await fetch(`${base}/api/session`, { method: 'POST', headers: { origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ role: 'phone' }) });
+ assert.equal(joined.status, 200);
+ const zombieCookie = joined.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
+ const zombieResponse = await fetch(`${base}/api/phone-stream`, { headers: { cookie: zombieCookie } });
  const zombieReader = zombieResponse.body.getReader();
  const zombieFirst = await zombieReader.read();
  assert.match(new TextDecoder().decode(zombieFirst.value), /assignment/);
@@ -99,7 +100,7 @@ try {
   assert.equal((await balls(phones[other])).length, otherBefore.length);
   assert.equal(await phones[other].evaluate(id => window.events.filter(e => e.name === 'refill' && e.id === id).length, event.id), 0);
   // A duplicate result from a second screen/retry does not grant twice.
-  await screen.evaluate(({ id, count }) => fetch('/api/pocket', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ throwId: id, count }) }), { id: event.id, count });
+  await screen.evaluate(({ id, count, generation }) => fetch('/api/pocket', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ throwId: id, count, generation }) }), { id: event.id, count, generation: event.screenGeneration });
   await phones[i].waitForTimeout(100);
   assert.equal(await phones[i].evaluate(id => window.events.filter(e => e.name === 'refill' && e.id === id).length, event.id), 1);
   console.log('targeted pocket passed', { player: i + 1, count, variant: event.variant });
@@ -109,7 +110,8 @@ try {
  // EventSource (not a test replacement) must automatically reconnect its id.
  const beforeReconnect = await state(phones[0]);
  const assignmentsBefore = await phones[0].evaluate(() => window.events.filter(e => e.name === 'assignment').length);
- const replacement = await fetch(`${base}/api/phone-stream?sessionId=${beforeReconnect.sessionId}`);
+ const phoneCookies = (await contexts[0].cookies(base)).map(c => `${c.name}=${c.value}`).join('; ');
+ const replacement = await fetch(`${base}/api/phone-stream`, { headers: { cookie: phoneCookies } });
  const replacementReader = replacement.body.getReader();
  await replacementReader.read();
  await phones[0].waitForFunction(n => window.events.filter(e => e.name === 'assignment').length > n, assignmentsBefore, { timeout: 15000 });
@@ -121,8 +123,8 @@ try {
  await phones[0].reload();
  await phones[0].waitForSelector('[data-ready="true"][data-connected="true"]');
  const reloaded = await state(phones[0]);
- assert.notEqual(reloaded.sessionId, beforeReconnect.sessionId);
- assert.notEqual(reloaded.variant, beforeReconnect.variant);
+ assert.equal(reloaded.sessionId, beforeReconnect.sessionId);
+ assert.equal(reloaded.variant, beforeReconnect.variant);
  assert.notEqual(reloaded.variant, (await state(phones[1])).variant);
  await phones[0].screenshot({ path: `${shots}/04-reloaded.png` });
  // Continue reading the silent client's heartbeat stream until lease expiration.

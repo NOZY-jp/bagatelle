@@ -1,0 +1,108 @@
+import type { Throw } from './protocol';
+import { trackConnection } from './connection';
+
+async function post(path: string, data: unknown) {
+ return fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
+}
+/** One instance per screen page; each physical world gets a fresh generation. */
+export function createScreenRelay() {
+ let generation = '';
+ let revision = 0;
+ let frames = 0;
+ let disposed = false;
+ let registrations: Promise<void> = Promise.resolve();
+ let source: EventSource | null = null;
+ let releaseStream = () => {};
+ let deliver: ((event: Throw) => boolean) | null = null;
+ const generated = new Set<string>();
+ const pending = new Map<string, { path: string; body: unknown; until: number }>();
+ let flushing = false;
+ const authenticated = post('/api/session', { role: 'screen', token: new URLSearchParams(location.search).get('token') });
+ // Remove an operator token from browser history after exchanging it for a Cookie.
+ if (new URLSearchParams(location.search).has('token')) {
+  const url = new URL(location.href); url.searchParams.delete('token'); history.replaceState(null, '', url);
+ }
+ async function flush() {
+  if (flushing) return;
+  flushing = true;
+  try {
+   for (const [id, item] of pending) {
+    if (item.until < Date.now()) { pending.delete(id); continue; }
+    try {
+     const response = await post(item.path, item.body);
+     if (response.ok || response.status === 410) pending.delete(id);
+    } catch { /* Keep the original operation ID on retry. */ }
+   }
+  } finally { flushing = false; }
+ }
+ function queue(id: string, path: string, body: unknown, ttl = 60_000) {
+  if (!generation || disposed || pending.size >= 512) return;
+  pending.set(id, { path, body: { ...body as object, generation }, until: Date.now() + ttl });
+  void flush();
+ }
+ function connect() {
+  releaseStream();
+  if (!generation || disposed || document.hidden || !deliver) return;
+  const world = generation;
+  source = new EventSource(`/api/stream?generation=${encodeURIComponent(world)}`);
+  releaseStream = trackConnection(source, 'screen');
+  source.addEventListener('throw', (message: MessageEvent<string>) => {
+   try {
+    const event = JSON.parse(message.data) as Throw;
+    if (generation !== world || event.screenGeneration !== world || event.expiresAt <= Date.now() || document.hidden || !deliver) return;
+    if (!generated.has(event.throwId)) {
+     if (!deliver(event)) return;
+     generated.add(event.throwId);
+    }
+    queue(event.throwId, '/api/throw/ack', { throwId: event.throwId }, Math.max(0, event.expiresAt - Date.now()));
+   } catch { /* Malformed events never reach physics. */ }
+  });
+ }
+ async function heartbeat() {
+  const world = generation;
+  if (!world || disposed) return;
+  try {
+   const response = await post('/api/screen/heartbeat', { generation: world, ready: !!deliver, visible: !document.hidden, progress: frames });
+   // A DO eviction drops streams but retains the generation; EventSource reconnects.
+   if (response.status === 409 && generation === world) { releaseStream(); deliver = null; }
+  } catch { /* Lease expires closed. */ }
+ }
+ function pause() {
+  revision++;
+  if (generation) void post('/api/screen/heartbeat', { generation, ready: false, visible: false, progress: frames }).catch(() => {});
+  generation = '';
+  deliver = null;
+  releaseStream(); source = null;
+  generated.clear();
+  pending.clear();
+ }
+ async function ready(callback: (event: Throw) => boolean) {
+  const mine = revision;
+  let world: string = crypto.randomUUID();
+  const response = await authenticated;
+  if (!response.ok) throw new Error('運営スクリーンの認証に失敗しました');
+  if (disposed || mine !== revision) return;
+  const registration = registrations.then(async () => {
+   if (disposed || mine !== revision) return;
+   const registered = await post('/api/screen/register', { generation: world });
+   if (!registered.ok) throw new Error('スクリーンを登録できませんでした');
+   world = (await registered.json() as { generation: string }).generation;
+  });
+  registrations = registration.catch(() => {});
+  await registration;
+  if (disposed || mine !== revision) return;
+  generation = world; deliver = callback;
+  connect();
+  await heartbeat();
+ }
+ const visibility = () => { if (document.hidden) releaseStream(); else connect(); void heartbeat(); };
+ document.addEventListener('visibilitychange', visibility);
+ const timer = setInterval(() => { void heartbeat(); void flush(); }, 2_000);
+ return {
+  pause, ready,
+  frame() { frames++; },
+  escape(event: { count: number; likes: number }) { queue(crypto.randomUUID(), '/api/likes', { ...event, operationId: crypto.randomUUID() }); },
+  pocket(event: { throwId: number; count: number }) { queue(`pocket-${event.throwId}`, '/api/pocket', event); },
+  dispose() { pause(); disposed = true; clearInterval(timer); document.removeEventListener('visibilitychange', visibility); }
+ };
+}

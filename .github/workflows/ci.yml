@@ -20,11 +20,17 @@ jobs:
     name: ci
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
+    env:
+      WRANGLER_SEND_METRICS: 'false'
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -38,8 +44,29 @@ jobs:
       - name: Type check
         run: bun run --bun check
 
+      - name: Worker types and environment separation
+        run: |
+          bun run workers:types
+          git diff --exit-code -- worker-configuration.d.ts workers/realtime/worker-configuration.d.ts
+          bun run workers:check
+
       - name: Build
         run: bun run --bun build
 
       - name: Test
         run: bun test
+
+      - name: Workers dry-run
+        run: bun run workers:dry-run
+
+      - name: Install browser
+        run: node node_modules/playwright/cli.js install --with-deps chromium
+
+      - name: Workerd and browser integration
+        run: bun run test:workers
+
+      - name: Verify staging build bindings
+        run: |
+          CLOUDFLARE_ENV=staging bun run --bun build
+          bun run workers:dry-run
+          node --input-type=module -e "import fs from 'node:fs'; const c=JSON.parse(fs.readFileSync('.svelte-kit/cloudflare/worker/wrangler.json')); if(c.name!=='bagatelle-web-staging'||c.durable_objects.bindings[0].script_name!=='bagatelle-realtime-staging')process.exit(1)"
