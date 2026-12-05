@@ -2,7 +2,15 @@ import { describe, expect, test } from 'bun:test';
 import { STAGES } from '../stages';
 import { PhoneSession, PHONE } from '../../phone/session';
 import { BALL_RADIUS, BOARD_THICKNESS, type StageDefinition } from '../stages/types';
-import { FALL_KILL_Y } from './layout';
+import {
+	CUP_RIM_INSET,
+	CUP_TOP_Y,
+	FALL_KILL_Y,
+	HOLE_LINER_INSET,
+	HOLE_SEGMENTS,
+	effectiveHoleRadius,
+	stageLayout
+} from './layout';
 import { STUCK_CENTER_Y, StagePhysics } from './physics';
 
 const STEP = 1 / 60;
@@ -109,6 +117,799 @@ describe('盤面途中の穴（docs/game-rules.md §2）', () => {
 		expect(physics.balls()).toHaveLength(0);
 		expect(physics.ballCount()).toBe(0);
 		physics.dispose();
+	});
+
+	test('勢いのある玉でも中心〜中オフセットはリップアウトせず捕獲され、穴外を通る玉には影響しない', async () => {
+		const singleHole: StageDefinition = {
+			...STAGES[0],
+			id: 'test-single-hole',
+			holes: [{ id: 'h0', x: 0, z: 0.28, radius: 0.13 }],
+			nails: [],
+			bumpers: [],
+			guides: []
+		};
+		const hole = singleHole.holes[0];
+		const flatY = BOARD_THICKNESS + BALL_RADIUS;
+
+		// 低・中・高速 × 中心〜0.5R オフセット: すべてリップアウトせず捕獲される。
+		const cases: Array<{ vz0: number; offsetRatio: number }> = [
+			{ vz0: 0.6, offsetRatio: 0.0 },
+			{ vz0: 0.6, offsetRatio: 0.5 },
+			{ vz0: 1.8, offsetRatio: 0.0 },
+			{ vz0: 1.8, offsetRatio: 0.3 },
+			{ vz0: 1.8, offsetRatio: 0.5 },
+			{ vz0: 3.1, offsetRatio: 0.0 },
+			{ vz0: 3.1, offsetRatio: 0.3 },
+			{ vz0: 3.1, offsetRatio: 0.5 }
+		];
+		for (const c of cases) {
+			const { captures, balls } = await run(singleHole, 3, (physics) => {
+				physics.addBall(hole.x + c.offsetRatio * hole.radius, hole.z - 0.32, 0, c.vz0);
+			});
+			expect(captures.length).toBe(1);
+			const stuck = balls.find((b) => b.stuck);
+			expect(stuck).toBeDefined();
+			expect(Math.abs((stuck?.y ?? 0) - STUCK_CENTER_Y)).toBeLessThan(0.01);
+			expect(Math.hypot((stuck?.x ?? 0) - hole.x, (stuck?.z ?? 0) - hole.z)).toBeLessThan(0.02);
+		}
+
+		// 穴口の外を通る玉（1.05R / 1.20R）は捕獲も沈み込みも横ブレもしない。
+		for (const off of [1.05, 1.2]) {
+			const startX = hole.x + off * hole.radius;
+			let minY = flatY;
+			let maxDeflX = 0;
+			let captured = false;
+			let pocketed = false;
+			const physics = await StagePhysics.create({
+				stage: singleHole,
+				onCapture: () => (captured = true),
+				onPocket: () => (pocketed = true)
+			});
+			const b = physics.addBall(startX, hole.z - 0.4, 0, 2.0);
+			for (let i = 0; i < 60 * 3; i++) {
+				physics.step(STEP);
+				physics.prune();
+				const cur = physics.ballById(b.id);
+				if (!cur) break;
+				if (cur.z <= hole.z + 0.3) {
+					minY = Math.min(minY, cur.y);
+					maxDeflX = Math.max(maxDeflX, Math.abs(cur.x - startX));
+				}
+			}
+			physics.dispose();
+			expect(captured).toBe(false);
+			expect(pocketed).toBe(true);
+			expect(flatY - minY).toBeLessThan(0.002);
+			expect(maxDeflX).toBeLessThan(0.001);
+		}
+	});
+
+	test('ハマり後の2球目は同じ穴に入らず、透明蓋で落ち込まず減速もされず詰まらない', async () => {
+		const singleHole: StageDefinition = {
+			...STAGES[0],
+			id: 'test-occupied-hole',
+			holes: [{ id: 'h0', x: 0, z: 0.28, radius: 0.13 }],
+			nails: [],
+			bumpers: [],
+			guides: []
+		};
+		const hole = singleHole.holes[0];
+		const flatY = BOARD_THICKNESS + BALL_RADIUS;
+
+		// 実穴寸法（r=0.13）で 1 球目を固定後、2 球目を複数速度・オフセットで流す。
+		for (const [vz0, off] of [
+			[0.8, 0.0],
+			[0.8, 0.3],
+			[2.0, 0.0],
+			[2.0, 0.5],
+			[3.0, 0.7]
+		] as const) {
+			let captures = 0;
+			let pockets = 0;
+			const physics = await StagePhysics.create({
+				stage: singleHole,
+				onCapture: () => captures++,
+				onPocket: () => pockets++
+			});
+			const first = physics.addBall(hole.x, hole.z - 0.02, 0, 0.2);
+			for (let i = 0; i < 120; i++) physics.step(STEP);
+			const firstPos = physics.ballById(first.id)!;
+			expect(firstPos.stuck).toBe(true);
+			expect(captures).toBe(1);
+
+			const second = physics.addBall(hole.x + off * hole.radius, hole.z - 0.5, 0, vz0);
+			let minYOverHole = flatY;
+			for (let i = 0; i < 60 * 6; i++) {
+				physics.step(STEP);
+				physics.prune();
+				const cur = physics.ballById(second.id);
+				if (!cur) break;
+				if (Math.hypot(cur.x - hole.x, cur.z - hole.z) < hole.radius * 1.4) {
+					minYOverHole = Math.min(minYOverHole, cur.y);
+				}
+			}
+			const firstAfter = physics.ballById(first.id)!;
+			const secondAfter = physics.ballById(second.id);
+			physics.dispose();
+
+			expect(captures).toBe(1);
+			expect(pockets).toBe(1);
+			expect(secondAfter).toBeNull();
+			expect(minYOverHole).toBeGreaterThanOrEqual(flatY - 0.005);
+			expect(
+				Math.hypot(
+					firstAfter.x - firstPos.x,
+					firstAfter.y - firstPos.y,
+					firstAfter.z - firstPos.z
+				)
+			).toBeLessThan(0.001);
+		}
+
+		// 広い穴（r=0.20）でハマった玉の横（開口内側 x=0.168、1球目の球体には当たらない位置）を
+		// 2 球目が通るとき、透明蓋とアシスト無効化により平らな板と同じ高さ・速度で素通りすることを
+		// 直接確かめる（未埋めなら沈み込み・減速が起きる位置）。
+		const wideHoleStage: StageDefinition = {
+			...singleHole,
+			holes: [{ id: 'h0', x: 0, z: 0.28, radius: 0.2 }]
+		};
+		const flatStage: StageDefinition = { ...singleHole, holes: [] };
+
+		const measurePass = async (stage: StageDefinition, fillFirst: boolean) => {
+			const physics = await StagePhysics.create({ stage });
+			if (fillFirst) {
+				physics.addBall(hole.x, hole.z - 0.02, 0, 0.2);
+				for (let i = 0; i < 150; i++) physics.step(STEP);
+				expect(physics.stuckHoles()[0]).not.toBeNull();
+			}
+			const b = physics.addBall(hole.x + 0.168, hole.z - 0.45, 0, 2.0);
+			let minY = flatY;
+			let speedAfter = 0;
+			let prevZ = b.z;
+			for (let i = 0; i < 60 * 2; i++) {
+				physics.step(STEP);
+				const cur = physics.ballById(b.id);
+				if (!cur) break;
+				if (cur.z <= hole.z + 0.25) minY = Math.min(minY, cur.y);
+				if (cur.z >= hole.z + 0.25 && speedAfter === 0) {
+					speedAfter = (cur.z - prevZ) / STEP;
+					break;
+				}
+				prevZ = cur.z;
+			}
+			physics.dispose();
+			return { minY, speedAfter };
+		};
+
+		const flatRes = await measurePass(flatStage, false);
+		const filledRes = await measurePass(wideHoleStage, true);
+		expect(Math.abs(filledRes.minY - flatRes.minY)).toBeLessThan(0.001);
+		expect(Math.abs(filledRes.speedAfter - flatRes.speedAfter)).toBeLessThan(0.01);
+	});
+
+	test('全埋め解除のあと次ラウンドで全穴を再使用でき、reset でも蓋と受け皿が初期状態へ戻る', async () => {
+		const stage = STAGES[0];
+		const escaped: number[] = [];
+		const physics = await StagePhysics.create({
+			stage,
+			onEscape: (ball) => escaped.push(ball)
+		});
+
+		// ラウンド 1: 全埋め → 解除 → 盤の下へ抜ける
+		for (const hole of stage.holes) {
+			physics.addBall(hole.x, hole.z - 0.02, 0, 0.3);
+		}
+		for (let i = 0; i < 180; i++) physics.step(STEP);
+		expect(physics.stuckHoles().every((id) => id !== null)).toBe(true);
+
+		physics.releaseHoles();
+		for (let i = 0; i < 1200 && !physics.clearComplete(); i++) physics.step(STEP);
+		expect(physics.clearComplete()).toBe(true);
+		expect(escaped.length).toBe(stage.holes.length);
+
+		// ラウンド 2: 同じ物理インスタンスのまま再び全穴に捕獲 → 解除 → 盤の下へ抜ける
+		for (const hole of stage.holes) {
+			physics.addBall(hole.x, hole.z - 0.02, 0, 0.3);
+		}
+		for (let i = 0; i < 180; i++) physics.step(STEP);
+		expect(physics.stuckHoles().every((id) => id !== null)).toBe(true);
+		for (const b of physics.balls().filter((ball) => ball.stuck)) {
+			expect(Math.abs(b.y - STUCK_CENTER_Y)).toBeLessThan(0.01);
+		}
+
+		physics.releaseHoles();
+		expect(physics.clearComplete()).toBe(false);
+		for (let i = 0; i < 1200 && !physics.clearComplete(); i++) physics.step(STEP);
+		expect(physics.clearComplete()).toBe(true);
+		expect(escaped.length).toBe(stage.holes.length * 2);
+
+		// 途中まで埋めた状態から reset(): 蓋が外れて同じ穴に再び捕獲できる
+		const targetHole = stage.holes[0];
+		physics.addBall(targetHole.x, targetHole.z - 0.02, 0, 0.3);
+		for (let i = 0; i < 120; i++) physics.step(STEP);
+		expect(physics.stuckHoles()[0]).not.toBeNull();
+
+		physics.reset();
+		expect(physics.ballCount()).toBe(0);
+		expect(physics.stuckHoles().every((id) => id === null)).toBe(true);
+
+		physics.addBall(targetHole.x, targetHole.z - 0.02, 0, 0.3);
+		for (let i = 0; i < 120; i++) physics.step(STEP);
+		expect(physics.stuckHoles()[0]).not.toBeNull();
+
+		physics.dispose();
+	});
+
+	test('同時進入でも 1 球のみ捕捉し、他球離脱後に透明蓋が閉じて詰まらない', async () => {
+		const stage = STAGES[0];
+		const hole = stage.holes[1];
+		const captures: Array<{ ball: number; hole: number }> = [];
+		const physics = await StagePhysics.create({
+			stage,
+			onCapture: (ball, h) => captures.push({ ball, hole: h })
+		});
+
+		// 同じ空き穴へ 2 球をほぼ同時に投入
+		const b1 = physics.addBall(hole.x, hole.z - 0.04, 0, 0.4);
+		physics.step(STEP);
+		const b2 = physics.addBall(hole.x + 0.03, hole.z - 0.22, 0, 1.0);
+
+		for (let i = 0; i < 60 * 5; i++) physics.step(STEP);
+		expect(captures.filter((c) => c.hole === 1)).toHaveLength(1);
+		const stuckId = physics.stuckHoles()[1];
+		expect(stuckId).not.toBeNull();
+
+		// もう一方の玉は穴に閉じ込められず抜ける（盤外/ポケットまたは穴より下流へ）
+		const otherId = stuckId === b1.id ? b2.id : b1.id;
+		const other = physics.ballById(otherId);
+		if (other) {
+			expect(Math.hypot(other.x - hole.x, other.z - hole.z)).toBeGreaterThan(hole.radius + 0.05);
+		}
+		physics.dispose();
+	});
+
+	test('3 ラウンド連続全埋め解除と同期 releaseHoles・二重呼び出し無作用・通過待ち復帰', async () => {
+		const stage = STAGES[0];
+		let clearCalls = 0;
+		const escaped: number[] = [];
+		let physics!: StagePhysics;
+		physics = await StagePhysics.create({
+			stage,
+			onCapture: () => {
+				if (physics.stuckHoles().every((id) => id !== null)) {
+					clearCalls++;
+					physics.releaseHoles();
+					// 二重呼び出しは無作用
+					physics.releaseHoles();
+				}
+			},
+			onEscape: (ball) => escaped.push(ball)
+		});
+
+		expect(physics.holeCupsEnabled()).toBe(true);
+
+		for (let round = 1; round <= 3; round++) {
+			for (const hole of stage.holes) {
+				physics.addBall(hole.x, hole.z - 0.02, 0, 0.3);
+			}
+			for (let i = 0; i < 180 && clearCalls < round; i++) physics.step(STEP);
+			expect(clearCalls).toBe(round);
+			expect(physics.holeCupsEnabled()).toBe(false);
+
+			// 落下直後に早送り restoreHoles() を呼んでも通過玉を抜けるまで待機して安全復帰する
+			if (round === 2) {
+				physics.restoreHoles();
+			}
+
+			for (let i = 0; i < 1200 && !physics.clearComplete(); i++) physics.step(STEP);
+			expect(physics.clearComplete()).toBe(true);
+			expect(physics.holeCupsEnabled()).toBe(true);
+			expect(escaped.length).toBe(stage.holes.length * round);
+		}
+
+		physics.dispose();
+	});
+});
+
+const flatY = BOARD_THICKNESS + BALL_RADIUS;
+const clearStage: StageDefinition = {
+	...STAGES[0],
+	id: 'test-hole-release',
+	holes: [
+		{ id: 'wide', x: 0, z: 0.28, radius: 0.2 },
+		{ id: 'left', x: -0.6, z: 0.1, radius: 0.13 },
+		{ id: 'right', x: 0.6, z: 0.7, radius: 0.13 }
+	],
+	nails: [],
+	bumpers: [],
+	guides: []
+};
+
+function tickUntil(physics: StagePhysics, condition: () => boolean, maxFrames: number): number {
+	let frames = 0;
+	while (!condition() && frames < maxFrames) {
+		physics.step(STEP);
+		frames++;
+	}
+	expect(condition()).toBe(true);
+	return frames;
+}
+
+function fillHoles(physics: StagePhysics): number[] {
+	const ids = physics.stage.holes.map((hole) =>
+		physics.addBall(hole.x, hole.z - 0.02, 0, 0.3).id
+	);
+	tickUntil(physics, () => physics.stuckHoles().every((id) => id !== null), 180);
+	expect(physics.stuckHoles()).toEqual(ids);
+	return ids;
+}
+
+function bodyOf(physics: StagePhysics, id: number) {
+	return physics['entries'].find((entry) => entry.id === id)!.body;
+}
+
+describe('全埋め解除と穴の復元', () => {
+	test('早送り後に前ラウンドが抜け切っても次ラウンドの穴 0 の占有を維持する', async () => {
+		const escaped: number[] = [];
+		const physics = await StagePhysics.create({ stage: clearStage, onEscape: (id) => escaped.push(id) });
+		try {
+			const previous = fillHoles(physics);
+			physics.releaseHoles();
+			// 前ラウンド玉が盤下へ抜ける前に早送り復元し、受け皿復活後に次ラウンド穴 0 を埋める。
+			for (const id of previous) bodyOf(physics, id).setGravityScale(0.12, true);
+			physics.restoreHoles();
+			expect(physics.holeCupsEnabled()).toBe(false);
+			tickUntil(physics, () => physics.holeCupsEnabled(), 180);
+			expect(physics.clearComplete()).toBe(false);
+			expect(clearStage.holes.map((_, i) => physics.hasLid(i))).toEqual([false, false, false]);
+
+			const hole = clearStage.holes[0];
+			const next = physics.addBall(hole.x, hole.z - 0.02, 0, 0.3).id;
+			tickUntil(physics, () => physics.stuckHoles()[0] === next, 180);
+			expect(physics.hasLid(0)).toBe(true);
+			expect(physics.clearComplete()).toBe(false);
+			const fixed = physics.ballById(next);
+			for (const id of previous) bodyOf(physics, id).setGravityScale(1, true);
+			tickUntil(physics, () => physics.clearComplete(), 720);
+			expect(new Set(escaped)).toEqual(new Set(previous));
+			expect(physics.stuckHoles()[0]).toBe(next);
+			expect(physics['filled'][0]).toBe(true);
+			expect(physics.hasLid(0)).toBe(true);
+			expect(bodyOf(physics, next).isFixed()).toBe(true);
+			expect(physics.ballById(next)).toEqual(fixed);
+		} finally {
+			physics.dispose();
+		}
+	});
+
+	test('解除時に穴の上を通る 4 球目を蓋が支え、盤下へ抜ける ID は解除対象 3 球に一致する', async () => {
+		const escaped: number[] = [];
+		const physics = await StagePhysics.create({ stage: clearStage, onEscape: (id) => escaped.push(id) });
+		try {
+			const released = fillHoles(physics);
+			const hole = clearStage.holes[0];
+			const fourth = physics.addBall(hole.x, hole.z - 0.13, 0, 1.8).id;
+			physics.releaseHoles();
+			expect(clearStage.holes.every((_, i) => physics.hasLid(i))).toBe(true);
+			let crossed = false;
+			for (let frame = 0; frame < 300; frame++) {
+				physics.step(STEP);
+				const ball = physics.ballById(fourth);
+				if (ball && Math.hypot(ball.x - hole.x, ball.z - hole.z) < hole.radius) {
+					crossed = true;
+					expect(ball.y).toBeGreaterThan(flatY - 0.005);
+				}
+			}
+			expect(crossed).toBe(true);
+			expect(escaped.toSorted()).toEqual(released);
+			expect(physics.clearComplete()).toBe(true);
+		} finally {
+			physics.dispose();
+		}
+	});
+
+	test('最後の帰還球の離脱と盤面球の開口通過が重なっても受け皿を即復元する', async () => {
+		const stage = { ...clearStage, holes: clearStage.holes.slice(0, 1) };
+		const escaped: number[] = [];
+		const physics = await StagePhysics.create({ stage, onEscape: (id) => escaped.push(id) });
+		try {
+			const [released] = fillHoles(physics);
+			physics.releaseHoles();
+			bodyOf(physics, released).setTranslation({ x: 0, y: FALL_KILL_Y - 0.05, z: 0.28 }, true);
+
+			const hole = stage.holes[0];
+			const crossing = physics.addBall(hole.x + 0.168, hole.z, 0, 3).id;
+			bodyOf(physics, crossing).setTranslation({ x: hole.x + 0.168, y: flatY - 0.002, z: hole.z }, true);
+			expect(physics.clearComplete()).toBe(false);
+			physics.step(STEP);
+			expect(escaped).toEqual([released]);
+			expect(physics.clearComplete()).toBe(true);
+			expect(physics.holeCupsEnabled()).toBe(true);
+			expect(physics.hasLid(0)).toBe(false);
+			const passing = physics.ballById(crossing)!;
+			expect(Math.hypot(passing.x - hole.x, passing.z - hole.z)).toBeLessThan(hole.radius);
+			const next = physics.addBall(hole.x, hole.z - 0.02, 0, 0.3).id;
+			tickUntil(physics, () => physics.stuckHoles()[0] === next, 180);
+		} finally {
+			physics.dispose();
+		}
+	});
+
+	test('タイムアウト時は引っかかった帰還球を片づけ、次の解除には今回の玉だけを数える', async () => {
+		const stage = { ...clearStage, holes: clearStage.holes.slice(0, 1) };
+		const escaped: number[] = [];
+		const physics = await StagePhysics.create({ stage, onEscape: (id) => escaped.push(id) });
+		try {
+			const [old] = fillHoles(physics);
+			const oldBody = bodyOf(physics, old);
+			physics.releaseHoles();
+			oldBody.setGravityScale(0, true);
+			for (let frame = 0; frame < 721; frame++) physics.step(STEP);
+			expect(escaped).toEqual([old]);
+			expect(physics['activeReturnIds'].size).toBe(0);
+			expect(physics.ballById(old)).toBeNull();
+			expect(physics.clearComplete()).toBe(true);
+			expect(physics.holeCupsEnabled()).toBe(true);
+
+			const [current] = fillHoles(physics);
+			physics.releaseHoles();
+			bodyOf(physics, current).setTranslation({ x: 0, y: FALL_KILL_Y - 0.05, z: 0.28 }, true);
+			physics.step(STEP);
+			expect(physics.clearComplete()).toBe(true);
+			expect(escaped).toEqual([old, current]);
+		} finally {
+			physics.dispose();
+		}
+	});
+
+	test('手前の穴からの落下球がポケット回収線を通過してもポケット誤回収されず盤下へ抜ける', async () => {
+		const stage = {
+			...clearStage,
+			holes: clearStage.holes.map((hole, i) => ({
+				...hole,
+				radius: 0.12,
+				z: clearStage.board.frontZ - 0.18 - (i === 0 ? 0 : 0.55)
+			}))
+		};
+		const escaped: number[] = [];
+		const pocketed: number[] = [];
+		const physics = await StagePhysics.create({
+			stage,
+			onEscape: (id) => escaped.push(id),
+			onPocket: (id) => pocketed.push(id)
+		});
+		try {
+			const ids = fillHoles(physics);
+			physics.releaseHoles();
+			// 手前の穴から抜けて板の裏へ落ちた玉がポケット回収線を越えても、誤回収されず盤下へ抜ける。
+			bodyOf(physics, ids[0]).setTranslation(
+				{ x: stage.holes[0].x, y: BOARD_THICKNESS - 0.35, z: physics.route.pocket.collectZ + 0.05 },
+				true
+			);
+			tickUntil(physics, () => physics.clearComplete(), 300);
+			expect(pocketed).toEqual([]);
+			expect(escaped.toSorted()).toEqual(ids);
+			expect(physics.ballCount()).toBe(0);
+		} finally {
+			physics.dispose();
+		}
+	});
+});
+
+describe('穴の接触境界', () => {
+	test('固定時に円盤と重なる他球が抜けるまで蓋を待ち、次の球を板面で支える', async () => {
+		const stage = { ...clearStage, holes: clearStage.holes.slice(0, 1) };
+		const physics = await StagePhysics.create({ stage });
+		try {
+			const hole = stage.holes[0];
+			const first = physics.addBall(hole.x, hole.z - 0.02, 0, 0.3).id;
+			// 固定判定の直前に、固定球の横を抜ける球を開口へ入れる。
+			tickUntil(physics, () => (physics['settling'].get(first) ?? 0) >= 0.1, 180);
+			const x = hole.x + 0.168;
+			const second = physics.addBall(x, hole.z, 0, 1.1).id;
+			const secondBody = bodyOf(physics, second);
+			secondBody.setTranslation({ x, y: flatY - 0.007, z: hole.z }, true);
+			const overlapsLid = () => {
+				const ball = physics.ballById(second)!;
+				const radialGap = Math.max(0, Math.hypot(ball.x - hole.x, ball.z - hole.z) - (hole.radius + 0.004));
+				return Math.hypot(radialGap, ball.y - BOARD_THICKNESS) < BALL_RADIUS - 0.001;
+			};
+			tickUntil(physics, () => physics.stuckHoles()[0] === first, 3);
+			expect(overlapsLid()).toBe(true);
+			expect(physics['pendingLids'][0]).toBe(true);
+			expect(physics.hasLid(0)).toBe(false);
+			physics.step(STEP);
+			expect(overlapsLid()).toBe(true);
+			expect(physics.hasLid(0)).toBe(false);
+			tickUntil(physics, () => {
+				if (overlapsLid()) {
+					expect(physics.hasLid(0)).toBe(false);
+					return false;
+				}
+				return true;
+			}, 60);
+			expect(physics.hasLid(0)).toBe(true);
+			expect(physics['pendingLids'][0]).toBe(false);
+
+			const third = physics.addBall(x, hole.z - 0.32, 0, 2).id;
+			let crossed = false;
+			tickUntil(physics, () => {
+				const ball = physics.ballById(third)!;
+				if (Math.hypot(ball.x - hole.x, ball.z - hole.z) < hole.radius) {
+					crossed = true;
+					expect(ball.y).toBeGreaterThan(flatY - 0.003);
+				}
+				return ball.z > hole.z + hole.radius;
+			}, 60);
+			expect(crossed).toBe(true);
+			expect(physics.stuckHoles()[0]).toBe(first);
+		} finally {
+			physics.dispose();
+		}
+	});
+
+	test('広い穴で低速の後続球が固定球の横へ入り込んでも離脱して蓋が閉じる', async () => {
+		const physics = await StagePhysics.create({ stage: clearStage });
+		try {
+			const hole = clearStage.holes[0];
+			const first = physics.addBall(0, 0.28).id;
+			const second = physics.addBall(0.04, 0.46, 0, -0.3).id;
+			tickUntil(physics, () => physics.stuckHoles()[0] === first && physics.hasLid(0), 240);
+			expect(physics.stuckHoles()).toEqual([first, null, null]);
+			expect(physics.hasLid(0)).toBe(true);
+			expect(physics['pendingLids'][0]).toBe(false);
+
+			// 2 球目は穴の外へ離脱し、そのまま下流へ転がり去る（穴の中に居座らない）。
+			tickUntil(physics, () => {
+				const b = physics.ballById(second);
+				return !b || Math.hypot(b.x - hole.x, b.z - hole.z) > hole.radius + BALL_RADIUS;
+			}, 180);
+			const after = physics.ballById(second);
+			if (after) {
+				expect(Math.hypot(after.x - hole.x, after.z - hole.z)).toBeGreaterThan(hole.radius + BALL_RADIUS);
+			}
+		} finally {
+			physics.dispose();
+		}
+	});
+
+	test('板面から浮いた球と上昇中の球は穴なしの盤面と同じ軌道で通過する', async () => {
+		const hole = { id: 'jump', x: 0, z: 0.28, radius: 0.13 };
+		const measure = async (holes: StageDefinition['holes'], rise: number, height: number) => {
+			const physics = await StagePhysics.create({ stage: { ...clearStage, holes } });
+			try {
+				const x = hole.x + 0.065;
+				const z = hole.z - 0.11;
+				const ball = physics.addBall(x, z, 0, 6);
+				const body = bodyOf(physics, ball.id);
+				body.setTranslation({ x, y: flatY + height, z }, true);
+				body.setLinvel({ x: 0, y: rise, z: 6 }, true);
+				tickUntil(physics, () => body.translation().z > hole.z + hole.radius, 8);
+				const v = body.linvel();
+				return { speed: Math.hypot(v.x, v.z), x: body.translation().x };
+			} finally {
+				physics.dispose();
+			}
+		};
+		for (const [rise, height] of [[0.75, 0], [0, 0.05], [0, 0.1]]) {
+			const flat = await measure([], rise, height);
+			const overHole = await measure([hole], rise, height);
+			expect(overHole.speed).toBeCloseTo(flat.speed, 4);
+			expect(overHole.x).toBeCloseTo(flat.x, 5);
+		}
+	});
+
+	test('板の裏で穴の真下に静止した玉を捕捉しない', async () => {
+		const physics = await StagePhysics.create({ stage: clearStage });
+		try {
+			const hole = clearStage.holes[0];
+			const ball = physics.addBall(hole.x, hole.z);
+			const body = bodyOf(physics, ball.id);
+			body.setGravityScale(0, true);
+			const y = CUP_TOP_Y - BALL_RADIUS - 0.08;
+			body.setTranslation({ x: hole.x, y, z: hole.z }, true);
+			for (let i = 0; i < 30; i++) physics.step(STEP);
+			expect(physics.stuckHoles()[0]).toBeNull();
+			expect(physics.ballById(ball.id)?.y).toBeCloseTo(y, 4);
+		} finally {
+			physics.dispose();
+		}
+	});
+
+	test('床の trimesh の三角形は右手系で上向き', async () => {
+		const physics = await StagePhysics.create({ stage: clearStage });
+		try {
+			let floorFaces = 0;
+			physics['world'].forEachCollider((collider) => {
+				const vertices = collider.vertices();
+				const indices = collider.indices();
+				if (!vertices || !indices || !vertices.every((value, i) =>
+					i % 3 !== 1 || Math.abs(value - BOARD_THICKNESS) < 1e-6
+				)) return;
+				for (let i = 0; i < indices.length; i += 3) {
+					const [a, b, c] = [indices[i], indices[i + 1], indices[i + 2]].map((index) => index * 3);
+					const ab = { x: vertices[b] - vertices[a], z: vertices[b + 2] - vertices[a + 2] };
+					const ac = { x: vertices[c] - vertices[a], z: vertices[c + 2] - vertices[a + 2] };
+					expect(ab.z * ac.x - ab.x * ac.z).toBeGreaterThan(0);
+					floorFaces++;
+				}
+			});
+			expect(floorFaces).toBeGreaterThan(0);
+		} finally {
+			physics.dispose();
+		}
+	});
+
+	test('有効穴半径は通常ステージをピッチリ寸法へ同期縮小し、受け皿余白と広い特殊穴を両立する', () => {
+		const r120 = effectiveHoleRadius(0.12);
+		const r125 = effectiveHoleRadius(0.125);
+		const r130 = effectiveHoleRadius(0.13);
+		expect(r120).toBeGreaterThanOrEqual(0.098);
+		expect(r130).toBeLessThanOrEqual(0.105);
+		expect(r120).toBeLessThan(r125);
+		expect(r125).toBeLessThan(r130);
+
+		// 下限（0.092）未満は安全下限へクランプし、0.092〜0.098 と広いテスト用穴（> 0.144）は維持する。
+		expect(effectiveHoleRadius(0.09)).toBeCloseTo(0.092, 6);
+		expect(effectiveHoleRadius(0.092)).toBeCloseTo(0.092, 6);
+		expect(effectiveHoleRadius(0.095)).toBeCloseTo(0.095, 6);
+		expect(effectiveHoleRadius(0.098)).toBeCloseTo(0.098, 6);
+		expect(effectiveHoleRadius(0.144)).toBeLessThan(0.105);
+		expect(effectiveHoleRadius(0.2)).toBeCloseTo(0.2, 6);
+
+		// 全ステージで受け皿内半径が必ず有効穴半径より内側（CUP_RIM_INSET 整合）かつ玉より大きい。
+		for (const stage of STAGES) {
+			const layout = stageLayout(stage);
+			expect(layout.holes).toHaveLength(stage.holes.length);
+			for (let i = 0; i < layout.holes.length; i++) {
+				expect(layout.holes[i].radius).toBeCloseTo(effectiveHoleRadius(stage.holes[i].radius), 6);
+				expect(layout.cups[i].radius).toBeCloseTo(layout.holes[i].radius - CUP_RIM_INSET, 6);
+				expect(layout.cups[i].radius).toBeGreaterThan(BALL_RADIUS);
+				expect(layout.cups[i].radius).toBeLessThan(layout.holes[i].radius);
+			}
+		}
+	});
+
+	test('同期縮小後の穴では固定玉が木口・内壁へめり込まず、有効開口外を通る玉にも干渉しない', async () => {
+		const inradiusFactor = Math.cos(Math.PI / HOLE_SEGMENTS);
+		for (const stage of STAGES) {
+			const layout = stageLayout(stage);
+			const hole = stage.holes[0];
+			const effR = layout.holes[0].radius;
+			const linerInradius = (effR - HOLE_LINER_INSET) * inradiusFactor;
+			const cleanStage: StageDefinition = {
+				...stage,
+				holes: [hole],
+				nails: [],
+				bumpers: [],
+				guides: []
+			};
+
+			// 低〜高速 × オフセット進入: 捕捉時の中心ずれは内壁の 40 角形内接円に対しても正のクリアランスを保つ。
+			for (const [vz0, offRel] of [
+				[0.6, 0.0],
+				[1.8, 0.3],
+				[3.1, 0.5]
+			] as const) {
+				const { captures, balls } = await run(cleanStage, 3, (physics) => {
+					physics.addBall(hole.x + offRel * effR, hole.z - 0.32, 0, vz0);
+				});
+				expect(captures).toHaveLength(1);
+				const stuck = balls.find((ball) => ball.stuck);
+				expect(stuck).toBeDefined();
+				const offset = Math.hypot((stuck?.x ?? 0) - hole.x, (stuck?.z ?? 0) - hole.z);
+				expect(offset).toBeLessThan(0.012);
+				expect(offset + BALL_RADIUS).toBeLessThan(linerInradius);
+			}
+
+			// 有効開口のすぐ外（1.05 * effR、旧仕様 0.13 の内側）は捕獲・沈み込み・横ブレなし。
+			const startX = hole.x + effR * 1.05;
+			let minY = flatY;
+			let maxDeflX = 0;
+			let captured = false;
+			const physics = await StagePhysics.create({
+				stage: cleanStage,
+				onCapture: () => (captured = true)
+			});
+			try {
+				const b = physics.addBall(startX, hole.z - 0.4, 0, 2.0);
+				for (let i = 0; i < 180; i++) {
+					physics.step(STEP);
+					physics.prune();
+					const cur = physics.ballById(b.id);
+					if (!cur) break;
+					if (cur.z <= hole.z + 0.3) {
+						minY = Math.min(minY, cur.y);
+						maxDeflX = Math.max(maxDeflX, Math.abs(cur.x - startX));
+					}
+				}
+			} finally {
+				physics.dispose();
+			}
+			expect(captured).toBe(false);
+			expect(flatY - minY).toBeLessThan(0.002);
+			expect(maxDeflX).toBeLessThan(0.001);
+		}
+	});
+
+	test('障害物を残した実ステージの全穴で、8 方向からの偏心投入がすべてクリアランス内に固定される', async () => {
+		const inradiusFactor = Math.cos(Math.PI / HOLE_SEGMENTS);
+		for (const stage of STAGES) {
+			const layout = stageLayout(stage);
+			for (let hi = 0; hi < stage.holes.length; hi++) {
+				const hole = layout.holes[hi];
+				const linerInradius = (hole.radius - HOLE_LINER_INSET) * inradiusFactor;
+				for (let k = 0; k < 8; k++) {
+					const angle = (k / 8) * Math.PI * 2;
+					const { captures, balls } = await run(stage, 3, (physics) => {
+						physics.addBall(
+							hole.x + 0.03 * Math.cos(angle),
+							hole.z + 0.03 * Math.sin(angle),
+							0,
+							0
+						);
+					});
+					expect(captures).toHaveLength(1);
+					const stuck = balls.find((ball) => ball.stuck);
+					expect(stuck).toBeDefined();
+					const offset = Math.hypot((stuck?.x ?? 0) - hole.x, (stuck?.z ?? 0) - hole.z);
+					expect(offset + BALL_RADIUS).toBeLessThan(linerInradius - 0.001);
+				}
+			}
+		}
+	});
+
+	test('全ステージで同期縮小後の全埋め落下が木口へ食い込まず 1 秒以内に完了し 2 周目も再捕捉できる', async () => {
+		const inradiusFactor = Math.cos(Math.PI / HOLE_SEGMENTS);
+		for (const stage of STAGES) {
+			const layout = stageLayout(stage);
+			const escaped: number[] = [];
+			const physics = await StagePhysics.create({
+				stage,
+				onEscape: (id) => escaped.push(id)
+			});
+			try {
+				for (const hole of stage.holes) {
+					physics.addBall(hole.x, hole.z - 0.02, 0, 0.3);
+				}
+				tickUntil(physics, () => physics.stuckHoles().every((id) => id !== null), 240);
+
+				const stuckPositions = layout.holes.map((hole, i) => {
+					const id = physics.stuckHoles()[i]!;
+					const ball = physics.ballById(id)!;
+					return { id, hole, x: ball.x, z: ball.z };
+				});
+
+				physics.releaseHoles();
+				let frames = 0;
+				while (!physics.clearComplete() && frames < 60) {
+					physics.step(STEP);
+					for (const item of stuckPositions) {
+						const cur = physics.ballById(item.id);
+						if (!cur) continue;
+						// 板厚（y ∈ [-BALL_RADIUS, BOARD_THICKNESS + BALL_RADIUS]）を通過中は
+						// 水平位置が保たれ、ライナー内接円より内側に収まる（木口へ食い込まない）。
+						if (cur.y >= -BALL_RADIUS && cur.y <= BOARD_THICKNESS + BALL_RADIUS) {
+							const offset = Math.hypot(cur.x - item.hole.x, cur.z - item.hole.z);
+							const linerInradius = (item.hole.radius - HOLE_LINER_INSET) * inradiusFactor;
+							expect(offset + BALL_RADIUS).toBeLessThan(linerInradius);
+						}
+					}
+					physics.prune();
+					frames++;
+				}
+				expect(physics.clearComplete()).toBe(true);
+				expect(frames * STEP).toBeLessThan(1.0);
+				expect(escaped).toHaveLength(stage.holes.length);
+				expect(physics.ballCount()).toBe(0);
+
+				for (const hole of stage.holes) {
+					physics.addBall(hole.x, hole.z - 0.02, 0, 0.3);
+				}
+				tickUntil(physics, () => physics.stuckHoles().every((id) => id !== null), 240);
+			} finally {
+				physics.dispose();
+			}
+		}
 	});
 });
 

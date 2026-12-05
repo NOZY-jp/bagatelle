@@ -20,8 +20,18 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { pocketIndexOf, pocketPayout, type RoundState } from '../rules';
+import { MARBLE_VARIANT_COUNT } from '../marble-variants';
 import { archLayout, archPath } from './arch';
-import { CUP_TOP_Y, FALL_KILL_Y, STUCK_CENTER_Y, stageLayout, type StageLayout } from './layout';
+import {
+	CUP_RIM_DROP,
+	CUP_TOP_Y,
+	FALL_KILL_Y,
+	HOLE_LINER_INSET,
+	HOLE_SEGMENTS,
+	STUCK_CENTER_Y,
+	stageLayout,
+	type StageLayout
+} from './layout';
 import type { ArchLayout } from './arch';
 import {
 	BALL_RADIUS,
@@ -52,32 +62,82 @@ const TRIMESH_FLAGS = RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES_TWO_SIDED;
  * あいだの玉は `LANE` グループにし、**盤面のものとは当たるが、玉同士
  * では当たらない**ようにする。盤面へ出た瞬間に `BOARD` へ戻す。
  *
- * 16 bit のうち上位 16 bit が「属するグループ」、下位 16 bit が
- * 「当たるグループ」。玉は「自分のグループ」と「盤面」だけに当たる。
+ * 上位 16 bit が所属、下位 16 bit が衝突相手。穴の蓋は盤面球だけを支える。
  */
 const GROUP_BOARD = 0x0001;
 const GROUP_LANE = 0x0002;
-/** 盤面に出た玉: 盤面のもの（壁・木・釘・ゴム）と、盤面の玉に当たる。 */
-const BALL_GROUP_BOARD = (GROUP_BOARD << 16) | GROUP_BOARD;
-/** レーンの中の玉: 盤面のものには当たるが、玉（盤面・レーン）には当たらない。 */
-const BALL_GROUP_LANE = (GROUP_LANE << 16) | GROUP_BOARD;
-/** 盤面の静止物: どちらの玉にも当たる。 */
-const STATIC_GROUP = (GROUP_BOARD << 16) | (GROUP_BOARD | GROUP_LANE);
-/** レーンの壁・仕切り・蓋・アーチ: レーンの玉にも当たる。 */
-const LANE_STATIC_GROUP = STATIC_GROUP;
+const GROUP_RETURNING = 0x0004;
+const GROUP_STATIC = 0x0008;
+const GROUP_LID = 0x0010;
+const BALL_GROUP_BOARD = (GROUP_BOARD << 16) | (GROUP_BOARD | GROUP_STATIC | GROUP_LID);
+const BALL_GROUP_LANE = (GROUP_LANE << 16) | GROUP_STATIC;
+const BALL_GROUP_RETURNING = (GROUP_RETURNING << 16) | (GROUP_RETURNING | GROUP_STATIC);
+const STATIC_GROUP = (GROUP_STATIC << 16) | (GROUP_BOARD | GROUP_LANE | GROUP_RETURNING);
+const LID_STATIC_GROUP = (GROUP_LID << 16) | GROUP_BOARD;
 const MAX_STEPS_PER_FRAME = 5;
 const GRAVITY = 9.81;
+
+/** 玉の通常時の物理材質（占有中だけ下げて解除時に戻す）。 */
+const BALL_DEFAULT_FRICTION = 0.1;
+const BALL_DEFAULT_RESTITUTION = 0.7;
+const STUCK_BALL_FRICTION = 0.02;
+const STUCK_BALL_RESTITUTION = 0.2;
 
 export { STUCK_CENTER_Y };
 
 /** 「落ちて止まった」と見なすまでに必要な静止時間（秒）。 */
 const SETTLE_TIME = 0.12;
 /** これより遅ければ静止と見なす（m/s）。 */
-const SETTLE_SPEED = 0.4;
-/** 床の穴の多角形の分割数。見た目の `curveSegments: 40` と揃える。 */
-const HOLE_SEGMENTS = 40;
-/** すり鉢の縁を穴の口よりわずかに内側に置く（開口の縁と干渉させない）。 */
-const CUP_MARGIN_FIX = 0.002;
+const SETTLE_SPEED = 0.36;
+/** 受け皿の円周分割数（床の穴と 40 分割で揃え、進入方向差をなくす）。 */
+const CUP_SEGMENTS = HOLE_SEGMENTS;
+/** 正 40 角形の内接円係数（捕捉偏心の上限でライナー内壁とのクリアランスを保証する）。 */
+const HOLE_INRADIUS_FACTOR = Math.cos(Math.PI / HOLE_SEGMENTS);
+/** 固定球の球面と描画ライナー内接円の間に必ず残す最小クリアランス。 */
+const CAPTURE_LINER_MARGIN = 0.001;
+/** 受け皿の底皿の傾き（26° > 最大盤面傾き 18° で、傾斜盤でも必ず中心へ寄る）。 */
+const CUP_DISH_ANGLE = (26 * Math.PI) / 180;
+const CUP_DISH_TAN = Math.tan(CUP_DISH_ANGLE);
+/** 受け皿の底の小さな平ら部（26° 皿が中心の玉にちょうど接して STUCK_CENTER_Y に収まる半径）。 */
+const CUP_BOTTOM_FLAT_RADIUS = BALL_RADIUS * Math.tan(CUP_DISH_ANGLE / 2);
+/** 受け皿の摩擦と反発（反発は Min 合成で玉の 0.7 に引き上げられないようにする）。 */
+const CUP_FRICTION = 0.22;
+const CUP_RESTITUTION = 0.02;
+/** 埋まった穴を塞ぐ透明蓋コライダー（板面と面一の円盤 trimesh）の開口への重なり。 */
+const LID_OVERLAP = 0.004;
+
+/**
+ * 穴口内での自然な減速・落ち込みアシストの定数（案B）。
+ *
+ * すべて未埋めの穴の開口内側（r < hole.radius）かつ板面高さ以下の玉だけに
+ * 連続的に働く。穴の外を通る玉・埋まった穴の上を通る玉には一切働かない。
+ */
+const ASSIST_HEIGHT_MARGIN = 0.002;
+const ASSIST_MAX_RISE_SPEED = 0.05;
+/** 板面では減衰と下向き加速を弱め、沈み始めたところで滑らかに戻す。 */
+const ASSIST_SURFACE_WEIGHT = 0.85;
+const ASSIST_SURFACE_DROP_WEIGHT = 0.8;
+const ASSIST_SINK_DEPTH = 0.006;
+/** 中心向きの速度依存粘性減衰（1/s, (1/s)/(m/s)）。 */
+const ASSIST_IN_DAMP_BASE = 3.2;
+const ASSIST_IN_DAMP_VEL = 5.8;
+/** 外向き（縁を登り返す方向）の速度依存粘性減衰。リップアウトを抑える。 */
+const ASSIST_OUT_DAMP_BASE = 9.0;
+const ASSIST_OUT_DAMP_VEL = 10.5;
+/** 周回（接線方向）の速度依存粘性減衰。スイングバイ旋回を抑える。 */
+const ASSIST_TAN_DAMP_BASE = 8.0;
+const ASSIST_TAN_DAMP_VEL = 9.5;
+/** 回転（スピン）の減衰。高回転の玉が受け皿壁を蹴り返すのを防ぐ。 */
+const ASSIST_ANG_DAMP_BASE = 5.5;
+const ASSIST_ANG_DAMP_VEL = 7.0;
+/** 中心へ寄せる緩やかなアシスト加速度（m/s²）。 */
+const ASSIST_CENTER_ACCEL = 9.5;
+/** 開口内での自然な落ち込みアシスト加速度（m/s²）。 */
+const ASSIST_DROP_ACCEL = 26.0;
+/** 受け皿に近づいた玉は、下向きアシストを切って揺れを収める。 */
+const ASSIST_DROP_DISTANCE = 0.04;
+/** 穴の中で上向きに跳ねる速度の減衰（1/s）。 */
+const ASSIST_UP_DAMP = 26.0;
 
 export type ImpactSurface = 'glass' | 'nail' | 'wood' | 'rubber';
 
@@ -160,6 +220,12 @@ export class StagePhysics {
 	private readonly filled: boolean[];
 	/** 穴ごとの受け皿（底）。全埋めで下へ落とす。 */
 	private readonly cups: RAPIER.Collider[] = [];
+	/** 埋まった穴の開口を塞ぐ見えない蓋コライダー（板面と面一）。 */
+	private readonly lids: Array<RAPIER.Collider | null>;
+	/** 同時進入した他球が抜けるまで蓋の設置を待つフラグ。 */
+	private readonly pendingLids: boolean[];
+	/** 全埋め後に通過中の玉が抜けてから受け皿を戻す待ちフラグ。 */
+	private pendingRestore = false;
 	/** 穴の受け皿と下部ポケットの寸法（scene も同じ数字を読む）。 */
 	readonly route: StageLayout;
 	/** 右のレーンと曲げ木アーチの寸法（scene も同じ数字を読む）。 */
@@ -176,8 +242,12 @@ export class StagePhysics {
 	private accumulator = 0;
 	private nextId = 1;
 	private disposed = false;
-	/** 全埋めで受け皿が抜けた（以降の玉は裏へ抜ける）。 */
+	/** 全埋め解除で受け皿が抜け、全穴を一時蓋で塞いでいる。 */
 	private released = false;
+	/** 全埋め解除の落下監視中か。 */
+	private returningRound = false;
+	/** 今回の全埋め解除で盤の下へ抜けるのを待つ玉の ID。 */
+	private readonly activeReturnIds = new Set<number>();
 	/** 抜けた玉が全部盤の下へ落ちきった。 */
 	private clearFinished = false;
 	/** 抜けていく玉の経過時間（引っかかっても演出が終わるように）。 */
@@ -198,6 +268,8 @@ export class StagePhysics {
 		this.onPocket = options.onPocket;
 		this.onEscape = options.onEscape;
 		this.filled = options.stage.holes.map(() => false);
+		this.lids = options.stage.holes.map(() => null);
+		this.pendingLids = options.stage.holes.map(() => false);
 		this.route = route;
 		this.arch = arch;
 		this.pocketZ = route.pocket.collectZ;
@@ -236,8 +308,11 @@ export class StagePhysics {
 		this.tags.set(collider.handle, tag);
 	}
 
+	private createStaticCollider(desc: RAPIER.ColliderDesc): RAPIER.Collider {
+		return this.world.createCollider(desc.setCollisionGroups(STATIC_GROUP));
+	}
+
 	private build(): void {
-		const world = this.world;
 		const stage = this.stage;
 		const { innerHalfX, backZ, frontZ, wallThickness, wallHeight } = stage.board;
 
@@ -270,7 +345,7 @@ export class StagePhysics {
 			new THREE.Vector2(shapeX1, shapeZ1),
 			new THREE.Vector2(shapeX0, shapeZ1)
 		];
-		const holeRings = stage.holes.map((hole) => {
+		const holeRings = route.holes.map((hole) => {
 			const points: THREE.Vector2[] = [];
 			for (let i = 0; i < HOLE_SEGMENTS; i++) {
 				const angle = (i / HOLE_SEGMENTS) * Math.PI * 2;
@@ -295,17 +370,17 @@ export class StagePhysics {
 			const bz = verts[b * 3 + 2];
 			const cx = verts[c * 3];
 			const cz = verts[c * 3 + 2];
-			return (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+			return (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
 		};
 		for (const face of faces) {
-			// 上から見て反時計回り = 面の法線が +y。
+			// 右手系の外積 (b - a) × (c - a) が +y を向くように頂点を並べる。
 			if (crossY(face[0], face[1], face[2]) >= 0) indices.push(face[0], face[1], face[2]);
 			else indices.push(face[0], face[2], face[1]);
 		}
 
 		const floorVertices = new Float32Array(verts);
 		const floorIndices = new Uint32Array(indices);
-		const floor = world.createCollider(
+		const floor = this.createStaticCollider(
 			RAPIER.ColliderDesc.trimesh(floorVertices, floorIndices, TRIMESH_FLAGS)
 				.setFriction(0.04)
 				.setRestitution(0.14)
@@ -313,52 +388,13 @@ export class StagePhysics {
 		);
 		this.tag(floor, { kind: 'wood' });
 
-		// 穴の下の受け皿（すり鉢）。
+		// 穴の下の受け皿（垂直側壁＋底の緩やかなセンタリング皿）。
 		//
-		// 板には本当に穴が空いているので、玉は縁から**落ちる**。受け皿は
-		// 口のすぐ下から中心へ向かって浅くすぼまる鉢で、落ちた玉は底へ
-		// 転がって止まり、上半分を板の上に出す（中心が STUCK_CENTER_Y）。
-		//
-		// 平たい皿は実測で失敗した: 玉が皿の上を転がって穴の中心から
-		// 0.05 ずれた位置で止まり、見た目が「穴の縁に引っかかっている」に
-		// なる。縁から中心へ必ず落ちる形にするのが正解。
-		const RING = 24;
-		for (const cup of route.cups) {
-			const topRadius = cup.radius - 0.004;
-			const topY = BOARD_THICKNESS;
-			const bottomY = CUP_TOP_Y;
-			const vertices: number[] = [];
-			for (let i = 0; i < RING; i++) {
-				const a = (i / RING) * Math.PI * 2;
-				vertices.push(cup.x + Math.cos(a) * topRadius, topY, cup.z + Math.sin(a) * topRadius);
-			}
-			for (let i = 0; i < RING; i++) {
-				const a = (i / RING) * Math.PI * 2;
-				// 底は小さく。玉が底の一点へ転がり落ちる。
-				vertices.push(cup.x + Math.cos(a) * 0.02, bottomY, cup.z + Math.sin(a) * 0.02);
-			}
-			const centre = vertices.length / 3;
-			vertices.push(cup.x, bottomY, cup.z);
-			const faces: number[] = [];
-			for (let i = 0; i < RING; i++) {
-				const j = (i + 1) % RING;
-				faces.push(i, RING + i, RING + j);
-				faces.push(i, RING + j, j);
-				faces.push(centre, RING + j, RING + i);
-			}
-			const collider = world.createCollider(
-				RAPIER.ColliderDesc.trimesh(
-					new Float32Array(vertices),
-					new Uint32Array(faces),
-					TRIMESH_FLAGS
-				)
-					// すり鉢は滑らせる。摩擦があると斜面の途中で止まる。
-					.setFriction(0.04)
-					.setRestitution(0.04)
-			);
-			this.tag(collider, { kind: 'wood' });
-			this.cups.push(collider);
-		}
+		// 受け皿の上端を板の上面より CUP_RIM_DROP だけ下げ、半径も穴の口より
+		// わずかに内側に収めることで、床コライダーの開口縁との干渉を完全になくす。
+		// 上部を垂直壁にすることで、勢いのある玉が奥の壁に当たっても上向きに
+		// 跳ね上げられにくくし、底の傾斜皿（CUP_DISH_ANGLE = 26°）で中心へ収めて上半分を板の上に出す。
+		this.buildCups();
 
 		// 右のレーンと曲げ木アーチ。`/screen` の玉はここから盤面へ出る。
 		this.buildArch();
@@ -366,7 +402,7 @@ export class StagePhysics {
 		const halfWall = wallHeight / 2;
 		const wallY = BOARD_THICKNESS + halfWall;
 		const addRail = (hx: number, hz: number, x: number, z: number) => {
-			const collider = world.createCollider(
+			const collider = this.createStaticCollider(
 				RAPIER.ColliderDesc.cuboid(hx, halfWall, hz)
 					.setTranslation(x, wallY, z)
 					.setFriction(0.12)
@@ -393,7 +429,7 @@ export class StagePhysics {
 			]) {
 				const span = to - from;
 				if (span < 0.01) continue;
-				const collider = world.createCollider(
+				const collider = this.createStaticCollider(
 					RAPIER.ColliderDesc.cuboid(span / 2, halfWall, 0.04)
 						.setTranslation((from + to) / 2, wallY, lipZ)
 						.setFriction(0.3)
@@ -421,7 +457,7 @@ export class StagePhysics {
 		let left = pocketLeft;
 		for (let i = 0; i < stage.pockets.length - 1; i++) {
 			left += stage.pockets[i].width;
-			const divider = world.createCollider(
+			const divider = this.createStaticCollider(
 				RAPIER.ColliderDesc.cuboid(0.015, 0.09, finHalfZ)
 					.setTranslation(left, finY, finZ)
 					.setFriction(0.34)
@@ -439,7 +475,7 @@ export class StagePhysics {
 			const spanZ = pocket.backZ - pocket.frontZ;
 			const halfXp = totalWidth / 2 + 0.07;
 
-			const pocketFloor = world.createCollider(
+			const pocketFloor = this.createStaticCollider(
 				RAPIER.ColliderDesc.cuboid(halfXp, 0.05, spanZ / 2)
 					.setTranslation(pocketCentreX, pocket.floorY - 0.05, pocket.frontZ + spanZ / 2)
 					.setFriction(0.36)
@@ -448,7 +484,7 @@ export class StagePhysics {
 			this.tag(pocketFloor, { kind: 'wood' });
 
 			const roofDepth = pocket.roofZ1 - pocket.roofZ0;
-			const cover = world.createCollider(
+			const cover = this.createStaticCollider(
 				RAPIER.ColliderDesc.cuboid(halfXp, pocket.roofThickness / 2, roofDepth / 2)
 					.setTranslation(
 						pocketCentreX,
@@ -461,7 +497,7 @@ export class StagePhysics {
 			this.tag(cover, { kind: 'wood' });
 
 			// 桶の奥の壁。屋根の下で玉を受け止める。
-			const back = world.createCollider(
+			const back = this.createStaticCollider(
 				RAPIER.ColliderDesc.cuboid(halfXp, 0.16, 0.03)
 					.setTranslation(pocketCentreX, pocket.floorY + 0.16, pocket.backZ)
 					.setFriction(0.4)
@@ -478,7 +514,7 @@ export class StagePhysics {
 			const dz = guide.to.z - guide.from.z;
 			const length = Math.hypot(dx, dz);
 			if (length < 1e-6) continue;
-			const collider = world.createCollider(
+			const collider = this.createStaticCollider(
 				RAPIER.ColliderDesc.cuboid(length / 2, height / 2, thickness / 2)
 					.setTranslation(
 						(guide.from.x + guide.to.x) / 2,
@@ -497,7 +533,7 @@ export class StagePhysics {
 		const nailHeight = nailTop - BOARD_THICKNESS;
 		for (let i = 0; i < stage.nails.length; i++) {
 			const nail = stage.nails[i];
-			const collider = world.createCollider(
+			const collider = this.createStaticCollider(
 				RAPIER.ColliderDesc.cylinder(nailHeight / 2, NAIL_RADIUS)
 					.setTranslation(nail.x, BOARD_THICKNESS + nailHeight / 2, nail.z)
 					.setFriction(0.2)
@@ -522,7 +558,7 @@ export class StagePhysics {
 				// 転がってきた玉が帯の上に乗ってしまい（実測: 玉の下端が帯の
 				// 上面より下に食い込む）、弾かれずに帯を伝ってゆっくり滑る。
 				// 玉の中心と同じ高さの薄い帯なら、玉は必ず帯の「側面」に当たる。
-				const collider = world.createCollider(
+				const collider = this.createStaticCollider(
 					RAPIER.ColliderDesc.cuboid(length / 2, 0.018, 0.01)
 						.setTranslation(
 							(a.x + b.x) / 2,
@@ -577,7 +613,6 @@ export class StagePhysics {
 	private buildArch(): void {
 		const layout = this.arch;
 		const { arch, lane } = layout;
-		const world = this.world;
 		const boardTop = BOARD_THICKNESS;
 
 		// レーンの仕切り。玉が当たる内側の面を `lane.wallX` に置く。
@@ -587,7 +622,7 @@ export class StagePhysics {
 		// 1 枚も建たない（実測: レーンの玉が仕切りをすり抜けて盤面へ出た）。
 		const laneLength = Math.abs(lane.z1 - lane.z0);
 		if (laneLength > 0.05) {
-			const divider = world.createCollider(
+			const divider = this.createStaticCollider(
 				RAPIER.ColliderDesc.cuboid(
 					lane.thickness / 2,
 					lane.height / 2,
@@ -611,7 +646,7 @@ export class StagePhysics {
 			const coverLeft = lane.wallX - lane.coverOverhang;
 			const coverRight = this.stage.board.innerHalfX + 0.02;
 			const coverLength = Math.abs(lane.z1 - lane.coverZ0);
-			const cover = world.createCollider(
+			const cover = this.createStaticCollider(
 				RAPIER.ColliderDesc.cuboid(
 					(coverRight - coverLeft) / 2,
 					lane.coverThickness / 2,
@@ -671,7 +706,7 @@ export class StagePhysics {
 			indices[k + 4] = c;
 			indices[k + 5] = d;
 		}
-		const strip = world.createCollider(
+		const strip = this.createStaticCollider(
 			RAPIER.ColliderDesc.trimesh(vertices, indices, TRIMESH_FLAGS)
 				.setFriction(0.002)
 				.setRestitution(0)
@@ -737,7 +772,7 @@ export class StagePhysics {
 		// 蓋の下（レーン）の領域: 仕切りの右、アーチの入口より手前。
 		const inLaneRegion = (x: number, z: number) => x > lane.wallX - 0.02 && z > lane.z1 - 0.02;
 		for (const entry of this.entries) {
-			if (entry.gone || entry.stuck) continue;
+			if (entry.gone || entry.stuck || entry.returning) continue;
 			const p = entry.body.translation();
 			const inside = inLaneRegion(p.x, p.z);
 			const tracked = this.inLane.has(entry.id);
@@ -786,7 +821,7 @@ export class StagePhysics {
 
 	addBall(x: number, z: number, vx = 0, vz = 0): StageBall {
 		const id = this.nextId++;
-		const skin = (id - 1) % 8;
+		const skin = (id - 1) % MARBLE_VARIANT_COUNT;
 		const body = this.world.createRigidBody(
 			RAPIER.RigidBodyDesc.dynamic()
 				.setTranslation(x, BOARD_THICKNESS + BALL_RADIUS + 0.002, z)
@@ -800,8 +835,9 @@ export class StagePhysics {
 		const collider = this.world.createCollider(
 			RAPIER.ColliderDesc.ball(BALL_RADIUS)
 				.setDensity(2.4)
-				.setFriction(0.1)
-				.setRestitution(0.7)
+				.setFriction(BALL_DEFAULT_FRICTION)
+				.setRestitution(BALL_DEFAULT_RESTITUTION)
+				.setCollisionGroups(BALL_GROUP_BOARD)
 				.setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
 			body
 		);
@@ -824,58 +860,313 @@ export class StagePhysics {
 	}
 
 	/**
+	 * 穴ごとの受け皿コライダーを生成する。
+	 *
+	 * 上部（topY → kneeY）を垂直円筒壁にして、勢いのある玉が奥側の壁に
+	 * 当たっても上方向へ跳ね上げられないようにし、下部（kneeY → bottomY）を
+	 * 傾斜皿（CUP_DISH_ANGLE = 26°）にして中心へ自然と落ち着かせる。上端は板面より
+	 * CUP_RIM_DROP 下げ、半径も開口より内側なので床コライダーと干渉しない。
+	 */
+	private buildCups(): void {
+		if (this.cups.length > 0) return;
+		const topY = BOARD_THICKNESS - CUP_RIM_DROP;
+		const bottomY = CUP_TOP_Y;
+		for (const cup of this.route.cups) {
+			const wallRadius = cup.radius;
+			const flatRadius = Math.min(CUP_BOTTOM_FLAT_RADIUS, wallRadius * 0.35);
+			const dishHeight = (wallRadius - flatRadius) * CUP_DISH_TAN;
+			const kneeY = Math.min(topY - 0.008, bottomY + dishHeight);
+
+			const vertices: number[] = [];
+			// Ring 0: 上端（垂直壁の上）
+			for (let i = 0; i < CUP_SEGMENTS; i++) {
+				const a = (i / CUP_SEGMENTS) * Math.PI * 2;
+				vertices.push(cup.x + Math.cos(a) * wallRadius, topY, cup.z + Math.sin(a) * wallRadius);
+			}
+			// Ring 1: 垂直壁の下端（底皿の開始位置）
+			for (let i = 0; i < CUP_SEGMENTS; i++) {
+				const a = (i / CUP_SEGMENTS) * Math.PI * 2;
+				vertices.push(cup.x + Math.cos(a) * wallRadius, kneeY, cup.z + Math.sin(a) * wallRadius);
+			}
+			// Ring 2: 底の小さな平ら座面の外周
+			for (let i = 0; i < CUP_SEGMENTS; i++) {
+				const a = (i / CUP_SEGMENTS) * Math.PI * 2;
+				vertices.push(cup.x + Math.cos(a) * flatRadius, bottomY, cup.z + Math.sin(a) * flatRadius);
+			}
+			const centre = vertices.length / 3;
+			vertices.push(cup.x, bottomY, cup.z);
+
+			const ring1 = CUP_SEGMENTS;
+			const ring2 = CUP_SEGMENTS * 2;
+			const faces: number[] = [];
+			for (let i = 0; i < CUP_SEGMENTS; i++) {
+				const j = (i + 1) % CUP_SEGMENTS;
+				// 垂直側壁（内側向き法線）
+				faces.push(i, ring1 + i, ring1 + j);
+				faces.push(i, ring1 + j, j);
+				// 底皿の斜面（内側・上向き法線）
+				faces.push(ring1 + i, ring2 + i, ring2 + j);
+				faces.push(ring1 + i, ring2 + j, ring1 + j);
+				// 底の座面（上向き法線）
+				faces.push(centre, ring2 + j, ring2 + i);
+			}
+			const collider = this.createStaticCollider(
+				RAPIER.ColliderDesc.trimesh(
+					new Float32Array(vertices),
+					new Uint32Array(faces),
+					TRIMESH_FLAGS
+				)
+					.setFriction(CUP_FRICTION)
+					.setRestitution(CUP_RESTITUTION)
+					.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
+			);
+			this.tag(collider, { kind: 'wood' });
+			this.cups.push(collider);
+		}
+	}
+
+	private removeAllCups(): void {
+		for (const cup of this.cups) {
+			this.tags.delete(cup.handle);
+			if (cup.isValid()) this.world.removeCollider(cup, false);
+		}
+		this.cups.length = 0;
+	}
+
+	/**
+	 * 埋まった穴の開口を板面と面一に塞ぐ透明な蓋コライダーを張る。
+	 *
+	 * ハマった玉は板面から上半分を出したまま障害物として残るが、その周囲の
+	 * 隙間（穴半径 − 玉半径）に後続の玉が落ち込んだり引っかかったりしないよう、
+	 * 床の trimesh と完全に同じ高さ（y = BOARD_THICKNESS）・同じ摩擦/反発の
+	 * 円盤 trimesh で開口を塞ぐ。円柱（cylinder）だと外周側面の角で転がる玉が
+	 * 跳ね上げられるため、側面を持たない水平円盤 trimesh を使う。描画メッシュは
+	 * 作らないのでユーザーには見えない。
+	 */
+	private installLid(holeIndex: number): void {
+		if (this.lids[holeIndex]) return;
+		const hole = this.route.holes[holeIndex];
+		if (!hole) return;
+		const radius = hole.radius + LID_OVERLAP;
+		const vertices = new Float32Array((HOLE_SEGMENTS + 1) * 3);
+		vertices[0] = hole.x;
+		vertices[1] = BOARD_THICKNESS;
+		vertices[2] = hole.z;
+		for (let i = 0; i < HOLE_SEGMENTS; i++) {
+			const a = (i / HOLE_SEGMENTS) * Math.PI * 2;
+			const base = (i + 1) * 3;
+			vertices[base] = hole.x + Math.cos(a) * radius;
+			vertices[base + 1] = BOARD_THICKNESS;
+			vertices[base + 2] = hole.z + Math.sin(a) * radius;
+		}
+		const indices = new Uint32Array(HOLE_SEGMENTS * 3);
+		for (let i = 0; i < HOLE_SEGMENTS; i++) {
+			const j = (i + 1) % HOLE_SEGMENTS;
+			const base = i * 3;
+			// 上から見て反時計回り = 法線が +y。
+			indices[base] = 0;
+			indices[base + 1] = 1 + j;
+			indices[base + 2] = 1 + i;
+		}
+		const collider = this.world.createCollider(
+			RAPIER.ColliderDesc.trimesh(vertices, indices, TRIMESH_FLAGS)
+				.setFriction(0.04)
+				.setRestitution(0.14)
+				.setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
+				.setCollisionGroups(LID_STATIC_GROUP)
+		);
+		this.tag(collider, { kind: 'wood' });
+		this.lids[holeIndex] = collider;
+		this.pendingLids[holeIndex] = false;
+	}
+
+	/** 他の動体玉が穴の開口に重なっていなければ即座に蓋を張り、重なっていれば抜けるまで待つ。 */
+	private tryInstallLid(holeIndex: number): void {
+		if (this.released || !this.filled[holeIndex] || this.lids[holeIndex]) return;
+		if (this.hasOtherBallInHoleOpening(holeIndex)) {
+			this.pendingLids[holeIndex] = true;
+			return;
+		}
+		this.installLid(holeIndex);
+	}
+
+	private isBallOverlappingLid(entry: Entry, holeIndex: number): boolean {
+		if (entry.gone || entry.stuck || entry.returning || this.inLane.has(entry.id)) return false;
+		const hole = this.route.holes[holeIndex];
+		if (!hole) return false;
+		const lidRadius = hole.radius + LID_OVERLAP;
+		const p = entry.body.translation();
+		const radialGap = Math.max(0, Math.hypot(p.x - hole.x, p.z - hole.z) - lidRadius);
+		return Math.hypot(radialGap, p.y - BOARD_THICKNESS) < BALL_RADIUS - 0.001;
+	}
+
+	private hasOtherBallInHoleOpening(holeIndex: number): boolean {
+		for (const entry of this.entries) {
+			if (this.isBallOverlappingLid(entry, holeIndex)) return true;
+		}
+		return false;
+	}
+
+	/**
+	 * 蓋の設置を待っている穴に低速の後続球が取り残された場合、
+	 * 固定球の横の窪みから板面上・外側へ滑らかに押し出して離脱させる。
+	 */
+	private flushPendingLids(dt: number): void {
+		if (this.released) return;
+		const flatY = BOARD_THICKNESS + BALL_RADIUS;
+		for (let i = 0; i < this.pendingLids.length; i++) {
+			if (!this.pendingLids[i]) continue;
+			this.tryInstallLid(i);
+			if (!this.pendingLids[i]) continue;
+			const hole = this.stage.holes[i];
+			if (!hole) continue;
+			for (const entry of this.entries) {
+				if (!this.isBallOverlappingLid(entry, i)) continue;
+				const p = entry.body.translation();
+				const v = entry.body.linvel();
+				const dx = p.x - hole.x;
+				const dz = p.z - hole.z;
+				const r = Math.hypot(dx, dz);
+				const ux = r > 1e-4 ? dx / r : 0;
+				const uz = r > 1e-4 ? dz / r : 1;
+				const vRad = v.x * ux + v.z * uz;
+				const addOut = Math.min(12 * dt, Math.max(0, 0.75 - vRad));
+				let vy = v.y;
+				if (p.y < flatY + 0.004) {
+					vy = Math.min(1.1, Math.max(v.y + 18 * dt, 0.45));
+				}
+				entry.body.setLinvel(
+					{ x: v.x + ux * addOut, y: vy, z: v.z + uz * addOut },
+					true
+				);
+			}
+		}
+	}
+
+	private hasBallPassingThroughHoles(): boolean {
+		for (const entry of this.entries) {
+			if (entry.gone || !entry.returning) continue;
+			const p = entry.body.translation();
+			if (p.y > BOARD_THICKNESS + BALL_RADIUS || p.y < CUP_TOP_Y - BALL_RADIUS) continue;
+			for (const hole of this.route.holes) {
+				if (Math.hypot(p.x - hole.x, p.z - hole.z) < hole.radius + BALL_RADIUS) return true;
+			}
+		}
+		return false;
+	}
+
+	private flushPendingRestore(): void {
+		if (this.pendingRestore) this.restoreHoles();
+	}
+
+	private removeLid(hole: number): void {
+		const lid = this.lids[hole];
+		if (!lid) return;
+		this.tags.delete(lid.handle);
+		this.world.removeCollider(lid, false);
+		this.lids[hole] = null;
+	}
+
+	/**
 	 * 玉を穴に「座らせる」。瞬間移動はしない。
 	 *
 	 * 玉はもう物理的に穴の中の受け皿に落ちて止まっているので、ここでは
-	 * 動かないように固定するだけ（位置はそのまま）。上半分が板から出た
-	 * 高さで止まる。
+	 * 動かないように固定するだけ（位置はそのまま）。占有中だけ反発と摩擦を
+	 * 下げ、高速の後続球が正面から当たっても飛び出したりくさびで止まったり
+	 * しないようにする（解除時に通常値へ戻す）。
 	 */
 	private pinToHole(entry: Entry, hole: number): void {
 		entry.body.setBodyType(RAPIER.RigidBodyType.Fixed, true);
 		entry.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
 		entry.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+		entry.collider.setFriction(STUCK_BALL_FRICTION);
+		entry.collider.setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min);
+		entry.collider.setRestitution(STUCK_BALL_RESTITUTION);
+		entry.collider.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min);
 		entry.stuck = true;
 		entry.hole = hole;
 		this.filled[hole] = true;
 	}
 
 	/**
-	 * 全埋め: 受け皿を抜いて、ハマっていた玉を**本物の重力で**裏へ落とす。
+	 * 全埋め: 受け皿を外して、ハマっていた玉を重力で裏へ落とす。
 	 *
-	 * 受け皿のコライダーを外すと、玉はそのまま落下して板の裏へ抜ける。
-	 * 位置は触らない（`Dynamic` に戻すだけ）。
+	 * 二重呼び出しは無作用。先に `released` を立てて捕捉・アシストを止めてから
+	 * 受け皿を外す。全穴の一時蓋は盤面球を支え、抜けていく玉は通す。
 	 */
 	releaseHoles(): void {
-		for (const cup of this.cups) {
-			if (cup.isValid()) this.world.removeCollider(cup, false);
-		}
-		this.cups.length = 0;
+		if (this.released) return;
+		this.released = true;
+		this.returningRound = true;
+		this.activeReturnIds.clear();
+		this.pendingRestore = false;
+		this.clearFinished = false;
+		this.clearElapsed = 0;
+		this.removeAllCups();
+		this.pendingLids.fill(false);
+		this.settling.clear();
 		for (const entry of this.entries) {
 			if (!entry.stuck) continue;
 			entry.stuck = false;
 			entry.hole = null;
 			entry.returning = true;
+			this.activeReturnIds.add(entry.id);
 			// 動体に戻して、重力に落とす。位置は触らない。
 			entry.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+			// 板面法線に沿って抜く。傾斜方向の重力で板厚の木口へ横ずれ食い込みするのを防ぐ。
+			entry.body.setEnabledTranslations(false, true, false, true);
 			entry.body.setGravityScale(1, true);
+			entry.collider.setFriction(BALL_DEFAULT_FRICTION);
+			entry.collider.setFrictionCombineRule(RAPIER.CoefficientCombineRule.Average);
+			entry.collider.setRestitution(BALL_DEFAULT_RESTITUTION);
+			entry.collider.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Average);
+			entry.collider.setCollisionGroups(BALL_GROUP_RETURNING);
 			// 穴の中の静止用に上げた減衰を戻す（戻さないと落ちきらない）。
 			entry.body.setLinearDamping(0.1);
 			entry.body.setAngularDamping(0.18);
-			// 皿が無いので穴の底は開いている。まず真下へ。
+			// 帰還球は蓋を通過する。まず真下へ。
 			entry.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+			entry.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+			entry.body.wakeUp();
 		}
 		this.filled.fill(false);
-		this.released = true;
+		for (let i = 0; i < this.lids.length; i++) this.installLid(i);
+	}
+
+	/**
+	 * 帰還球が抜けたら受け皿を戻し、空き穴の一時蓋を外す。
+	 * 早送り後に次ラウンドが使い始めた穴の占有状態は保持する。
+	 */
+	restoreHoles(): void {
+		if (!this.released) return;
+		if (this.hasBallPassingThroughHoles()) {
+			this.pendingRestore = true;
+			return;
+		}
+		this.pendingRestore = false;
+		this.buildCups();
+		for (let i = 0; i < this.lids.length; i++) {
+			if (!this.filled[i]) this.removeLid(i);
+		}
+		this.released = false;
+	}
+
+	/** 穴の開口に蓋コライダーがあるか。 */
+	hasLid(holeIndex: number): boolean {
+		return this.lids[holeIndex] != null;
+	}
+
+	/** 穴の受け皿が現在有効か（描画の暗い底の表示同期に使う）。 */
+	holeCupsEnabled(): boolean {
+		return !this.released && this.cups.length === this.stage.holes.length;
 	}
 
 	/** この玉が椀に「ハマった」ことにする（静止判定から呼ぶ）。 */
 	private settleInto(entry: Entry, hole: number): void {
 		entry.captured = true;
-		entry.stuck = true;
-		entry.hole = hole;
-		this.filled[hole] = true;
-		entry.body.setLinearDamping(6);
-		entry.body.setAngularDamping(6);
+		this.settling.delete(entry.id);
+		this.pinToHole(entry, hole);
+		this.tryInstallLid(hole);
 		this.onCapture?.(entry.id, hole);
 	}
 
@@ -888,16 +1179,130 @@ export class StagePhysics {
 		this.accumulator += Math.min(Math.max(dt, 0), 0.1);
 		let steps = 0;
 		while (this.accumulator >= FIXED_STEP && steps < MAX_STEPS_PER_FRAME) {
+			this.applyHoleAssist(FIXED_STEP);
 			this.world.step(this.events);
 			this.drainImpacts();
 			this.capture(FIXED_STEP);
+			this.flushPendingLids(FIXED_STEP);
 			this.updateLaneGroups();
 			this.settlePockets();
 			this.watchReturn(FIXED_STEP);
+			this.flushPendingRestore();
 			this.accumulator -= FIXED_STEP;
 			steps++;
 		}
 		if (steps === MAX_STEPS_PER_FRAME) this.accumulator = 0;
+	}
+
+	/**
+	 * 未埋めの穴口内での自然な減速・落ち込みアシスト（案B）。
+	 *
+	 * - 発動条件: `released` でなく、未埋め穴の開口内側（r < hole.radius）かつ
+	 *   板面転がり高さ付近以下にある動体の玉のみ。
+	 * - 穴の外を通る玉・すでに埋まった穴の上を通る玉には一切働かない。
+	 * - 境界 r = hole.radius で重み 0 から滑らか（C1 smoothstep）に立ち上がり、
+	 *   速度依存の指数粘性ブレーキ（周回・登り返し強め）＋緩やかな中心寄り
+	 *   落ち込みアシストを連続適用する。瞬間移動やワープは行わない。
+	 */
+	private applyHoleAssist(dt: number): void {
+		if (this.released || this.stage.holes.length === 0) return;
+		const flatY = BOARD_THICKNESS + BALL_RADIUS;
+		const maxY = flatY + ASSIST_HEIGHT_MARGIN;
+		const minY = CUP_TOP_Y - 0.02;
+
+		for (const entry of this.entries) {
+			if (
+				entry.captured ||
+				entry.stuck ||
+				entry.gone ||
+				entry.returning ||
+				this.inLane.has(entry.id)
+			) {
+				continue;
+			}
+			const p = entry.body.translation();
+			if (p.y > maxY || p.y < minY) continue;
+			const v = entry.body.linvel();
+			if (v.y > ASSIST_MAX_RISE_SPEED) continue;
+
+			for (let i = 0; i < this.route.holes.length; i++) {
+				if (this.filled[i]) continue;
+				const hole = this.route.holes[i];
+				const dx = p.x - hole.x;
+				const dz = p.z - hole.z;
+				const r = Math.hypot(dx, dz);
+				if (r >= hole.radius) continue;
+
+				const radialIn = 1 - r / hole.radius;
+				const tRadial = Math.min(1, radialIn * 1.45);
+				const wRadial = tRadial * tRadial * (3 - 2 * tRadial);
+				const drop = Math.max(0, flatY - p.y);
+				const wSink = Math.min(1, drop / ASSIST_SINK_DEPTH);
+				const sinkRamp = wSink * wSink * (3 - 2 * wSink);
+				const strength = ASSIST_SURFACE_WEIGHT + (1 - ASSIST_SURFACE_WEIGHT) * sinkRamp;
+				const engage = strength * Math.max(wRadial, wSink * Math.min(1, radialIn * 3));
+				const speedH = Math.hypot(v.x, v.z);
+				let vx = v.x;
+				let vy = v.y;
+				let vz = v.z;
+
+				if (r > 1e-4) {
+					const ux = dx / r;
+					const uz = dz / r;
+					let vRad = vx * ux + vz * uz;
+					let vTan = -vx * uz + vz * ux;
+
+					const tanRate = engage * (ASSIST_TAN_DAMP_BASE + ASSIST_TAN_DAMP_VEL * speedH);
+					vTan *= Math.exp(-tanRate * dt);
+
+					if (vRad > 0) {
+						const outRate =
+							engage *
+							(ASSIST_OUT_DAMP_BASE + ASSIST_OUT_DAMP_VEL * speedH) *
+							(1 + 1.5 * wSink);
+						vRad *= Math.exp(-outRate * dt);
+					} else {
+						const inRate = engage * (ASSIST_IN_DAMP_BASE + ASSIST_IN_DAMP_VEL * speedH);
+						vRad *= Math.exp(-inRate * dt);
+					}
+
+					const centerRadius = hole.radius * (0.35 - 0.27 * sinkRamp);
+					const centerRamp = Math.min(1, r / centerRadius);
+					const aCenter = ASSIST_CENTER_ACCEL * engage * centerRamp * (0.32 + 0.88 * wSink);
+					vRad -= aCenter * dt;
+
+					vx = vRad * ux - vTan * uz;
+					vz = vRad * uz + vTan * ux;
+				} else {
+					const inDecay = Math.exp(
+						-engage * (ASSIST_IN_DAMP_BASE + ASSIST_IN_DAMP_VEL * speedH) * dt
+					);
+					vx *= inDecay;
+					vz *= inDecay;
+				}
+
+				if (drop < ASSIST_DROP_DISTANCE) {
+					const dropWeight =
+						ASSIST_SURFACE_DROP_WEIGHT + (1 - ASSIST_SURFACE_DROP_WEIGHT) * sinkRamp;
+					vy -= ASSIST_DROP_ACCEL * wRadial * dropWeight * dt;
+				}
+				if (vy > 0 && (wSink > 0.05 || wRadial > 0.35)) {
+					vy *= Math.exp(-ASSIST_UP_DAMP * engage * dt);
+				}
+
+				entry.body.setLinvel({ x: vx, y: vy, z: vz }, true);
+
+				const av = entry.body.angvel();
+				const angDecay = Math.exp(
+					-engage * (ASSIST_ANG_DAMP_BASE + ASSIST_ANG_DAMP_VEL * speedH) * dt
+				);
+				entry.body.setAngvel(
+					{ x: av.x * angDecay, y: av.y * angDecay, z: av.z * angDecay },
+					true
+				);
+				break;
+			}
+		}
 	}
 
 	/**
@@ -908,13 +1313,14 @@ export class StagePhysics {
 	 * 中心が口の内側・受け皿の近く・ほぼ静止、が条件。
 	 */
 	private capture(dt: number): void {
+		if (this.released) return;
 		for (const entry of this.entries) {
-			if (entry.captured || entry.stuck || entry.gone) continue;
+			if (entry.captured || entry.stuck || entry.gone || this.inLane.has(entry.id)) continue;
 			const p = entry.body.translation();
 			// 玉がすり鉢の底まで落ちていれば、中心は板の面の高さあたり。
 			// 斜面の途中で止まっている玉は「まだ落ちきっていない」ので、
 			// ここでは捕捉しない（中途半端な高さで固定されるのを防ぐ）。
-			if (p.y > CUP_TOP_Y + BALL_RADIUS + 0.008) {
+			if (p.y < STUCK_CENTER_Y - 0.025 || p.y > STUCK_CENTER_Y + 0.008) {
 				this.settling.delete(entry.id);
 				continue;
 			}
@@ -932,19 +1338,28 @@ export class StagePhysics {
 			}
 			const held = (this.settling.get(entry.id) ?? 0) + dt;
 			this.settling.set(entry.id, held);
-			if (held >= SETTLE_TIME) this.settleInto(entry, index);
+			if (held >= SETTLE_TIME) {
+				this.settleInto(entry, index);
+				if (this.released) return;
+			}
 		}
 	}
 
 	/**
 	 * その座標の下にある、まだ埋まっていない穴。
-	 * 玉の半径ぶん内側で判定するので、縁に乗っている玉は入らない。
+	 *
+	 * 40 角形ライナー内接円から玉半径と安全余白を引いた範囲に収まる玉だけを
+	 * 捕捉対象にし、木口・ライナーへのめり込み固定を幾何的に防ぐ。
 	 */
 	private holeIndexUnder(x: number, z: number): number {
-		for (let i = 0; i < this.stage.holes.length; i++) {
+		for (let i = 0; i < this.route.holes.length; i++) {
 			if (this.filled[i]) continue;
-			const hole = this.stage.holes[i];
-			if (Math.hypot(x - hole.x, z - hole.z) <= hole.radius * 0.82) return i;
+			const hole = this.route.holes[i];
+			const linerInradius = (hole.radius - HOLE_LINER_INSET) * HOLE_INRADIUS_FACTOR;
+			const clearanceCap = Math.max(0.008, linerInradius - BALL_RADIUS - CAPTURE_LINER_MARGIN);
+			const centerCap = Math.max(0.008, (hole.radius - BALL_RADIUS) * 0.58);
+			const maxCaptureR = Math.min(hole.radius * 0.82, clearanceCap, centerCap);
+			if (Math.hypot(x - hole.x, z - hole.z) <= maxCaptureR) return i;
 		}
 		return -1;
 	}
@@ -955,9 +1370,9 @@ export class StagePhysics {
 	 */
 	private settlePockets(): void {
 		for (const entry of this.entries) {
-			if (entry.gone || entry.stuck) continue;
+			if (entry.gone || entry.stuck || entry.returning) continue;
 			const p = entry.body.translation();
-			if (p.y > BOARD_THICKNESS + 0.3) continue;
+			if (p.y < BOARD_THICKNESS - 0.25 || p.y > BOARD_THICKNESS + 0.3) continue;
 			if (p.z < this.pocketZ) continue;
 			const index = pocketIndexOf(this.stage, p.x);
 			if (index < 0) continue;
@@ -1023,33 +1438,38 @@ export class StagePhysics {
 	 * 時間で打ち切る（12 秒）。盤に残すと次のラウンドの邪魔になる。
 	 */
 	private watchReturn(dt: number): void {
-		if (!this.released || this.clearFinished) return;
+		if (!this.returningRound) return;
 		this.clearElapsed += dt;
-		let pending = 0;
 		for (const entry of this.entries) {
-			if (!entry.returning || entry.gone) continue;
+			if (!this.activeReturnIds.has(entry.id)) continue;
+			if (entry.gone) {
+				this.activeReturnIds.delete(entry.id);
+				continue;
+			}
 			const p = entry.body.translation();
 			if (p.y <= FALL_KILL_Y) {
 				entry.gone = true;
 				entry.captured = true;
+				this.activeReturnIds.delete(entry.id);
 				this.tags.delete(entry.collider.handle);
 				this.world.removeRigidBody(entry.body);
 				this.onEscape?.(entry.id);
-				continue;
 			}
-			pending++;
 		}
-		if (pending === 0 || this.clearElapsed > 12) {
+		if (this.activeReturnIds.size === 0 || this.clearElapsed >= 12) {
 			// 引っかかった玉は残さない（盤の下なので見えていない）。
 			for (const entry of this.entries) {
-				if (!entry.returning || entry.gone) continue;
+				if (!this.activeReturnIds.has(entry.id) || entry.gone) continue;
 				entry.gone = true;
 				entry.captured = true;
 				this.tags.delete(entry.collider.handle);
 				this.world.removeRigidBody(entry.body);
 				this.onEscape?.(entry.id);
 			}
+			this.returningRound = false;
+			this.activeReturnIds.clear();
 			this.clearFinished = true;
+			this.restoreHoles();
 		}
 	}
 
@@ -1096,7 +1516,7 @@ export class StagePhysics {
 
 	/** 抜けた玉がすべて盤の下へ落ちきったか（runtime の加算の合図）。 */
 	clearComplete(): boolean {
-		return this.clearFinished;
+		return this.clearFinished && this.holeCupsEnabled();
 	}
 
 	/** まだハマっていない、転がっている玉。 */
@@ -1143,8 +1563,21 @@ export class StagePhysics {
 			if (entry.body.isValid()) this.world.removeRigidBody(entry.body);
 		}
 		this.entries.length = 0;
-		this.filled.fill(false);
 		this.inLane.clear();
+		this.returningRound = false;
+		this.activeReturnIds.clear();
+		this.clearFinished = false;
+		this.clearElapsed = 0;
+		this.filled.fill(false);
+		this.pendingLids.fill(false);
+		this.settling.clear();
+		for (let i = 0; i < this.lids.length; i++) this.removeLid(i);
+		this.restoreHoles();
+	}
+
+	/** 盤面を初期状態へ戻す（玉・透明蓋を片づけ、すべての穴の受け皿を復元する）。 */
+	reset(): void {
+		this.clearBalls();
 	}
 
 	dispose(): void {
