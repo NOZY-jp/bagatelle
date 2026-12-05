@@ -4,6 +4,7 @@
  */
 import RAPIER from '@dimforge/rapier3d-compat';
 import {
+	LAUNCH_DIRECTION,
 	applyThrowSpread,
 	FIXED_DT,
 	MAX_BALLS,
@@ -127,8 +128,8 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		const jittered = applyThrowSpread(power, angle, randomness);
 		const speed = layout.launchSpeed * jittered.power;
 
-		// angle = 0 で真上、正の値で左へ
-		return addBall(x, y, -Math.sin(jittered.angle) * speed, Math.cos(jittered.angle) * speed);
+		// 画面右上の外から、やや下向き・左向きに打ち出す（Issue #30）。
+		return addBall(x, y, LAUNCH_DIRECTION.x * speed, LAUNCH_DIRECTION.y * speed);
 	}
 
 	function step(dt: number) {
