@@ -1,12 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import type { MarbleGallery } from '../../../lib/lab/marbles/gallery';
-	import {
-		MARBLE_BASE_COLORS,
-		MARBLE_PATTERN_COLORS,
-		MARBLE_VARIANTS,
-		marbleVariantName
-	} from '../../../lib/screen/marble-variants';
+	import { MARBLE_VARIANTS, marbleVariantName } from '../../../lib/screen/marble-variants';
 
 	let host: HTMLDivElement | undefined = $state();
 	let gallery: MarbleGallery | undefined;
@@ -48,28 +43,17 @@
 
 <div class="page">
 	<header>
-		<p class="eyebrow">LAB — MARBLES 42</p>
-		<h1>ビー玉 42 種類</h1>
+		<p class="eyebrow">LAB — MARBLES 7</p>
+		<h1>ビー玉 7 色</h1>
 		<p class="lede">
-			7 列がガラスの地の色、6 行が中の模様の色です。`/lab/tray` と同じビー玉で、玉はドラッグでそのまま動かせます（R で元の並び）。
+			`/lab/tray` と同じビー玉の 7 色です。中のリボンも地の色と同じ色味で、水色も入っています。玉はドラッグでそのまま動かせます（R で元の並び）。
 		</p>
 		<div class="legend">
 			<div>
-				<span class="label">地の色（列）</span>
+				<span class="label">色</span>
 				<ul>
-					{#each MARBLE_BASE_COLORS as base, row (base.id)}
-						<li><i style="background: {base.attenuation}"></i>{row + 1} {base.name}</li>
-					{/each}
-				</ul>
-			</div>
-			<div>
-				<span class="label">模様の色（行）</span>
-				<ul>
-					{#each MARBLE_PATTERN_COLORS as pattern, col (pattern.id)}
-						<li>
-							<i class="dual" style="background: linear-gradient(90deg, {pattern.a} 50%, {pattern.b} 50%)"></i>
-							{col + 1} {pattern.name}
-						</li>
+					{#each MARBLE_VARIANTS as variant (variant.id)}
+						<li><i style="background: {variant.attenuation}"></i>{variant.index + 1} {variant.name}</li>
 					{/each}
 				</ul>
 			</div>
@@ -85,8 +69,7 @@
 			{#each MARBLE_VARIANTS as variant (variant.index)}
 				<li>
 					<span class="no">{String(variant.index + 1).padStart(2, '0')}</span>
-					<i style="background: {variant.base.attenuation}"></i>
-					<i class="dual" style="background: linear-gradient(90deg, {variant.pattern.a} 50%, {variant.pattern.b} 50%)"></i>
+					<i style="background: {variant.attenuation}"></i>
 					{marbleVariantName(variant)}
 				</li>
 			{/each}
@@ -160,9 +143,6 @@
 		border-radius: 999px;
 		border: 1px solid rgba(0, 0, 0, 0.12);
 		display: inline-block;
-	}
-	i.dual {
-		border-radius: 0.2rem;
 	}
 	button {
 		font: inherit;

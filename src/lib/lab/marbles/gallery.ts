@@ -2,18 +2,18 @@
  * ビー玉 42 種類の一覧（Issue #42）。
  *
  * 見た目は `/lab/tray` のビー玉に準拠する。新しいシェーダーは作らず、
- * 同じ `createMarble` と質感テクスチャをそのまま使う。7 列 = ガラスの地の
- * 色、6 行 = 中の模様の色。玉はドラッグでそのまま動かせる
+ * 同じ `createMarble` と質感テクスチャをそのまま使う。色は 7 種類で、
+ * 中のリボンも地の色と同じ色味。玉はドラッグでそのまま動かせる
  * （`/lab/tray` のドラッグ投げと同じ、盤の平面へ投影して掴んだ位置を保つ方式）。
  */
 import * as THREE from 'three';
 import { createMarble, type Marble } from '../marble/marble';
 import { makeGlassWearTextures } from '../marble/textures';
-import { MARBLE_BASE_COLORS, MARBLE_VARIANT_COUNT, marbleVariant } from '../../screen/marble-variants';
+import { MARBLE_VARIANT_COUNT, MARBLE_VARIANTS, marbleVariant } from '../../screen/marble-variants';
 
 /** 一覧の玉の半径。 */
-const RADIUS = 0.34;
-const SPACING = 0.84;
+const RADIUS = 0.48;
+const SPACING = 1.08;
 const TABLE_TOP = 0;
 const BALL_Y = TABLE_TOP + RADIUS;
 
@@ -42,8 +42,8 @@ export function createMarbleGallery(host: HTMLElement): MarbleGallery {
 	scene.environment = env.texture;
 
 	const camera = new THREE.PerspectiveCamera(36, 1, 0.05, 80);
-	camera.position.set(0, 9.6, 10.6);
-	camera.lookAt(0, 0, 0.25);
+	camera.position.set(0, 6.6, 8.4);
+	camera.lookAt(0, 0, 0);
 
 	scene.add(new THREE.HemisphereLight('#fffaf0', '#c6b9a6', 0.45));
 	const key = new THREE.DirectionalLight('#fff5e4', 2.05);
@@ -75,17 +75,15 @@ export function createMarbleGallery(host: HTMLElement): MarbleGallery {
 
 	for (let index = 0; index < MARBLE_VARIANT_COUNT; index++) {
 		const variant = marbleVariant(index);
-		const col = index % MARBLE_BASE_COLORS.length;
-		const row = Math.floor(index / MARBLE_BASE_COLORS.length);
-		const home = new THREE.Vector3((col - (MARBLE_BASE_COLORS.length - 1) / 2) * SPACING, BALL_Y, (row - 2.5) * SPACING);
+		const home = new THREE.Vector3((index - (MARBLE_VARIANT_COUNT - 1) / 2) * SPACING, BALL_Y, 0);
 		const marble = createMarble(
 			{
 				radius: RADIUS,
 				x: home.x,
 				z: home.z,
-				ribbonA: variant.pattern.a,
-				ribbonB: variant.pattern.b,
-				attenuation: variant.base.attenuation,
+				ribbonA: variant.ribbonA,
+				ribbonB: variant.ribbonB,
+				attenuation: variant.attenuation,
 				seed: variant.seed,
 				tilt: variant.seed * 0.9
 			},

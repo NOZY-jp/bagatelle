@@ -57,9 +57,9 @@ export interface MarbleSkin {
  * cycles through every combination once before repeating.
  */
 export const MARBLE_SKINS: MarbleSkin[] = MARBLE_VARIANTS.map((variant) => ({
-	ribbonA: variant.pattern.a,
-	ribbonB: variant.pattern.b,
-	attenuation: variant.base.attenuation,
+	ribbonA: variant.ribbonA,
+	ribbonB: variant.ribbonB,
+	attenuation: variant.attenuation,
 	seed: variant.seed
 }));
 
@@ -168,10 +168,10 @@ export class MarbleKit {
 		});
 	}
 
-	/** リボンの形は模様の色だけで決まる（地の色では変わらない）。 */
+	/** リボンの形は色ごとに 1 つ。 */
 	private ribbonFor(skin: number): THREE.BufferGeometry {
 		const variant = MARBLE_VARIANTS[skin % MARBLE_VARIANTS.length];
-		const key = variant.pattern.id;
+		const key = variant.id;
 		let geo = this.ribbonGeometries.get(key);
 		if (!geo) {
 			const spec = MARBLE_SKINS[skin % MARBLE_SKINS.length];
@@ -190,10 +190,10 @@ export class MarbleKit {
 		return geo;
 	}
 
-	/** ガラスの色は地の色だけで決まるので、6 種類を使い回す。 */
+	/** ガラスの色は色ごとに 1 つ。 */
 	private glassFor(skin: number): THREE.MeshPhysicalMaterial {
 		const variant = MARBLE_VARIANTS[skin % MARBLE_VARIANTS.length];
-		const key = variant.base.id;
+		const key = variant.id;
 		let material = this.glassMaterials.get(key);
 		if (!material) {
 			material = createClearGlass(MARBLE_SKINS[skin % MARBLE_SKINS.length]);
