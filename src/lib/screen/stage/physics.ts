@@ -22,6 +22,7 @@ import * as THREE from 'three';
 import { pocketIndexOf, pocketPayout, type RoundState } from '../rules';
 import { MARBLE_VARIANT_COUNT } from '../marble-variants';
 import { archLayout, archPath } from './arch';
+import { SPINNER_HUB_BOTTOM, SPINNER_HUB_TOP, SPINNER_Y, spinnerLayout } from './spinner';
 import {
 	CUP_RIM_DROP,
 	CUP_TOP_Y,
@@ -139,7 +140,7 @@ const ASSIST_DROP_DISTANCE = 0.04;
 /** 穴の中で上向きに跳ねる速度の減衰（1/s）。 */
 const ASSIST_UP_DAMP = 26.0;
 
-export type ImpactSurface = 'glass' | 'nail' | 'wood' | 'rubber';
+export type ImpactSurface = 'glass' | 'nail' | 'wood' | 'rubber' | 'plastic';
 
 export type StageImpact = {
 	surface: ImpactSurface;
@@ -192,6 +193,7 @@ export type LaneBall = {
 
 type Tag =
 	| { kind: 'wood' }
+	| { kind: 'plastic' }
 	| { kind: 'nail'; index: number }
 	| { kind: 'rubber'; index: number }
 	| { kind: 'ball'; index: number };
@@ -220,6 +222,7 @@ export class StagePhysics {
 	private readonly filled: boolean[];
 	/** 穴ごとの受け皿（底）。全埋めで下へ落とす。 */
 	private readonly cups: RAPIER.Collider[] = [];
+	private readonly spinners: RAPIER.RigidBody[] = [];
 	/** 埋まった穴の開口を塞ぐ見えない蓋コライダー（板面と面一）。 */
 	private readonly lids: Array<RAPIER.Collider | null>;
 	/** 同時進入した他球が抜けるまで蓋の設置を待つフラグ。 */
@@ -543,6 +546,8 @@ export class StagePhysics {
 			this.tag(collider, { kind: 'nail', index: i });
 		}
 
+		this.buildSpinners();
+
 		// 輪ゴムバンパー。張られた直線を、太さのある帯として置く。
 		for (let i = 0; i < stage.bumpers.length; i++) {
 			const bumper = stage.bumpers[i];
@@ -573,6 +578,56 @@ export class StagePhysics {
 				);
 				this.tag(collider, { kind: 'rubber', index: i });
 			}
+		}
+	}
+
+	private buildSpinners(): void {
+		for (const spec of this.stage.spinners ?? []) {
+			const layout = spinnerLayout(spec);
+			// 釘の位置で中心を固定し、板に垂直な軸の回転だけ残す。
+			const rotorDesc = RAPIER.RigidBodyDesc.dynamic()
+				.setTranslation(spec.x, SPINNER_Y, spec.z)
+				.setRotation(quatFromYAngle(spec.angle ?? 0))
+				.lockTranslations()
+				.enabledRotations(false, true, false)
+				.setGravityScale(0)
+				.setAngularDamping(2.34);
+			const isCrescent = spec.shape === 'crescent';
+			const plasticDensity = 0.9;
+			if (isCrescent) {
+				// 非対称な羽根も、釘の軸で回るよう質量中心を軸に固定する。
+				const mass = 0.64 * spec.radius ** 2 * layout.bladeThickness * plasticDensity;
+				const inertia = mass * (0.48 * spec.radius) ** 2;
+				rotorDesc.setAdditionalMassProperties(
+					mass,
+					{ x: 0, y: 0, z: 0 },
+					{ x: inertia * 0.7, y: inertia, z: inertia * 0.3 },
+					quatFromYAngle(0)
+				);
+			}
+			const rotor = this.world.createRigidBody(rotorDesc);
+			const addPlastic = (shape: RAPIER.ColliderDesc) => {
+				const collider = this.world.createCollider(
+					shape.setDensity(isCrescent ? 0 : plasticDensity).setFriction(0.22).setRestitution(0.25),
+					rotor
+				);
+				this.tag(collider, { kind: 'plastic' });
+			};
+			const halfHeight = (SPINNER_HUB_TOP - SPINNER_HUB_BOTTOM) / 2;
+			addPlastic(RAPIER.ColliderDesc.cylinder(halfHeight, layout.hubRadius)
+				.setTranslation(0, SPINNER_HUB_BOTTOM + halfHeight, 0));
+			const halfDepth = layout.bladeThickness / 2 - layout.bladeBevel;
+			for (const outline of layout.collisionOutlines) {
+				const points = new Float32Array(
+					outline.flatMap(({ x, z }) => [x, -halfDepth, z, x, halfDepth, z])
+				);
+				const blade = RAPIER.ColliderDesc.roundConvexHull(points, layout.bladeBevel);
+				if (!blade) throw new Error(`風車の羽根を作れませんでした: ${spec.id}`);
+				for (const angle of layout.bladeAngles) {
+					addPlastic(blade.setRotation(quatFromYAngle(angle)));
+				}
+			}
+			this.spinners.push(rotor);
 		}
 	}
 
@@ -1416,6 +1471,9 @@ export class StagePhysics {
 			} else if (other.kind === 'nail') {
 				if (speed < 0.7) return;
 				report({ surface: 'nail', speed, ball: entry.id, x: p.x, z: p.z });
+			} else if (other.kind === 'plastic') {
+				if (speed < 0.5) return;
+				report({ surface: 'plastic', speed, ball: entry.id, x: p.x, z: p.z });
 			} else if (other.kind === 'rubber') {
 				if (speed < 0.5) return;
 				report({ surface: 'rubber', speed, ball: entry.id, x: p.x, z: p.z });
@@ -1491,6 +1549,14 @@ export class StagePhysics {
 			skin: entry.skin,
 			returning: entry.returning
 		};
+	}
+
+	/** ステージ定義と同じ順番の風車の角度。 */
+	spinnerAngles(): number[] {
+		return this.spinners.map((body) => {
+			const { y, w } = body.rotation();
+			return 2 * Math.atan2(y, w);
+		});
 	}
 
 	/** 盤面・レーン・裏の帰り道にいる、消えていない玉。 */

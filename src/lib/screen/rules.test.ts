@@ -31,8 +31,17 @@ describe('ステージ定義', () => {
 			expect(stage.name.length).toBeGreaterThan(0);
 			expect(stage.rules.initialBalls).toBeGreaterThan(0);
 			expect(stage.rules.likesPerHole).toBe(1);
-			expect(stage.holes.length).toBeGreaterThan(2);
+			if (stage.holes.length > 0) expect(stage.holes.length).toBeGreaterThan(2);
 		}
+	});
+
+	test('風車の試作盤は穴が 0 個でも全埋め扱いにならない', () => {
+		const stage = stageById('nails-only')!;
+		expect(stage.holes).toHaveLength(0);
+		expect(stage.nails.length).toBeGreaterThan(0);
+		expect(stage.bumpers).toHaveLength(0);
+		expect(stage.guides).toHaveLength(0);
+		expect(isFull(createRound(stage))).toBe(false);
 	});
 
 	test('下部ポケットの幅の合計は板の内法の幅と一致する', () => {
