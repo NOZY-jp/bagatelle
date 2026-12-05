@@ -11,10 +11,12 @@
  * `/screen` の切り替え UI と物理・描画は `STAGES` だけを読む。
  */
 import { FIRST_BOARD } from './first-board';
+import { FUNNEL_NAILS } from './funnel-nails';
+import { GATE_CORRIDOR } from './gate-corridor';
 import { RUBBER_BOARD } from './rubber-board';
 import type { StageDefinition } from './types';
 
-export const STAGES: readonly StageDefinition[] = [FIRST_BOARD, RUBBER_BOARD];
+export const STAGES: readonly StageDefinition[] = [FIRST_BOARD, RUBBER_BOARD, FUNNEL_NAILS, GATE_CORRIDOR];
 
 export const DEFAULT_STAGE_ID = FIRST_BOARD.id;
 
