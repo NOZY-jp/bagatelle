@@ -64,7 +64,7 @@ const nails = [
 const centreWidth = 0.29;
 const nearCentreWidth = (pocketSpan.to - pocketSpan.from - centreWidth - 2 * (0.48 + 0.44)) / 2;
 const widths = [0.48, 0.44, nearCentreWidth, centreWidth, nearCentreWidth, 0.44, 0.48];
-const pockets = pocketRow(board.innerHalfX, [0, 1, 0, 3, 0, 1, 0], pocketSpan).map((pocket, index) => ({
+const pockets = pocketRow(board.innerHalfX, [0, 3, 0, 3, 0, 3, 0], pocketSpan).map((pocket, index) => ({
 	...pocket,
 	width: widths[index]
 }));
