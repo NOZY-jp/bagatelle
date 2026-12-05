@@ -145,13 +145,13 @@
 		//
 		// **クリックで玉を落とす操作は無い**。盤のどこを押しても、押して
 		// いる長さがそのまま発射の強さになり、離すと右の隠されたレーンの
-		// 下から弾き上げられる（Space 長押しも同じ）。`/lab/corinth` と
-		// 同じ操作に揃えてある。
+		// 下から弾き上げられる。Space は紙吹雪のデバッグ用。
 		let charging = false;
 		let chargeAt = 0;
 
 		const beginCharge = () => {
 			if (!runtime) return;
+			runtime.unlockAudio();
 			charging = true;
 			chargeAt = performance.now();
 		};
@@ -183,19 +183,17 @@
 		element.addEventListener('pointercancel', onPointerCancel);
 
 		const onKeyDown = (event: KeyboardEvent) => {
+			if (
+				event.target instanceof Element &&
+				event.target.closest('input, textarea, select, [contenteditable="true"]')
+			) return;
 			if (event.code === 'Space') {
 				event.preventDefault();
-				if (!event.repeat && !charging) beginCharge();
+				if (!event.repeat) runtime?.celebrate();
 			}
 			if (event.key === 's' || event.key === 'S') cycleStage();
 		};
-		const onKeyUp = (event: KeyboardEvent) => {
-			if (event.code !== 'Space') return;
-			event.preventDefault();
-			endCharge(true);
-		};
 		window.addEventListener('keydown', onKeyDown);
-		window.addEventListener('keyup', onKeyUp);
 
 		const observer = new ResizeObserver(() => {
 			const size = viewport();
@@ -238,7 +236,6 @@
 			element.removeEventListener('pointerup', onPointerUp);
 			element.removeEventListener('pointercancel', onPointerCancel);
 			window.removeEventListener('keydown', onKeyDown);
-			window.removeEventListener('keyup', onKeyUp);
 			runtime?.dispose();
 			runtime = null;
 			deliver = null;
