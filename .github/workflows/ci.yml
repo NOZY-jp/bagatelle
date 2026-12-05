@@ -40,3 +40,6 @@ jobs:
 
       - name: Build
         run: bun run --bun build
+
+      - name: Test
+        run: bun test

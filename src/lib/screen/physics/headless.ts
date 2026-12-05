@@ -1,0 +1,290 @@
+/**
+ * 盤面データから作る Rapier の世界（DOM 非依存）。
+ *
+ * `BOARD`（src/lib/board/data.ts）だけを読み、ブラウザの API を一切使わない。
+ * 画面のスクリーンも、ヘッドレスの掃引テストも、この同じ関数で盤面を作る。
+ * WASM の初期化はプロセスで 1 回だけ行う（Rapier の init は冪等だが、待ち合わせを 1 つにまとめる）。
+ */
+import RAPIER from '@dimforge/rapier3d-compat';
+import type { Board, BoardElement, Vec2 } from '../../board/types';
+
+let rapierReady: Promise<void> | null = null;
+
+/** Rapier の WASM を初期化する。何度呼んでも実体は 1 回。 */
+export function initRapier(): Promise<void> {
+	rapierReady ??= RAPIER.init().then(() => undefined);
+	return rapierReady;
+}
+
+export type BallHandle = {
+	id: number;
+	body: RAPIER.RigidBody;
+};
+
+export type HeadlessBoardOptions = {
+	/** チューリップを開けた状態で作るか。既定は開（入賞できる状態）。 */
+	tulipOpen?: boolean;
+	/** 釘の反発係数（既定は盤面の既定値）。 */
+	pegRestitution?: number;
+	/** 風車の角速度（rad/s）。 */
+	windmillAngularSpeed?: number;
+};
+
+export type HeadlessBoard = {
+	world: RAPIER.World;
+	/** 発射レーンの放出点から玉を出す。power は 0..1。 */
+	throwBall(
+		power: number,
+		options?: { speedScale?: number; dx?: number; dy?: number }
+	): BallHandle;
+	step(): void;
+	/** 玉の中心。 */
+	position(handle: BallHandle): Vec2;
+	/** 玉の速さ（px/s）。 */
+	speed(handle: BallHandle): number;
+	remove(handle: BallHandle): void;
+	/** その座標で玉の中心が穴の口の内側に入っている穴。 */
+	pocketAt(point: Vec2): BoardElement | null;
+	/** 受け皿の判定線より下にある玉を、最も近い底穴に割り当てる。 */
+	nearestBottomPocket(point: Vec2): BoardElement | null;
+	/** 風車の角度を 0 に戻す（投球ごとに再現できるようにする）。 */
+	resetWindmills(): void;
+	destroy(): void;
+};
+
+const PEG_RESTITUTION = 0.5;
+const WALL_RESTITUTION = 0;
+const BALL_RESTITUTION = 0.2;
+const FRICTION = 0.05;
+
+function wallSegments(board: Board): { from: Vec2; to: Vec2; thickness: number }[] {
+	const segments: { from: Vec2; to: Vec2; thickness: number }[] = [];
+
+	for (let i = 0; i < board.bounds.length; i++) {
+		const from = board.bounds[i];
+		const to = board.bounds[(i + 1) % board.bounds.length];
+		segments.push({ from, to, thickness: board.dimensions.wallThickness });
+	}
+
+	for (const element of board.elements) {
+		if (element.kind !== 'wall' || !element.solid) continue;
+		if (element.shape.type === 'segment') {
+			segments.push({ from: element.shape.from, to: element.shape.to, thickness: element.shape.thickness });
+		}
+	}
+
+	return segments;
+}
+
+/**
+ * 盤面データから Rapier の世界を作る。玉は都度追加する。
+ */
+export async function createHeadlessBoard(
+	board: Board,
+	options: HeadlessBoardOptions = {}
+): Promise<HeadlessBoard> {
+	await initRapier();
+
+	const { ballRadius, wallThickness } = board.dimensions;
+	const tulipOpen = options.tulipOpen ?? true;
+	const pegRestitution = options.pegRestitution ?? PEG_RESTITUTION;
+
+	const world = new RAPIER.World({ x: 0, y: board.dimensions.gravity, z: 0 });
+	world.timestep = board.dimensions.fixedDt;
+	// Rapier の線速度の上限は 400 * lengthUnit。設計座標をそのまま使うので単位を上げる。
+	world.integrationParameters.lengthUnit = 100;
+
+	for (const { from, to, thickness } of wallSegments(board)) {
+		const dx = to.x - from.x;
+		const dy = to.y - from.y;
+		const length = Math.hypot(dx, dy);
+		if (length === 0) continue;
+		const angle = Math.atan2(dy, dx);
+		const body = world.createRigidBody(
+			RAPIER.RigidBodyDesc.fixed()
+				.setTranslation((from.x + to.x) / 2, (from.y + to.y) / 2, 0)
+				.setRotation({ x: 0, y: 0, z: Math.sin(angle / 2), w: Math.cos(angle / 2) })
+		);
+		world.createCollider(
+			RAPIER.ColliderDesc.cuboid(length / 2 + thickness / 2, thickness / 2, thickness / 2)
+				.setRestitution(WALL_RESTITUTION)
+				// 玉側の反発係数に引き上げられないように Min で合成する
+				.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
+				.setFriction(FRICTION),
+			body
+		);
+	}
+
+	const windmills: { body: RAPIER.RigidBody; pivot: Vec2 }[] = [];
+
+	for (const element of board.elements) {
+		if (!element.solid) continue;
+		const shape = element.shape;
+
+		if (element.kind === 'peg' && shape.type === 'circle') {
+			const body = world.createRigidBody(
+				RAPIER.RigidBodyDesc.fixed().setTranslation(shape.center.x, shape.center.y, 0)
+			);
+			world.createCollider(
+				RAPIER.ColliderDesc.ball(shape.radius).setRestitution(pegRestitution).setFriction(FRICTION),
+				body
+			);
+			continue;
+		}
+
+		if (element.kind === 'windmill' && shape.type === 'circle' && element.motion.type === 'rotate') {
+			const { pivot, sweepRadius } = element.motion;
+			const body = world.createRigidBody(
+				RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(pivot.x, pivot.y, 0)
+			);
+			// 羽根 2 枚。掃過円の内側だけを動く。
+			world.createCollider(
+				RAPIER.ColliderDesc.cuboid(sweepRadius, 5, 6)
+					.setRestitution(pegRestitution)
+					.setFriction(FRICTION),
+				body
+			);
+			world.createCollider(
+				RAPIER.ColliderDesc.cuboid(5, sweepRadius, 6)
+					.setRestitution(pegRestitution)
+					.setFriction(FRICTION),
+				body
+			);
+			windmills.push({ body, pivot });
+			continue;
+		}
+	}
+
+	// 閉じたチューリップは屋根になる（意図したバリア）。
+	let tulipBody: RAPIER.RigidBody | null = null;
+	if (!tulipOpen) {
+		const tulip = board.elements.find((element) => element.kind === 'tulip');
+		if (tulip && tulip.shape.type === 'circle') {
+			tulipBody = world.createRigidBody(
+				RAPIER.RigidBodyDesc.fixed().setTranslation(tulip.shape.center.x, tulip.shape.center.y, 0)
+			);
+			world.createCollider(
+				RAPIER.ColliderDesc.ball(tulip.shape.radius)
+					.setRestitution(WALL_RESTITUTION)
+					.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
+					.setFriction(FRICTION),
+				tulipBody
+			);
+		}
+	}
+
+	const pockets = board.elements.filter(
+		(element) => element.kind === 'pocket' || (element.kind === 'tulip' && tulipOpen)
+	);
+	const bottomPockets = board.elements.filter(
+		(element) => element.kind === 'pocket' && element.pocketRole === 'bottom'
+	);
+
+	let nextBallId = 1;
+	const balls = new Set<BallHandle>();
+
+	function throwBall(
+		power: number,
+		throwOptions: { speedScale?: number; dx?: number; dy?: number } = {}
+	): BallHandle {
+		const clamped = Math.min(Math.max(power, 0), 1);
+		const speed =
+			(board.launch.minSpeed + (board.launch.maxSpeed - board.launch.minSpeed) * clamped) *
+			(throwOptions.speedScale ?? 1);
+		const x = board.launch.point.x + (throwOptions.dx ?? 0);
+		const y = board.launch.point.y + (throwOptions.dy ?? 0);
+
+		const body = world.createRigidBody(
+			RAPIER.RigidBodyDesc.dynamic()
+				.setTranslation(x, y, 0)
+				.enabledTranslations(true, true, false)
+				.lockRotations()
+				.setLinearDamping(0.05)
+				.setCcdEnabled(true)
+		);
+		world.createCollider(
+			RAPIER.ColliderDesc.ball(ballRadius).setRestitution(BALL_RESTITUTION).setFriction(FRICTION),
+			body
+		);
+		body.setLinvel({ x: -speed, y: board.launch.vy, z: 0 }, true);
+
+		const handle: BallHandle = { id: nextBallId++, body };
+		balls.add(handle);
+		return handle;
+	}
+
+	/** 風車の角速度（rad/s）。掃過円の内側だけを回る。 */
+	const WINDMILL_ANGULAR_SPEED = options.windmillAngularSpeed ?? 1.6;
+	let windmillAngle = 0;
+
+	function step() {
+		if (windmills.length > 0) {
+			windmillAngle += WINDMILL_ANGULAR_SPEED * board.dimensions.fixedDt;
+			const half = windmillAngle / 2;
+			const rotation = { x: 0, y: 0, z: Math.sin(half), w: Math.cos(half) };
+			for (const mill of windmills) mill.body.setNextKinematicRotation(rotation);
+		}
+		world.step();
+	}
+
+	function position(handle: BallHandle): Vec2 {
+		const { x, y } = handle.body.translation();
+		return { x, y };
+	}
+
+	function speed(handle: BallHandle): number {
+		const velocity = handle.body.linvel();
+		return Math.hypot(velocity.x, velocity.y);
+	}
+
+	function remove(handle: BallHandle) {
+		world.removeRigidBody(handle.body);
+		balls.delete(handle);
+	}
+
+	function pocketAt(point: Vec2): BoardElement | null {
+		for (const pocket of pockets) {
+			if (pocket.shape.type !== 'circle') continue;
+			const { center, radius } = pocket.shape;
+			if (Math.hypot(point.x - center.x, point.y - center.y) <= radius) return pocket;
+		}
+		return null;
+	}
+
+	function nearestBottomPocket(point: Vec2): BoardElement | null {
+		let best: BoardElement | null = null;
+		let bestDistance = Infinity;
+		for (const pocket of bottomPockets) {
+			if (pocket.shape.type !== 'circle') continue;
+			const d = Math.hypot(point.x - pocket.shape.center.x, point.y - pocket.shape.center.y);
+			if (d < bestDistance) {
+				bestDistance = d;
+				best = pocket;
+			}
+		}
+		return best;
+	}
+
+	function resetWindmills() {
+		windmillAngle = 0;
+		for (const mill of windmills) {
+			mill.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
+			mill.body.setNextKinematicRotation({ x: 0, y: 0, z: 0, w: 1 });
+		}
+	}
+
+	return {
+		world,
+		throwBall,
+		step,
+		position,
+		speed,
+		remove,
+		pocketAt,
+		nearestBottomPocket,
+		resetWindmills,
+		destroy: () => {
+			world.free();
+		}
+	};
+}

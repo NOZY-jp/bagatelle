@@ -1,0 +1,102 @@
+/**
+ * 盤面の設計データの型。
+ *
+ * 座標はすべて設計座標（1920×1080、左上原点・y 下向き）。
+ * このファイルは Rapier にも Three.js にも依存しない。
+ */
+
+export type Vec2 = { x: number; y: number };
+
+/** 軸に沿った矩形。x, y は左上。 */
+export type Rect = { x: number; y: number; width: number; height: number };
+
+export type CircleShape = { type: 'circle'; center: Vec2; radius: number };
+export type SegmentShape = { type: 'segment'; from: Vec2; to: Vec2; thickness: number };
+export type PolylineShape = { type: 'polyline'; points: Vec2[]; thickness: number };
+export type PolygonShape = { type: 'polygon'; points: Vec2[] };
+
+export type Shape = CircleShape | SegmentShape | PolylineShape | PolygonShape;
+
+/**
+ * 役物の可動域。検証では、可動域を掃過形状として静的な障害物と同じように扱う。
+ *
+ * - `static`: 動かない。
+ * - `rotate`: 回転役物。`sweepRadius` の円が掃過域になる（風車）。
+ * - `openClose`: 開閉役物。閉じている間は口の円が障害物になる（チューリップ）。
+ */
+export type Motion =
+	| { type: 'static' }
+	| { type: 'rotate'; pivot: Vec2; sweepRadius: number }
+	| { type: 'openClose' };
+
+export type ElementKind = 'wall' | 'peg' | 'pocket' | 'tulip' | 'windmill' | 'tray';
+
+export type PocketRole = 'bottom' | 'mid' | 'bonus' | 'tulip';
+
+export type BoardElement = {
+	/** 検証のエラーと描画・物理の対応付けに使う一意な ID。 */
+	id: string;
+	kind: ElementKind;
+	shape: Shape;
+	motion: Motion;
+	/** 物理形状を作るか。tray のような見た目だけの要素は false。 */
+	solid: boolean;
+	/** 穴の払い出し（玉数）。pocket / tulip で使う。 */
+	payout?: number;
+	/** 穴の分類。 */
+	pocketRole?: PocketRole;
+	/**
+	 * 意図して隣接させる相手（受け皿の底穴など）。
+	 * 指定した相手との穴同士の間隔検査だけを免除する。
+	 */
+	intendedAdjacent?: string[];
+	label?: string;
+};
+
+export type BoardDimensions = {
+	width: number;
+	height: number;
+	/** ヘッダー（タイトル・QR）の高さ。ここには盤面の要素を置かない。 */
+	headerHeight: number;
+	/** 実況フィードの高さ（画面下端）。 */
+	commentaryHeight: number;
+	ballRadius: number;
+	pegRadius: number;
+	wallThickness: number;
+	/** 設計座標での重力加速度（px/s²）。 */
+	gravity: number;
+	/** 台の傾き（度）。重力はこの傾きの成分として与える。 */
+	tableTiltDeg: number;
+	/** 物理の固定刻み（秒）。 */
+	fixedDt: number;
+};
+
+export type LaunchSpec = {
+	/** 放出点（玉の中心）。 */
+	point: Vec2;
+	/** パワー0%のときの水平速度（px/s、左向きを正）。 */
+	minSpeed: number;
+	/** パワー100%のときの水平速度。 */
+	maxSpeed: number;
+	/** 放出時の鉛直速度（px/s、負で上向き）。 */
+	vy: number;
+	/** 発射レーンの内法。玉の中心がここに入ったら「レーンに戻った」とみなす。 */
+	lane: Rect;
+};
+
+export type Board = {
+	id: string;
+	dimensions: BoardDimensions;
+	/**
+	 * 外周壁の中心線（閉じた多角形）。壁はこの線の上に厚さ wallThickness で置く。
+	 * したがって玉が通れる内側の面は、この線から wallThickness/2 内側になる。
+	 */
+	bounds: Vec2[];
+	launch: LaunchSpec;
+	/**
+	 * 受け皿の判定線。玉の中心がこの y を下回ったら、最も近い底穴に割り当てる。
+	 * 取りこぼしを出さないための最後の受け皿。
+	 */
+	trayCaptureY: number;
+	elements: BoardElement[];
+};

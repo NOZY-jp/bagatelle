@@ -1,0 +1,220 @@
+import { describe, expect, test } from 'bun:test';
+import { BOARD, buildBoard, LAYOUT, type LayoutSpec } from './data';
+import { validateBoard, validateStatic } from './validate';
+import type { Board, BoardElement } from './types';
+
+/** 盤面に要素を足した変種を作る（壊した盤面のフィクスチャ用）。 */
+function withElements(extra: BoardElement[], keep?: (element: BoardElement) => boolean): Board {
+	const elements = keep ? BOARD.elements.filter(keep) : BOARD.elements;
+	return { ...BOARD, elements: [...elements, ...extra] };
+}
+
+function peg(id: string, x: number, y: number, radius = 13): BoardElement {
+	return {
+		id,
+		kind: 'peg',
+		shape: { type: 'circle', center: { x, y }, radius },
+		motion: { type: 'static' },
+		solid: true
+	};
+}
+
+function windmill(id: string, x: number, y: number, radius = 65): BoardElement {
+	return {
+		id,
+		kind: 'windmill',
+		shape: { type: 'circle', center: { x, y }, radius },
+		motion: { type: 'rotate', pivot: { x, y }, sweepRadius: radius },
+		solid: true
+	};
+}
+
+function pocket(
+	id: string,
+	x: number,
+	y: number,
+	radius = 54,
+	intendedAdjacent?: string[]
+): BoardElement {
+	return {
+		id,
+		kind: 'pocket',
+		shape: { type: 'circle', center: { x, y }, radius },
+		motion: { type: 'static' },
+		solid: false,
+		payout: 1,
+		pocketRole: 'mid',
+		intendedAdjacent
+	};
+}
+
+const codes = (board: Board): string[] => validateStatic(board).map((issue) => issue.code);
+
+/** 実盤面の釘のすぐ隣（重なる位置）に置く座標。 */
+function besideExistingPeg(offsetX: number): { x: number; y: number } {
+	const first = BOARD.elements.find((element) => element.kind === 'peg' && element.shape.type === 'circle');
+	if (!first || first.shape.type !== 'circle') throw new Error('盤面に釘がない');
+	return { x: first.shape.center.x + offsetX, y: first.shape.center.y };
+}
+
+describe('静的検証', () => {
+	test('実盤面はすべての規則を通る（到達性を含む）', () => {
+		const result = validateBoard(BOARD);
+		expect(result.issues).toEqual([]);
+		expect(result.ok).toBe(true);
+	});
+
+	test('失敗したら要素 ID と座標を返す', () => {
+		const board = withElements([peg('peg-bad', 60, 700)]);
+		const issue = validateStatic(board).find((i) => i.ids.includes('peg-bad'));
+		expect(issue).toBeDefined();
+		expect(issue?.at.x).toBeGreaterThan(0);
+		expect(issue?.message).toContain('peg-bad');
+	});
+
+	test('釘同士が重なると peg-overlap', () => {
+		const at = besideExistingPeg(10);
+		expect(codes(withElements([peg('peg-overlap', at.x, at.y)]))).toContain('peg-overlap');
+	});
+
+	test('釘同士が近すぎると peg-spacing', () => {
+		// 中心距離 100px、表面間 74px < 玉の直径 × 1.10 = 88px
+		const at = besideExistingPeg(100);
+		const board = withElements([peg('peg-near', at.x, at.y)]);
+		expect(codes(board)).toContain('peg-spacing');
+	});
+
+	test('釘と壁の間隔が足りないと peg-wall-clearance', () => {
+		// 壁の内側の面 x=24 まで 23px（必要 84px）
+		expect(codes(withElements([peg('peg-wall', 60, 700)]))).toContain('peg-wall-clearance');
+	});
+
+	test('釘が穴の入口を塞ぐと peg-pocket-clearance', () => {
+		expect(codes(withElements([peg('peg-mouth', 580, 765)]))).toContain('peg-pocket-clearance');
+	});
+
+	test('穴同士が近すぎると pocket-clearance、重なると pocket-overlap', () => {
+		expect(codes(withElements([pocket('pocket-near', 640, 765)]))).toContain('pocket-clearance');
+		expect(codes(withElements([pocket('pocket-over', 600, 765)]))).toContain('pocket-overlap');
+	});
+
+	test('意図した隣接は穴同士の間隔検査から外れる（受け皿の例外）', () => {
+		const board = withElements(
+			[
+				pocket('pocket-a', 600, 600, 54, ['pocket-b']),
+				pocket('pocket-b', 720, 600, 54, ['pocket-a'])
+			],
+			(element) => element.kind === 'wall' || element.kind === 'tray'
+		);
+		const result = validateStatic(board).filter(
+			(issue) => issue.code === 'pocket-clearance' && issue.ids.includes('pocket-a')
+		);
+		expect(result).toEqual([]);
+	});
+
+	test('可動域が穴を塞ぐと moving-part-clearance', () => {
+		expect(codes(withElements([windmill('windmill-over', 1120, 765)]))).toContain(
+			'moving-part-clearance'
+		);
+	});
+
+	test('盤外の釘は out-of-bounds', () => {
+		expect(codes(withElements([peg('peg-outside', 1880, 700)]))).toContain('out-of-bounds');
+	});
+
+	test('放出点のまわりの釘は launch-clearance', () => {
+		expect(codes(withElements([peg('peg-at-launch', 1600, 500)]))).toContain('launch-clearance');
+	});
+});
+
+describe('壊した盤面のフィクスチャ', () => {
+	test('釘同士が重なる', () => {
+		const at = besideExistingPeg(10);
+		const board = withElements([peg('broken-peg-overlap', at.x, at.y)]);
+		expect(codes(board)).toContain('peg-overlap');
+	});
+
+	test('釘と壁の隙間が玉の直径未満', () => {
+		// 壁の内側の面から 20px しかない
+		const board = withElements([peg('broken-peg-wall', 57, 700)]);
+		const issue = validateStatic(board).find((i) => i.code === 'peg-wall-clearance');
+		expect(issue).toBeDefined();
+		expect(issue?.detail?.gap).toBeLessThan(80);
+	});
+
+	test('穴の入口を塞ぐ釘', () => {
+		const board = withElements([peg('broken-pocket-mouth', 580, 765)]);
+		expect(codes(board)).toContain('peg-pocket-clearance');
+	});
+
+	test('釘の輪で領域を閉じる', () => {
+		const center = { x: 900, y: 600 };
+		const radius = 150;
+		const ring: BoardElement[] = [];
+		for (let i = 0; i < 8; i++) {
+			const angle = (i / 8) * Math.PI * 2;
+			ring.push(
+				peg(
+					`broken-ring-${i}`,
+					Math.round(center.x + Math.cos(angle) * radius),
+					Math.round(center.y + Math.sin(angle) * radius)
+				)
+			);
+		}
+		// 輪の外側の要素を外して、輪だけの盤面にする（間隔の規則は満たす）。
+		const board = withElements(
+			ring,
+			(element) => element.kind === 'wall' || element.kind === 'tray'
+		);
+		expect(validateStatic(board).filter((i) => i.code.startsWith('peg-'))).toEqual([]);
+
+		const result = validateBoard(board);
+		expect(result.ok).toBe(false);
+		expect(result.issues.map((issue) => issue.code)).toContain('enclosed-region');
+	});
+
+	test('盤外の釘', () => {
+		const board = withElements([peg('broken-outside', 1880, 700)]);
+		expect(codes(board)).toContain('out-of-bounds');
+	});
+
+	test('風車の掃過域が穴を塞ぐ', () => {
+		const board = withElements([windmill('broken-windmill', 1120, 770)]);
+		const issue = validateStatic(board).find((i) => i.code === 'moving-part-clearance');
+		expect(issue).toBeDefined();
+		expect(issue?.ids).toContain('broken-windmill');
+	});
+});
+
+describe('到達性', () => {
+	test('到達できない穴は unreachable-pocket', () => {
+		// 発射レーンの中は検査の対象外（意図した隔離）。そこに穴を置くと届かない。
+		const board = withElements([
+			{
+				id: 'pocket-in-lane',
+				kind: 'pocket',
+				shape: { type: 'circle', center: { x: 1800, y: 600 }, radius: 54 },
+				motion: { type: 'static' },
+				solid: false,
+				payout: 1,
+				pocketRole: 'mid'
+			}
+		]);
+		const result = validateBoard(board);
+		expect(result.issues.map((issue) => issue.code)).toContain('unreachable-pocket');
+		expect(result.issues.some((issue) => issue.ids.includes('pocket-in-lane'))).toBe(true);
+	});
+});
+
+describe('配置の検証（データの健全性）', () => {
+	test('座標を変えた変種でも検証は同じ関数で回る', () => {
+		const layout: LayoutSpec = {
+			...LAYOUT,
+			pegRows: [{ y: 560, firstX: 130, count: 11 }],
+			pockets: LAYOUT.pockets.filter((p) => p.role === 'bottom')
+		};
+		const board = buildBoard(layout);
+		expect(board.elements.some((element) => element.kind === 'peg')).toBe(true);
+		expect(validateStatic(board)).toEqual([]);
+	});
+});
