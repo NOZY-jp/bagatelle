@@ -49,7 +49,7 @@
 				stream.addEventListener('likes', (event: MessageEvent<string>) => {
 					try {
 						const data = JSON.parse(event.data) as { id: number; count: number; at: number };
-						if (seen.has(data.id) || Date.now() - data.at > 60_000) return;
+						if (seen.has(data.id)) return;
 						seen.add(data.id);
 						if (seen.size > 4096) seen.delete(seen.values().next().value!);
 						created.enqueue(Number(data.count ?? 0));

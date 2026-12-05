@@ -63,6 +63,7 @@ SSE の Last-Event-ID が進んでいても未 ACK の投は照合対象です�
 screen は同じ物理世界内の生成済み `throwId` 集合を持ち、重複配信には ACK だけを再送します。
 生成 callback が成功してから ACK を送ります。
 生成済み集合は物理世界の終了まで保持します。
+screen は heartbeat のサーバー時刻と `performance.now()` で確認期限を判定し、端末の wall clock の同期を前提にしません。
 DO の再配信だけを根拠に exactly-once とせず、この集合と世代の一致を条件に二重生成を防ぎます。
 期限後の ACK は410、古い世代の ACK は409で、失効した投を生成済みに戻しません。
 

@@ -189,7 +189,7 @@ export class GameRoom extends DurableObject {
    screen.ready = b.ready === true && b.visible === true;
    for (const c of this.connections) if (c.role === 'screen' && c.subject === subject) c.seen = now;
    await this.save(s);
-   return json({ ready: screen.ready });
+   return json({ ready: screen.ready, now });
   }
   if (path === '/phone-stream' && request.method === 'GET') {
    requireValue(role === 'phone', 403, 'Participant required');

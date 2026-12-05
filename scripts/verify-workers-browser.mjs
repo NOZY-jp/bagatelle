@@ -17,6 +17,9 @@ export async function verifyBrowser(base, screenToken) {
    await page.addInitScript(()=>{
     window.relayEvents=[];
     window.relaySources=[];
+    // Server expiry and replay must work even when the operator's wall clock is wrong.
+    const originalNow=Date.now.bind(Date);
+    Date.now=()=>originalNow()+86_400_000;
     const Native=window.EventSource;
     window.EventSource=class extends Native {
      constructor(...args) { super(...args); window.relaySources.push(this); for(const type of ['throw','likes','refill','assignment']) this.addEventListener(type,event=>window.relayEvents.push({type,data:JSON.parse(event.data)})); }
@@ -52,10 +55,12 @@ export async function verifyBrowser(base, screenToken) {
   await screen.waitForFunction(()=>window.relayEvents.filter(e=>e.type==='throw').length===3);
   const next=await screen.evaluate(()=>window.relayEvents.filter(e=>e.type==='throw').at(-1).data);
   assert.notEqual(next.screenGeneration,shot.screenGeneration);
-  // Filling actual holes drives onEscape -> screen relay -> DO -> likes animation.
-  await screen.evaluate(()=>{const rt=window.__bagatelleScreen.runtime;for(let i=0;i<rt.state().holes;i++)rt.dropIntoHole(i);});
+  // Match this actual clear's response ID, ignoring earlier replayable likes from the API tests.
+  const escaped=screen.waitForResponse(r=>r.url().endsWith('/api/likes')&&r.request().method()==='POST'&&r.status()===200);
+  await Promise.all([escaped, screen.evaluate(()=>{const rt=window.__bagatelleScreen.runtime;for(let i=0;i<rt.state().holes;i++)rt.dropIntoHole(i);})]);
   console.log('Browser: waiting for clear');
-  await likes.waitForFunction(()=>window.relayEvents.some(e=>e.type==='likes'),undefined,{polling:100});
+  const drop=await (await escaped).json();
+  await likes.waitForFunction(id=>window.relayEvents.some(e=>e.type==='likes'&&e.data.id===id),drop.id,{polling:100});
   assert.deepEqual(errors,[]);
   console.log('Browser smoke passed: /phone remote fire -> physical marble + ACK, hole clear -> /likes, new-world generation.');
  } catch (error) {

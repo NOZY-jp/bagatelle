@@ -9,6 +9,9 @@ export function createScreenRelay() {
  let generation = '';
  let revision = 0;
  let frames = 0;
+ let clock: { server: number; started: number } | undefined;
+ // Use a conservative server clock bound; the display's wall clock may be wrong.
+ const serverNow = () => clock ? clock.server + performance.now() - clock.started : Infinity;
  let disposed = false;
  let registrations: Promise<void> = Promise.resolve();
  let source: EventSource | null = null;
@@ -49,12 +52,12 @@ export function createScreenRelay() {
   source.addEventListener('throw', (message: MessageEvent<string>) => {
    try {
     const event = JSON.parse(message.data) as Throw;
-    if (generation !== world || event.screenGeneration !== world || event.expiresAt <= Date.now() || document.hidden || !deliver) return;
+    if (generation !== world || event.screenGeneration !== world || event.expiresAt <= serverNow() || document.hidden || !deliver) return;
     if (!generated.has(event.throwId)) {
      if (!deliver(event)) return;
      generated.add(event.throwId);
     }
-    queue(event.throwId, '/api/throw/ack', { throwId: event.throwId }, Math.max(0, event.expiresAt - Date.now()));
+    queue(event.throwId, '/api/throw/ack', { throwId: event.throwId }, Math.max(0, event.expiresAt - serverNow()));
    } catch { /* Malformed events never reach physics. */ }
   });
  }
@@ -62,7 +65,15 @@ export function createScreenRelay() {
   const world = generation;
   if (!world || disposed) return;
   try {
+   const started = performance.now();
    const response = await post('/api/screen/heartbeat', { generation: world, ready: !!deliver, visible: !document.hidden, progress: frames });
+   if (generation !== world) return;
+   if (response.ok) {
+    const result = await response.json() as { now: number };
+    if (generation !== world) return;
+    clock = { server: result.now, started };
+    if (!source && deliver && !document.hidden) connect();
+   }
    // A DO eviction drops streams but retains the generation; EventSource reconnects.
    if (response.status === 409 && generation === world) { releaseStream(); deliver = null; }
   } catch { /* Lease expires closed. */ }
@@ -76,6 +87,7 @@ export function createScreenRelay() {
   revision++;
   suspend();
   generation = '';
+  clock = undefined;
   generated.clear();
   for (const item of pending.values()) item.done?.();
   pending.clear();
@@ -96,10 +108,10 @@ export function createScreenRelay() {
   await registration;
   if (disposed || mine !== revision) return;
   generation = world; deliver = callback;
-  connect();
+  // Calibrate before opening SSE; the DO also requires that subscription for intake.
   await heartbeat();
  }
- const visibility = () => { if (document.hidden) releaseStream(); else connect(); void heartbeat(); };
+ const visibility = () => { if (document.hidden) { releaseStream(); source = null; } else connect(); void heartbeat(); };
  document.addEventListener('visibilitychange', visibility);
  const timer = setInterval(() => { void heartbeat(); void flush(); }, 2_000);
  return {
