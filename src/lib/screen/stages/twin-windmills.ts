@@ -32,11 +32,12 @@ const spinners: SpinnerSpec[] = [
 const guards = holes.flatMap(({ id, x, z }) => {
 	if (x === centre) return [{ id: `guard-${id}`, x, z: z - 0.235 }];
 	const outward = Math.sign(x - centre);
-	// 手前の内側で玉を散らし、穴の近くでは壁沿いの経路もそらす。
+	// 正面と外側を釘の弧でふさぎ、内側の斜めから入る隙間を残す。
 	return [
-		{ id: `guard-${id}-0`, x, z: z - 0.235 },
-		{ id: `guard-${id}-1`, x: x + outward * 0.18, z: z - 0.145 },
-		{ id: `guard-${id}-2`, x: x - outward * 0.165, z: z - 0.36 }
+		{ id: `guard-${id}-0`, x, z: z - 0.169 },
+		{ id: `guard-${id}-1`, x: x + outward * 0.12, z: z - 0.12 },
+		{ id: `guard-${id}-2`, x: x + outward * 0.17, z },
+		{ id: `guard-${id}-3`, x: x - outward * 0.16, z: z - 0.015 }
 	];
 });
 const clearance = [
