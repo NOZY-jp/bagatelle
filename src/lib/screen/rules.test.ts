@@ -16,8 +16,43 @@ import {
 import { SHISHI_DEMO_STAGE } from '../lab/shishi/stage';
 import { STAGES, DEFAULT_STAGE_ID, nextStage, stageById } from './stages';
 import { BALL_RADIUS, NAIL_RADIUS } from './stages/types';
+import { archClearance, archLayout, archOuterEdge } from './stage/arch';
 
 describe('ステージ定義', () => {
+	test.each([
+		{ id: 'funnel-nails', name: 'じょうごの釘盤', holes: 4, stock: 7, payouts: [0, 1, 0, 2, 0, 1, 0] },
+		{ id: 'diamond-forest', name: '千本釘のダイヤ盤', holes: 5, stock: 8, payouts: [0, 1, 0, 2, 0, 1, 0] },
+		{ id: 'wave-pins', name: '波打ち釘のパチンコ盤', holes: 5, stock: 8, payouts: [0, 2, 0, 1, 0, 2, 0] },
+		{ id: 'double-funnel-star', name: '二段じょうごの星盤', holes: 5, stock: 8, payouts: [0, 1, 0, 2, 0, 1, 0] },
+		{ id: 'cascade-forest', name: '大瀑布の乱釘盤', holes: 6, stock: 9, payouts: [1, 0, 2, 0, 2, 0, 1] }
+	])('$name は釘と穴だけで遊べる', ({ id, name, holes, stock, payouts }) => {
+		const stage = stageById(id)!;
+		expect(stage).toBeDefined();
+		expect(stage.name).toBe(name);
+		expect(stage.holes).toHaveLength(holes);
+		expect(stage.rules.initialBalls).toBe(stock);
+		expect(stage.pockets.map((pocket) => pocket.payout)).toEqual([...payouts]);
+		expect(stage.nails.length).toBeGreaterThan(0);
+		expect(stage.bumpers).toEqual([]);
+		expect(stage.guides).toEqual([]);
+	});
+
+	test('新しい 4 面はピンを 50 本以上打ち、ゴム 0 本で遊ぶ', () => {
+		for (const id of ['diamond-forest', 'wave-pins', 'double-funnel-star', 'cascade-forest']) {
+			const stage = stageById(id)!;
+			expect(stage.nails.length).toBeGreaterThanOrEqual(50);
+			expect(stage.nails.length).toBeLessThanOrEqual(80);
+			expect(stage.bumpers).toEqual([]);
+			expect(stage.guides).toEqual([]);
+		}
+	});
+
+	test('ステージは 5 面（じょうごの釘盤＋新 4 面）', () => {
+		expect(STAGES).toHaveLength(5);
+		expect(DEFAULT_STAGE_ID).toBe('funnel-nails');
+		expect(STAGES[0].id).toBe('funnel-nails');
+	});
+
 	test('2 つの性格の違うステージが登録されている', () => {
 		expect(STAGES.length).toBeGreaterThanOrEqual(2);
 		const ids = STAGES.map((stage) => stage.id);
@@ -34,15 +69,6 @@ describe('ステージ定義', () => {
 			expect(stage.rules.likesPerHole).toBe(1);
 			if (stage.holes.length > 0) expect(stage.holes.length).toBeGreaterThan(2);
 		}
-	});
-
-	test('風車の試作盤は穴が 0 個でも全埋め扱いにならない', () => {
-		const stage = stageById('nails-only')!;
-		expect(stage.holes).toHaveLength(0);
-		expect(stage.nails.length).toBeGreaterThan(0);
-		expect(stage.bumpers).toHaveLength(0);
-		expect(stage.guides).toHaveLength(0);
-		expect(isFull(createRound(stage))).toBe(false);
 	});
 
 	test('下部ポケットの幅の合計は板の内法の幅と一致する', () => {
@@ -90,6 +116,70 @@ describe('ステージ定義', () => {
 					const d = Math.hypot(nail.x - hole.x, nail.z - hole.z);
 					expect(d).toBeGreaterThan(hole.radius + NAIL_RADIUS);
 				}
+			}
+		}
+	});
+
+	test('釘は重ならず、玉が通れる間隔（中心距離 0.193 以上）で打たれている', () => {
+		const limit = 2 * (BALL_RADIUS + NAIL_RADIUS);
+		for (const stage of STAGES) {
+			for (let i = 0; i < stage.nails.length; i++) {
+				for (let j = i + 1; j < stage.nails.length; j++) {
+					const a = stage.nails[i];
+					const b = stage.nails[j];
+					const distance = Math.hypot(a.x - b.x, a.z - b.z);
+					expect(distance, `${stage.id}: ${a.id} と ${b.id} が近すぎる`).toBeGreaterThanOrEqual(limit);
+				}
+			}
+			// 同じ位置に 2 本置いていない（重複 0）。
+			const keys = new Set(stage.nails.map((nail) => `${nail.x.toFixed(4)},${nail.z.toFixed(4)}`));
+			expect(keys.size).toBe(stage.nails.length);
+		}
+	});
+
+	test('釘と穴は発射位置・右のレーン・曲げ木アーチ・アーチの外側に掛かっていない', () => {
+		for (const stage of STAGES) {
+			const layout = archLayout(stage.board);
+			const { lane } = layout;
+			// 発射位置はレーンの中。玉の中心がここから動き出す。
+			const launch = { x: lane.centreX, z: lane.startZ };
+			// レーンの中（仕切りの右・アーチの入口より手前）は玉の通り道。
+			const laneMargin = 0.06;
+			const inLane = (x: number, z: number, radius: number) =>
+				x + radius > lane.wallX - laneMargin && z + radius > lane.z1 - 0.3;
+			// アーチの外側（奥の枠板とのあいだ）は玉が通らないデッドスペース。
+			const outsideArch = (x: number, z: number, radius: number) => {
+				const edge = archOuterEdge(layout, x);
+				if (edge === null) return true;
+				return z - radius < edge + 0.09;
+			};
+			// 発射位置から釘 1 本ぶん以上離す（玉の直径＋釘の直径）。
+			const launchGap = 2 * (BALL_RADIUS + NAIL_RADIUS);
+
+			for (const nail of stage.nails) {
+				expect(inLane(nail.x, nail.z, NAIL_RADIUS), `${stage.id}: 釘 ${nail.id} がレーンの中`).toBe(false);
+				expect(outsideArch(nail.x, nail.z, NAIL_RADIUS), `${stage.id}: 釘 ${nail.id} がアーチの外側`).toBe(false);
+				expect(
+					archClearance(layout, nail.x, nail.z),
+					`${stage.id}: 釘 ${nail.id} がアーチに近すぎる`
+				).toBeGreaterThan(2 * BALL_RADIUS + NAIL_RADIUS + 0.06);
+				expect(
+					Math.hypot(nail.x - launch.x, nail.z - launch.z),
+					`${stage.id}: 釘 ${nail.id} が発射位置に掛かる`
+				).toBeGreaterThan(launchGap);
+			}
+
+			for (const hole of stage.holes) {
+				expect(inLane(hole.x, hole.z, hole.radius), `${stage.id}: 穴 ${hole.id} がレーンの中`).toBe(false);
+				expect(outsideArch(hole.x, hole.z, hole.radius), `${stage.id}: 穴 ${hole.id} がアーチの外側`).toBe(false);
+				expect(
+					archClearance(layout, hole.x, hole.z),
+					`${stage.id}: 穴 ${hole.id} がアーチに近すぎる`
+				).toBeGreaterThan(hole.radius + BALL_RADIUS + 0.06);
+				expect(
+					Math.hypot(hole.x - launch.x, hole.z - launch.z),
+					`${stage.id}: 穴 ${hole.id} が発射位置に掛かる`
+				).toBeGreaterThan(hole.radius + BALL_RADIUS);
 			}
 		}
 	});

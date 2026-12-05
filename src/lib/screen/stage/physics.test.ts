@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { STAGES } from '../stages';
+import { STAGES, stageById } from '../stages';
 import { BALL_RADIUS, BOARD_THICKNESS, type StageDefinition } from '../stages/types';
 import {
 	CUP_RIM_INSET,
@@ -14,6 +14,108 @@ import { SHISHI_DEMO_DROP, SHISHI_DEMO_PIVOT, SHISHI_DEMO_STAGE } from '../../la
 import { STUCK_CENTER_Y, StagePhysics } from './physics';
 
 const STEP = 1 / 60;
+
+/** 釘と穴だけで遊ぶ 5 ステージ（すべてゴム 0 本）。 */
+const NAIL_STAGES = [
+	'funnel-nails',
+	'diamond-forest',
+	'wave-pins',
+	'double-funnel-star',
+	'cascade-forest'
+];
+
+for (const id of NAIL_STAGES) {
+	test(`${id} は全穴へ届き、先に入った玉を残しても全穴を埋められる`, async () => {
+		const stage = stageById(id)!;
+		const hits = Array<number>(stage.holes.length).fill(0);
+		const powersForHole: number[][] = stage.holes.map(() => []);
+		let pockets = 0;
+
+		// 1. power 10〜100% を掃引する。どの発射も 10 秒以内に穴かポケットへ決着し、
+		//    途中で止まったまま（玉詰まり）にならないこと。
+		for (let percent = 10; percent <= 100; percent++) {
+			let settled = false;
+			const physics = await StagePhysics.create({
+				stage,
+				onCapture: (_, hole) => {
+					hits[hole]++;
+					powersForHole[hole].push(percent / 100);
+					settled = true;
+				},
+				onPocket: () => {
+					pockets++;
+					settled = true;
+				}
+			});
+			try {
+				const ball = physics.launch(percent / 100);
+				// 力を弱く撃つとアーチに届かず、レーンの底で静かに回収される
+				// （#39 の「下から弾いて上から出てくる」レーン）。それも決着と
+				// みなし、盤の上に残ったままだけを玉詰まりとする。玉が転がり
+				// きるまでに 10 秒を超えることがあるので余裕を取る。
+				for (let frame = 0; frame < 1200 && !settled; frame++) {
+					physics.step(STEP);
+					physics.prune();
+					if (!physics.ballById(ball.id)) settled = true;
+				}
+				expect(settled, `power=${percent}% が盤面で止まったまま`).toBe(true);
+			} finally {
+				physics.dispose();
+			}
+		}
+
+		expect(hits.every((count) => count > 0), `穴別捕獲数 ${hits}`).toBe(true);
+		expect(pockets).toBeGreaterThan(0);
+
+		// 2. 先に入った玉を残したまま、各穴へ入る強さで連続発射し、全穴を埋める。
+		const filled = new Set<number>();
+		const physics = await StagePhysics.create({ stage, onCapture: (_, hole) => filled.add(hole) });
+		try {
+			// 埋まった玉が盤面を変えるので、1 つの強さで決め打ちせず、
+			// その穴に入った強さの前後 1〜2% も含めて順に試す（人の狙い直しと
+			// 同じ）。それでも入らないときは全強度を試し、1 周で埋まらなかった
+			// 穴は残りを埋めたあとの次の周で再挑戦する。
+			const tryPower = (power: number) => {
+				const before = filled.size;
+				physics.launch(power);
+				for (let frame = 0; frame < 1200 && filled.size === before; frame++) {
+					physics.step(STEP);
+					physics.prune();
+				}
+				return filled.size > before;
+			};
+			for (let round = 0; round < 4 && filled.size < stage.holes.length; round++) {
+				for (let hole = 0; hole < stage.holes.length; hole++) {
+					if (filled.has(hole)) continue;
+					expect(
+						powersForHole[hole].length,
+						`穴 ${hole} へ入る強さが見つからない`
+					).toBeGreaterThan(0);
+					const tries = new Set<number>();
+					for (const power of powersForHole[hole]) {
+						for (const d of [0, -0.01, 0.01, -0.02, 0.02]) {
+							const p = Math.round((power + d) * 100) / 100;
+							if (p >= 0.1 && p <= 1) tries.add(p);
+						}
+					}
+					let done = false;
+					for (const power of tries) {
+						if ((done = tryPower(power))) break;
+					}
+					for (let percent = 10; percent <= 100 && !done; percent++) {
+						done = tryPower(percent / 100);
+					}
+				}
+			}
+			expect(filled.size, `全穴が埋まらない（${[...filled].join(',')}）`).toBe(
+				stage.holes.length
+			);
+			expect(physics.stuckHoles().filter((ball) => ball !== null)).toHaveLength(stage.holes.length);
+		} finally {
+			physics.dispose();
+		}
+	}, 120_000);
+}
 
 /** 玉を落として、止まるまで回す。 */
 async function run(stage: StageDefinition, seconds: number, action: (physics: StagePhysics) => void) {

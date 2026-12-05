@@ -6,6 +6,7 @@
  * （x は幅、z は板を下る向き、1 単位 = 100 mm）。
  */
 import type { ArchLayout } from '../stage/arch';
+import { archClearance, archLayout, archOuterEdge } from '../stage/arch';
 import {
 	BALL_RADIUS,
 	NAIL_RADIUS,
@@ -155,6 +156,40 @@ export function nailRow(options: {
 	return nails;
 }
 
+/**
+ * 近すぎる釘を落とす。玉が通れない間隔（中心距離が玉の直径＋釘の直径未満）の
+ * 釘は盤面として成立しないため、先に置いた釘を優先して後から来たものを捨てる。
+ */
+export function dedupeNails(nails: NailSpec[], minGap = 0.24): NailSpec[] {
+	const kept: NailSpec[] = [];
+	for (const nail of nails) {
+		if (kept.every((other) => Math.hypot(other.x - nail.x, other.z - nail.z) >= minGap)) {
+			kept.push(nail);
+		}
+	}
+	return kept;
+}
+
+/** 2 点を結ぶ斜めの釘の列（両端を含む）。じょうごの壁や八の字の受け釘に使う。 */
+export function diagonalRow(options: {
+	idPrefix: string;
+	from: Vec2;
+	to: Vec2;
+	count: number;
+}): NailSpec[] {
+	const { idPrefix, from, to, count } = options;
+	const nails: NailSpec[] = [];
+	for (let i = 0; i < count; i++) {
+		const t = count === 1 ? 0 : i / (count - 1);
+		nails.push({
+			x: from.x + (to.x - from.x) * t,
+			z: from.z + (to.z - from.z) * t,
+			id: `${idPrefix}-${i}`
+		});
+	}
+	return nails;
+}
+
 /** 鹿威しの羽根の色（パステルのプラスチック）。 */
 export const SHISHI_TINTS = ['#f08fab', '#8cc9ec', '#9fdcb4', '#f3d383', '#bda8e8'] as const;
 
@@ -281,6 +316,69 @@ export function pocketRow(
 }
 
 /**
+ * `/screen` の盤の寸法。全ステージ共通（右に発射レーンと曲げ木アーチ）。
+ *
+ * ステージごとにここを写すと、発射位置・レーン・アーチの計算が少しずつ
+ * ずれて「アーチの外に釘」「レーンに穴」が生まれる。寸法はこの 1 か所だけに
+ * 置き、ステージは `screenBoard()` を通して受け取る。値は `first-board` の
+ * 完成形（`frontZ: 2.0`, `launch.x: 1.52`）に合わせてある。
+ */
+export const SCREEN_BOARD = {
+	innerHalfX: 1.6,
+	backZ: -2.5,
+	frontZ: 2.0,
+	wallThickness: 0.16,
+	wallHeight: 0.34,
+	slopeDeg: 16,
+	launch: { x: 1.52, z: -2.28 },
+	// アーチを上りきって左まで回るには、レーンを抜けた時点で 3.6 m/s 以上
+	// 要る。`/lab/corinth` の実測値（3.6〜5.55）に合わせる。
+	launchSpeed: { min: 2.6, max: 6.6 }
+} as const;
+
+/**
+ * ステージの盤を共通寸法から作る。ポケットの範囲（レーンとの取り合い）も
+ * ここで決めるので、ステージ側は `pocketSpan` を書かない。
+ */
+export function screenBoard(
+	overrides: Partial<Omit<StageDefinition['board'], 'pocketSpan'>> = {}
+): StageDefinition['board'] {
+	const board = { ...SCREEN_BOARD, ...overrides };
+	return { ...board, pocketSpan: lanePockets(board, archLayout(board)) };
+}
+
+/**
+ * 右の発射レーンと曲げ木アーチに掛かる釘を落とす判定を作る。
+ *
+ * `#39` 以降、玉は右下のレーンを駆け上がり、上のアーチを回って左へ
+ * 振り出される。盤の右上（レーンの中とアーチの通り道）に釘が 1 本でも
+ * 立つと、玉はレーンの中で減速してアーチに上がれない（実測: 100% で
+ * z = -0.79 までしか上がらず、そのままレーンの底で回収された）。
+ * ステージ側の `keep`（穴・ゴムの余白）と併せて使う。
+ *
+ * `clearance` はアーチの木から玉の半径＋余白ぶん離す距離。
+ */
+export function archKeep(
+	board: Pick<StageDefinition['board'], 'innerHalfX' | 'backZ' | 'frontZ'>,
+	clearance = 0.25
+): (x: number, z: number) => boolean {
+	const layout = archLayout(board);
+	const inLane = (x: number, z: number) =>
+		x > layout.lane.wallX - 0.06 && z > layout.lane.z1 - 0.3;
+	// レーンの仕切り壁は盤の手前まで続く。壁のすぐ左に釘を置くと、釘と壁の
+	// 隙間が玉の直径より少しだけ広い「挟まり」の幅になり、玉がそこで止まる
+	// （実測: 釘 1.085／壁 1.295 の 0.18 の隙間に停止）。壁沿いは空ける。
+	const nearLane = (x: number) => x > layout.lane.wallX - 0.3;
+	const outsideArch = (x: number, z: number) => {
+		const edge = archOuterEdge(layout, x);
+		if (edge === null) return true;
+		return z < edge + 0.09;
+	};
+	return (x, z) =>
+		!nearLane(x) && !inLane(x, z) && !outsideArch(x, z) && archClearance(layout, x, z) > clearance;
+}
+
+/**
  * ステージを確定する。省略した値を埋め、ポケットの幅を板の幅に合わせる。
  * ここで足りない値を補うので、ステージファイルは遊びの設計だけを書けばよい。
  */
@@ -291,10 +389,7 @@ export function defineStage(stage: StageDefinition): StageDefinition {
 			...stage.board,
 			slopeDeg: stage.board.slopeDeg ?? 16,
 			pocketZ: stage.board.pocketZ ?? stage.board.frontZ,
-			pocketSpan: stage.board.pocketSpan ?? {
-				from: -stage.board.innerHalfX,
-				to: stage.board.innerHalfX
-			}
+			pocketSpan: stage.board.pocketSpan ?? lanePockets(stage.board, archLayout(stage.board))
 		},
 		nails: stage.nails.map((nail, index) => ({ ...nail, id: nail.id ?? `nail-${index}` })),
 		bumpers: stage.bumpers.map((bumper) => ({ ...bumper, points: bumper.points.map((p) => ({ ...p })) })),
@@ -302,13 +397,16 @@ export function defineStage(stage: StageDefinition): StageDefinition {
 		shishi: stage.shishi ?? []
 	};
 
+	// 右のレーンと曲げ木アーチに掛かる釘は落とす。玉の通り道なので、
+	// ステージごとに `keep` を書き忘れてもここで揃う。
+	const clearOfArch = archKeep(normalized.board);
+	normalized.nails = normalized.nails.filter((nail) => clearOfArch(nail.x, nail.z));
+
 	// ポケットの合計幅が「ポケットの列が占める幅」と食い違っていたら、
 	// 幅を比例させて合わせる。右にレーンがある盤では板の幅より狭い。
 	const total = normalized.pockets.reduce((sum, pocket) => sum + pocket.width, 0);
-	const span = normalized.board.pocketSpan ?? {
-		from: -normalized.board.innerHalfX,
-		to: normalized.board.innerHalfX
-	};
+	const span =
+		normalized.board.pocketSpan ?? lanePockets(normalized.board, archLayout(normalized.board));
 	const target = span.to - span.from;
 	if (total > 0 && Math.abs(total - target) > 1e-6) {
 		normalized.pockets = normalized.pockets.map((pocket) => ({
