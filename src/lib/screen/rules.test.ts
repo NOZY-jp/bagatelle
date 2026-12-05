@@ -51,8 +51,11 @@ describe('ステージ定義', () => {
 		}
 	});
 
-	test('釘6面、鹿威し1面、吊りリング3面、風車2面の計12面が登録されている', () => {
-		expect(STAGES).toHaveLength(12);
+	test('釘6面、段違い吊りリング盤1面、双翼の風車盤1面の計8面が登録されている', () => {
+		expect(STAGES).toHaveLength(8);
+		for (const id of ['hanging-ring-single', 'hanging-ring-trio', 'shishi-odoshi', 'nails-only']) {
+			expect(STAGES.some(stage => stage.id === id)).toBe(false);
+		}
 		expect(DEFAULT_STAGE_ID).toBe('funnel-nails');
 		expect(STAGES[0].id).toBe('funnel-nails');
 	});
@@ -71,7 +74,7 @@ describe('ステージ定義', () => {
 			expect(stage.name.length).toBeGreaterThan(0);
 			expect(stage.rules.initialBalls).toBeGreaterThan(0);
 			expect(stage.rules.likesPerHole).toBe(1);
-			if (stage.holes.length > 0) expect(stage.holes.length).toBeGreaterThanOrEqual(2);
+			if (stage.holes.length > 0) expect(stage.holes.length).toBeGreaterThan(2);
 		}
 	});
 

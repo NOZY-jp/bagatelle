@@ -2,7 +2,7 @@ import { buildRingLabStage, DEFAULT_RING_LAB_CONFIG, type RingLabPreset } from '
 import { defineStage, screenBoard } from './parts';
 import { BALL_RADIUS, NAIL_RADIUS } from './types';
 
-/** Keep the three existing lab layouts, adding goals for the production round. */
+/** Use the cascade lab layout, adding goals for the production round. */
 function ringBoard(preset: RingLabPreset, name: string) {
 	const layout = buildRingLabStage({ ...DEFAULT_RING_LAB_CONFIG, preset });
 	const holes = [
@@ -24,6 +24,4 @@ function ringBoard(preset: RingLabPreset, name: string) {
 	});
 }
 
-export const HANGING_RING_SINGLE = ringBoard('single', 'ひとつの吊りリング盤');
-export const HANGING_RING_TRIO = ringBoard('trio', '三つの吊りリング盤');
 export const HANGING_RING_CASCADE = ringBoard('cascade', '段違い吊りリングと釘の盤');

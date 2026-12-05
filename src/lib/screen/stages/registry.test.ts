@@ -19,10 +19,7 @@ for (const stage of STAGES.filter(stage => stage.shishi?.length || stage.hanging
 		const captured = new Set<number>();
 		const physics = await StagePhysics.create({ stage, onCapture: (_ball, hole) => captured.add(hole) });
 		try {
-			if (stage.id === 'nails-only') {
-				expect(stage.holes).toHaveLength(0); // Original pocket-only board.
-				physics.launch(1);
-			} else expect(stage.holes.length).toBeGreaterThan(0);
+			expect(stage.holes.length).toBeGreaterThan(0);
 			for (const hole of stage.holes) physics.addBall(hole.x, hole.z, 0, 0.4);
 			for (let i = 0; i < 600 && captured.size < stage.holes.length; i++) physics.step(1 / 60);
 			expect(captured.size).toBe(stage.holes.length);

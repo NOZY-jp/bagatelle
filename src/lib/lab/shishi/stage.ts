@@ -11,7 +11,7 @@ import type { StageDefinition } from '../../screen/stages/types';
  * 鹿威しの見本盤（`/lab/shishi` と物理テストで使う）。
  *
  * 中央の T 字が玉を左右へ交互に振り分ける。玉は上から落として確かめる。
- * 本番の `/screen` は `stages/shishi-odoshi.ts` でこの配置を再利用する。
+ * 単体の見本盤はラボ専用で、本番の `/screen` には登録しない。
  */
 const BOARD = {
 	innerHalfX: 1.6,
