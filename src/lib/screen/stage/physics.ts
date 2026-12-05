@@ -129,10 +129,15 @@ const LID_OVERLAP = 0.004;
  */
 const ASSIST_HEIGHT_MARGIN = 0.002;
 const ASSIST_MAX_RISE_SPEED = 0.05;
-/** 板面では減衰と下向き加速を弱め、沈み始めたところで滑らかに戻す。 */
-const ASSIST_SURFACE_WEIGHT = 0.85;
-const ASSIST_SURFACE_DROP_WEIGHT = 0.8;
-const ASSIST_SINK_DEPTH = 0.006;
+/** 開口縁から内側への立ち上がり倍率（縁かすめで急激に吸い込まないよう 1 に近く抑える）。 */
+const ASSIST_RADIAL_SCALE = 1.025;
+/** 板面では減衰と下向き加速を大きく抑え、実際に沈み始めてから滑らかに効かせる。 */
+const ASSIST_SURFACE_WEIGHT = 0.135;
+const ASSIST_SURFACE_DROP_WEIGHT = 0.3;
+const ASSIST_SINK_DEPTH = 0.0345;
+/** 底皿近く（2.2 mm 以上沈んだ深部）から強める中心寄せの立ち上がり開始深さと幅。 */
+const ASSIST_DEEP_CENTER_START = 0.022;
+const ASSIST_DEEP_CENTER_SPAN = 0.035;
 /** 中心向きの速度依存粘性減衰（1/s, (1/s)/(m/s)）。 */
 const ASSIST_IN_DAMP_BASE = 3.2;
 const ASSIST_IN_DAMP_VEL = 5.8;
@@ -145,10 +150,10 @@ const ASSIST_TAN_DAMP_VEL = 9.5;
 /** 回転（スピン）の減衰。高回転の玉が受け皿壁を蹴り返すのを防ぐ。 */
 const ASSIST_ANG_DAMP_BASE = 5.5;
 const ASSIST_ANG_DAMP_VEL = 7.0;
-/** 中心へ寄せる緩やかなアシスト加速度（m/s²）。 */
+/** 中心へ寄せるアシスト加速度の基準値（m/s²、盤面高さではほぼ効かせず深部で効かせる）。 */
 const ASSIST_CENTER_ACCEL = 9.5;
-/** 開口内での自然な落ち込みアシスト加速度（m/s²）。 */
-const ASSIST_DROP_ACCEL = 26.0;
+/** 開口内での穏やかな落ち込みアシスト加速度（m/s²）。 */
+const ASSIST_DROP_ACCEL = 6.5;
 /** 受け皿に近づいた玉は、下向きアシストを切って揺れを収める。 */
 const ASSIST_DROP_DISTANCE = 0.04;
 /** 穴の中で上向きに跳ねる速度の減衰（1/s）。 */
@@ -1664,7 +1669,7 @@ export class StagePhysics {
 				if (r >= hole.radius) continue;
 
 				const radialIn = 1 - r / hole.radius;
-				const tRadial = Math.min(1, radialIn * 1.45);
+				const tRadial = Math.min(1, radialIn * ASSIST_RADIAL_SCALE);
 				const wRadial = tRadial * tRadial * (3 - 2 * tRadial);
 				const drop = Math.max(0, flatY - p.y);
 				const wSink = Math.min(1, drop / ASSIST_SINK_DEPTH);
@@ -1698,7 +1703,12 @@ export class StagePhysics {
 
 					const centerRadius = hole.radius * (0.35 - 0.27 * sinkRamp);
 					const centerRamp = Math.min(1, r / centerRadius);
-					const aCenter = ASSIST_CENTER_ACCEL * engage * centerRamp * (0.32 + 0.88 * wSink);
+					const deepSink = Math.min(
+						1,
+						Math.max(0, (drop - ASSIST_DEEP_CENTER_START) / ASSIST_DEEP_CENTER_SPAN)
+					);
+					const centerWeight = 0.06 + 0.54 * wSink + 0.6 * deepSink;
+					const aCenter = ASSIST_CENTER_ACCEL * engage * centerRamp * centerWeight;
 					vRad -= aCenter * dt;
 
 					vx = vRad * ux - vTan * uz;

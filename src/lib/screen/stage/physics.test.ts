@@ -227,7 +227,7 @@ describe('盤面途中の穴（docs/game-rules.md §2）', () => {
 		physics.dispose();
 	});
 
-	test('勢いのある玉でも中心〜中オフセットはリップアウトせず捕獲され、穴外を通る玉には影響しない', async () => {
+	test('低〜中速の中央寄りは捕獲され、高速通過や低速縁かすめ・穴外通過は不自然に吸い込まれない', async () => {
 		const singleHole: StageDefinition = {
 			...STAGES[0],
 			id: 'test-single-hole',
@@ -237,22 +237,21 @@ describe('盤面途中の穴（docs/game-rules.md §2）', () => {
 			guides: []
 		};
 		const hole = singleHole.holes[0];
+		const effR = effectiveHoleRadius(hole.radius);
 		const flatY = BOARD_THICKNESS + BALL_RADIUS;
 
-		// 低・中・高速 × 中心〜0.5R オフセット: すべてリップアウトせず捕獲される。
-		const cases: Array<{ vz0: number; offsetRatio: number }> = [
+		// 低速〜中速 × 中央寄り（有効半径基準）: 狙いどおり捕獲される。
+		const captureCases: Array<{ vz0: number; offsetRatio: number }> = [
 			{ vz0: 0.6, offsetRatio: 0.0 },
 			{ vz0: 0.6, offsetRatio: 0.5 },
+			{ vz0: 1.2, offsetRatio: 0.0 },
+			{ vz0: 1.2, offsetRatio: 0.3 },
 			{ vz0: 1.8, offsetRatio: 0.0 },
-			{ vz0: 1.8, offsetRatio: 0.3 },
-			{ vz0: 1.8, offsetRatio: 0.5 },
-			{ vz0: 3.1, offsetRatio: 0.0 },
-			{ vz0: 3.1, offsetRatio: 0.3 },
-			{ vz0: 3.1, offsetRatio: 0.5 }
+			{ vz0: 1.8, offsetRatio: 0.3 }
 		];
-		for (const c of cases) {
+		for (const c of captureCases) {
 			const { captures, balls } = await run(singleHole, 3, (physics) => {
-				physics.addBall(hole.x + c.offsetRatio * hole.radius, hole.z - 0.32, 0, c.vz0);
+				physics.addBall(hole.x + c.offsetRatio * effR, hole.z - 0.32, 0, c.vz0);
 			});
 			expect(captures.length).toBe(1);
 			const stuck = balls.find((b) => b.stuck);
@@ -261,9 +260,42 @@ describe('盤面途中の穴（docs/game-rules.md §2）', () => {
 			expect(Math.hypot((stuck?.x ?? 0) - hole.x, (stuck?.z ?? 0) - hole.z)).toBeLessThan(0.02);
 		}
 
-		// 穴口の外を通る玉（1.05R / 1.20R）は捕獲も沈み込みも横ブレもしない。
+		// 高速球・低速の縁かすめ（0.7R）: 磁石のように吸い込まれず下流へ通過する。
+		const passCases: Array<{ vz0: number; offsetRatio: number }> = [
+			{ vz0: 0.6, offsetRatio: 0.7 },
+			{ vz0: 2.4, offsetRatio: 0.0 },
+			{ vz0: 3.1, offsetRatio: 0.0 },
+			{ vz0: 3.1, offsetRatio: 0.5 }
+		];
+		for (const c of passCases) {
+			let passedDownstream = false;
+			const captures: number[] = [];
+			const physics = await StagePhysics.create({
+				stage: singleHole,
+				onCapture: (id) => captures.push(id)
+			});
+			try {
+				const b = physics.addBall(hole.x + c.offsetRatio * effR, hole.z - 0.32, 0, c.vz0);
+				for (let i = 0; i < 60 * 3; i++) {
+					physics.step(STEP);
+					physics.prune();
+					const cur = physics.ballById(b.id);
+					if (!cur) {
+						passedDownstream = true;
+						break;
+					}
+					if (cur.z > hole.z + effR * 1.5) passedDownstream = true;
+				}
+			} finally {
+				physics.dispose();
+			}
+			expect(captures).toHaveLength(0);
+			expect(passedDownstream).toBe(true);
+		}
+
+		// 穴口の外を通る玉（有効半径の 1.05R / 1.20R）は捕獲も沈み込みも横ブレもしない。
 		for (const off of [1.05, 1.2]) {
-			const startX = hole.x + off * hole.radius;
+			const startX = hole.x + off * effR;
 			let minY = flatY;
 			let maxDeflX = 0;
 			let captured = false;
@@ -894,11 +926,11 @@ describe('穴の接触境界', () => {
 				guides: []
 			};
 
-			// 低〜高速 × オフセット進入: 捕捉時の中心ずれは内壁の 40 角形内接円に対しても正のクリアランスを保つ。
+			// 低〜中速 × 中央寄り進入: 全ステージ（傾斜 16°〜18°）で捕捉時の中心ずれが内壁の 40 角形内接円より内側に収まる。
 			for (const [vz0, offRel] of [
 				[0.6, 0.0],
-				[1.8, 0.3],
-				[3.1, 0.5]
+				[0.6, 0.4],
+				[1.2, 0.3]
 			] as const) {
 				const { captures, balls } = await run(cleanStage, 3, (physics) => {
 					physics.addBall(hole.x + offRel * effR, hole.z - 0.32, 0, vz0);
@@ -951,7 +983,7 @@ describe('穴の接触境界', () => {
 				const linerInradius = (hole.radius - HOLE_LINER_INSET) * inradiusFactor;
 				for (let k = 0; k < 8; k++) {
 					const angle = (k / 8) * Math.PI * 2;
-					const { captures, balls } = await run(stage, 3, (physics) => {
+					const { captures, balls } = await run(stage, 6, (physics) => {
 						physics.addBall(
 							hole.x + 0.03 * Math.cos(angle),
 							hole.z + 0.03 * Math.sin(angle),
