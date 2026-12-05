@@ -65,6 +65,9 @@ export type StageRuntime = {
 	dispose(): void;
 };
 
+/** 全埋め 1 回ぶんの受け渡し。 */
+export type EscapeEvent = { count: number; likes: number; ball: number };
+
 export type RuntimeOptions = {
 	canvas: HTMLCanvasElement;
 	stage: StageDefinition;
@@ -72,6 +75,12 @@ export type RuntimeOptions = {
 	/** 切り替え前のいいね！総数（盤面全体の総数なので持ち越す）。 */
 	initialLikes?: number;
 	onState?: (state: ScreenState) => void;
+	/**
+	 * 全埋めで穴から抜けた玉が盤の下へ落ちた瞬間に 1 回。
+	 * `/screen` はこの通知だけをサーバーへ送り、`/likes` が count 個を
+	 * 枠へ落とす（玉 1 個ずつの通知ではない）。
+	 */
+	onEscape?: (event: EscapeEvent) => void;
 };
 
 export async function createStageRuntime(options: RuntimeOptions): Promise<StageRuntime> {
@@ -127,6 +136,17 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 					? `ポケット${pocket + 1} で +${payout} 球`
 					: `ポケット${pocket + 1} はハズレ`;
 			push();
+		},
+		onEscape: (ball) => {
+			// 全埋め 1 回につき 1 件だけ外へ知らせる（玉 1 個ずつ送ると、
+			// 枠側で「上から降ってくる」間隔がばらけて団子になる）。
+			if (reportedEscape) return;
+			reportedEscape = true;
+			options.onEscape?.({
+				count: stage.holes.length,
+				likes: stage.holes.length * stage.rules.likesPerHole,
+				ball
+			});
 		}
 	});
 
@@ -152,19 +172,23 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 	}
 
 	let clearing = false;
+	/** この全埋めの受け渡しをもう知らせたか。 */
+	let reportedEscape = false;
 
 	/**
 	 * 全埋めの開始。
 	 *
 	 * 受け皿を抜くだけで、玉はあとは**本物の物理**が運ぶ: 穴の中へ落ち、
-	 * 板の裏の樋を左へ転がり、枠の開口からいいね！枠へ入って溜まる。
-	 * ワープも整列もない。加算は全部が枠に着いてから（`finishClear`）。
+	 * 板の裏へ抜けて盤の下で消える。ワープも整列もない。
+	 * 抜けきったら `onEscape` で 1 回だけ外へ知らせ、`/likes` が同じ数だけ
+	 * 玉を枠へ落とす。加算は全部が抜けきってから（`finishClear`）。
 	 */
 	function startClear(): void {
 		if (clearing) return;
 		clearing = true;
+		reportedEscape = false;
 		physics.releaseHoles();
-		message = '全埋め！ 玉が枠へ帰っています';
+		message = '全埋め！ 玉が盤の下へ抜けています';
 		push();
 	}
 

@@ -6,6 +6,9 @@
  * - 輪ゴム: `/lab/corinth` の `createBumperField`（平帯断面・接線で張る・弾性）
  * - ビー玉: `/lab/corinth` の `MarbleKit`（クリア小径ガラス＋3枚リボン）
  *
+ * この画面は**筐体だけ**を見せる。いいね！枠は別ページ `/likes` にあり、
+ * 全埋めで穴から抜けた玉は板の裏へ落ちて、盤の下で消える。
+ *
  * 座標は板面座標（x は幅、y は板の上、z は板を下る向き）。板全体を傾けて置き、
  * 物理側は同じ傾きを重力の向きとして持つ（板の座標系と重力が一致する）。
  */
@@ -18,7 +21,7 @@ import { createPinField } from '../../lab/corinth/pins';
 import { makeCausticTexture, makePaperTexture } from '../../lab/marble/textures';
 import { createCraftWoodMaterial } from '../../lab/wood/material';
 import { type StageBall } from './physics';
-import { returnRoute } from './layout';
+import { stageLayout } from './layout';
 import { archLayout, archPath } from './arch';
 import { BALL_RADIUS, BOARD_THICKNESS, type StageDefinition } from '../stages/types';
 
@@ -38,8 +41,6 @@ export type StageScene = {
 	dispose(): void;
 	/** テストと目視のためのフック。 */
 	__debug: {
-		/** いいね！枠のワールド座標。 */
-		trayCenter: THREE.Vector3;
 		/** カメラが収めている点（スクリーンショットの検証用）。 */
 		framePoints: THREE.Vector3[];
 		camera: THREE.PerspectiveCamera;
@@ -682,127 +683,7 @@ export function createStageScene(
 	let chargeTarget = 0;
 	let chargeLevel = 0;
 
-	// ---- いいね！枠（画面左） ---------------------------------------------
-	//
-	// 枠は板の面座標のまま、板の左の外側に置く。物理も同じ寸法で床と壁を
-	// 持っているので、玉は樋からこの枠へ転がり込んで、そのまま溜まる。
-	const route = returnRoute(stage);
-	const { tray: traySpec } = route;
-	const trayX = traySpec.x;
-	const trayZ = traySpec.z;
-	const trayHalfX = traySpec.halfX;
-	const trayHalfZ = traySpec.halfZ;
-	const trayFloorY = traySpec.floorY;
-	const trayWallHeight = traySpec.wallHeight;
-	const trayWallThickness = traySpec.wallThickness;
-
-	const tray = new THREE.Group();
-	boardGroup.add(tray);
-
-	// 床板。上面が trayFloorY。
-	addBoardTo(
-		tray,
-		trayHalfX * 2,
-		0.1,
-		trayHalfZ * 2,
-		trayX,
-		trayFloorY - 0.05,
-		trayZ,
-		[2.2, 0.4, 0.9]
-	);
-	const railY = trayFloorY + trayWallHeight / 2;
-	const rail = (w: number, d: number, x: number, z: number, offset: [number, number, number]) =>
-		addBoardTo(tray, w, trayWallHeight, d, x, railY, z, offset);
-	// 左・奥・手前。
-	rail(
-		trayWallThickness,
-		trayHalfZ * 2,
-		trayX - trayHalfX + trayWallThickness / 2,
-		trayZ,
-		[1.6, 0.2, 2.0]
-	);
-	rail(
-		trayHalfX * 2,
-		trayWallThickness,
-		trayX,
-		trayZ - trayHalfZ + trayWallThickness / 2,
-		[1.4, 0.3, 1.7]
-	);
-	rail(
-		trayHalfX * 2,
-		trayWallThickness,
-		trayX,
-		trayZ + trayHalfZ - trayWallThickness / 2,
-		[1.9, 0.2, 1.5]
-	);
-
-	// 右壁（盤面側）は樋が入る開口を残して 3 枚に割る。
-	const rightX = trayX + trayHalfX - trayWallThickness / 2;
-	const mouth0 = traySpec.mouthZ0;
-	const mouth1 = traySpec.mouthZ1;
-	const backSpan = mouth0 - (trayZ - trayHalfZ);
-	if (backSpan > 0.02) {
-		rail(trayWallThickness, backSpan, rightX, trayZ - trayHalfZ + backSpan / 2, [1.2, 0.4, 1.1]);
-	}
-	const frontSpan = trayZ + trayHalfZ - mouth1;
-	if (frontSpan > 0.02) {
-		rail(trayWallThickness, frontSpan, rightX, mouth1 + frontSpan / 2, [1.5, 0.2, 1.9]);
-	}
-	// 開口より上（玉が飛び出さないための桟）。
-	const aboveHeight = Math.max(
-		0.04,
-		trayFloorY + trayWallHeight * 2 - traySpec.mouthTopY
-	);
-	addBoardTo(
-		tray,
-		trayWallThickness,
-		aboveHeight,
-		mouth1 - mouth0,
-		rightX,
-		traySpec.mouthTopY + aboveHeight / 2,
-		(mouth0 + mouth1) / 2,
-		[0.9, 0.5, 1.3]
-	);
-
-	// 樋（板の裏の帰り道）。板のすぐ下を左へ下る浅い溝で、枠の開口へ入る。
-	const { chute } = route;
-	const chuteLength = chute.x1 - chute.x0;
-	const chuteGeo = new RoundedBoxGeometry(
-		chuteLength,
-		chute.thickness,
-		chute.z1 - chute.z0,
-		2,
-		CHAMFER * 0.5
-	);
-	const chuteMat = createCraftWoodMaterial({
-		offset: new THREE.Vector3(3.1, 0.7, 1.4),
-		knot: false
-	});
-	disposables.push(chuteGeo, chuteMat);
-	const chuteMesh = new THREE.Mesh(chuteGeo, chuteMat);
-	chuteMesh.position.set(chute.centreX, chute.centreTopY - chute.thickness / 2, (chute.z0 + chute.z1) / 2);
-	chuteMesh.rotation.z = chute.tilt;
-	chuteMesh.receiveShadow = true;
-	chuteMesh.castShadow = true;
-	boardGroup.add(chuteMesh);
-	// 樋の側板（描画）。玉が落ちないことを見せる。
-	for (const z of [chute.z0, chute.z1]) {
-		const outward = z === chute.z0 ? -1 : 1;
-		const skirtGeo = new RoundedBoxGeometry(chuteLength, 0.1, 0.03, 2, CHAMFER * 0.4);
-		const skirtMat = createCraftWoodMaterial({
-			offset: new THREE.Vector3(2.4, 0.6, 0.8),
-			knot: false
-		});
-		disposables.push(skirtGeo, skirtMat);
-		const skirt = new THREE.Mesh(skirtGeo, skirtMat);
-		skirt.position.set(
-			chute.centreX,
-			chute.centreTopY + 0.05,
-			(chute.z0 + chute.z1) / 2 + outward * ((chute.z1 - chute.z0) / 2 + 0.015)
-		);
-		skirt.rotation.z = chute.tilt;
-		boardGroup.add(skirt);
-	}
+	const route = stageLayout(stage);
 
 	// ---- 下部ポケットの屋根 ------------------------------------------------
 	// 桶に入った玉はこの木の下へ転がり込み、隠れてから回収される。
@@ -822,9 +703,7 @@ export function createStageScene(
 		);
 	}
 
-	const trayCenter = new THREE.Vector3(trayX, trayFloorY + 0.12, trayZ);
-
-	// ---- カメラ（盤といいね！枠が両方入るように寄せる） ---------------------
+	// ---- カメラ（盤が画面いっぱいに入るように寄せる） -----------------------
 	const framePoints: THREE.Vector3[] = [];
 	const tip = new THREE.Matrix4().makeRotationX(slope);
 	const boardLift = new THREE.Matrix4().makeTranslation(0, 0.42, 0);
@@ -835,13 +714,6 @@ export function createStageScene(
 	for (const y of [BOARD_THICKNESS, top]) {
 		for (const x of [-outerHalfX, outerHalfX]) {
 			for (const z of [backZ - wallThickness, frontZ + 0.5]) pushCorner(x, y, z);
-		}
-	}
-	for (const x of [trayX - trayHalfX, trayX + trayHalfX]) {
-		for (const z of [trayZ - trayHalfZ, trayZ + trayHalfZ]) {
-			framePoints.push(
-				new THREE.Vector3(x, trayFloorY, z).applyMatrix4(tip).applyMatrix4(boardLift)
-			);
 		}
 	}
 
@@ -1056,7 +928,6 @@ export function createStageScene(
 			renderer.dispose();
 		},
 		__debug: {
-			trayCenter,
 			framePoints,
 			camera,
 			boardGroup,
