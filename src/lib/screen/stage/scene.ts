@@ -27,11 +27,20 @@ import { HOLE_LINER_INSET, HOLE_SEGMENTS, stageLayout } from './layout';
 import { SPINNER_AXLE_STAND } from './spinner';
 import { createSpinnerField } from './spinner-mesh';
 import { archLayout, archPath } from './arch';
+import { createConfetti } from './confetti';
 import { BALL_RADIUS, BOARD_THICKNESS, NAIL_RADIUS, type StageDefinition } from '../stages/types';
 
 export type Viewport = { width: number; height: number };
 
 export type StageScene = {
+	/** Resources used to compose the cabinets into one rendered world. */
+	readonly view: {
+		framePoints: THREE.Vector3[];
+		camera: THREE.OrthographicCamera;
+		world: THREE.Scene;
+		renderer: THREE.WebGLRenderer;
+		boardGroup: THREE.Group;
+	};
 	/** Compile and upload all participant skins before accepting a shot. */
 	prepare(): Promise<void>;
 	resize(viewport: Viewport): void;
@@ -49,18 +58,21 @@ export type StageScene = {
 	setShishiAngles(states: Array<{ id: string; angle: number }>): void;
 	/** 穴の暗い底の表示を物理の受け皿状態と同期する（全埋め解除中は非表示）。 */
 	setHoleBottomsVisible(visible: boolean): void;
+	/** 全埋めのお祝い（デバッグ時も同じ演出）。 */
+	celebrate(): void;
 	/** 切り替え時のリセット（描いている玉を消す）。 */
 	reset(): void;
-	render(dt: number): void;
+	render(dt: number, draw?: boolean): void;
 	dispose(): void;
 	/** テストと目視のためのフック。 */
 	__debug: {
 		/** カメラが収めている点（スクリーンショットの検証用）。 */
 		framePoints: THREE.Vector3[];
-		camera: THREE.PerspectiveCamera;
+		camera: THREE.OrthographicCamera;
 		boardGroup: THREE.Group;
 		/** 板の面（穴の開口）そのもの。クリックの拾い上げに使う。 */
 		boardMesh: THREE.Mesh;
+		pocketNumbers(): Array<{ payout: number; visible: boolean }>;
 		/** いま描いているビー玉の板面座標（検証用）。 */
 		ballPositions(): Array<{ id: number; x: number; y: number; z: number; stuck: boolean }>;
 	};
@@ -245,12 +257,15 @@ function makeContactShadowTexture(size = 128): THREE.CanvasTexture {
 export function createStageScene(
 	canvas: HTMLCanvasElement,
 	stage: StageDefinition,
-	viewport: Viewport
+	viewport: Viewport,
+	sharedRenderer?: THREE.WebGLRenderer
 ): StageScene {
-	const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+	const renderer = sharedRenderer ?? new THREE.WebGLRenderer({ canvas, antialias: true });
 	const disposables: Array<{ dispose: () => void }> = [];
 	let env: { texture: THREE.Texture; dispose: () => void } | null = null;
 	try {
+	const confetti = createConfetti(viewport);
+	disposables.push(confetti);
 	renderer.setPixelRatio(drawingPixelRatio(viewport.width, viewport.height));
 	renderer.setSize(viewport.width, viewport.height, false);
 	renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -264,7 +279,7 @@ export function createStageScene(
 	env = createStudioEnvironment(renderer);
 	scene.environment = env.texture;
 
-	const camera = new THREE.PerspectiveCamera(30, viewport.width / viewport.height, 0.05, 90);
+	const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.05, 90);
 	const slope = ((stage.board.slopeDeg ?? 16) * Math.PI) / 180;
 
 	const hemi = new THREE.HemisphereLight('#fffaf0', '#c6b9a6', 0.4);
@@ -428,15 +443,18 @@ export function createStageScene(
 	const pocketTroughZ = frontZ + 0.2;
 	const pocketFloorY = BOARD_THICKNESS - 0.13;
 	let cursor = pocketStart;
+	const pocketNumbers: Array<{ payout: number; mesh: THREE.Mesh }> = [];
 	for (let i = 0; i < stage.pockets.length; i++) {
 		const pocket = stage.pockets[i];
 		const centre = cursor + pocket.width / 2;
 
-		// 数字。当たりのポケットだけ、屋根の手前の木に焼き付ける。
+		// Burn the payout onto the roof's top. The trough floor is occluded by
+		// the roof/near rim even with a shallow camera angle.
 		if (pocket.payout > 0) {
 			const numberTex = makeNumberTexture(pocket.payout);
 			disposables.push(numberTex);
-			const numberSize = Math.min(pocket.width * 0.62, 0.44);
+			const roof = route.pocket;
+			const numberSize = Math.min(pocket.width * 0.62, (roof.roofZ1 - roof.roofZ0) * 0.88, 0.44);
 			const numberGeo = new THREE.PlaneGeometry(numberSize, numberSize);
 			const numberMat = new THREE.MeshBasicMaterial({
 				map: numberTex,
@@ -448,8 +466,14 @@ export function createStageScene(
 			disposables.push(numberGeo, numberMat);
 			const number = new THREE.Mesh(numberGeo, numberMat);
 			number.rotation.x = -Math.PI / 2;
-			number.position.set(centre, pocketFloorY + 0.004, pocketTroughZ);
+			number.name = `pocket-number-${i}-${pocket.payout}`;
+			number.position.set(
+				centre,
+				roof.roofY + roof.roofThickness + 0.004,
+				(roof.roofZ0 + roof.roofZ1) / 2
+			);
 			boardGroup.add(number);
+			pocketNumbers.push({ payout: pocket.payout, mesh: number });
 		}
 
 		// 仕切り板。最後のポケットの右には置かない。
@@ -813,7 +837,7 @@ export function createStageScene(
 
 	// ---- 下部ポケットの屋根 ------------------------------------------------
 	// 桶に入った玉はこの木の下へ転がり込み、隠れてから回収される。
-	// 数字は屋根の手前に焼き付けて、当たりのポケットだけ見せる。
+	// 数字は屋根の上面に焼き付けて、当たりのポケットだけ見せる。
 	{
 		const pocket = route.pocket;
 		const roofWidth = stage.pockets.reduce((sum, p) => sum + p.width, 0);
@@ -846,28 +870,25 @@ export function createStageScene(
 	const centre = framePoints
 		.reduce((acc, p) => acc.add(p), new THREE.Vector3())
 		.divideScalar(framePoints.length);
-	const VIEW_DIR = new THREE.Vector3(0.06, 1.18, 0.52).normalize();
+	// Keep the numbered pocket floors visible above the near rim. /phone's
+	// 35-degree view hides them, so use an 18-degree tilt from the board normal.
+	const VIEW_DIR = new THREE.Vector3(0, 1, Math.tan(18 * Math.PI / 180))
+		.normalize().applyMatrix4(tip);
 
 	const fitCamera = (aspect: number) => {
-		camera.aspect = aspect;
-		camera.updateProjectionMatrix();
-		let distance = 6;
-		for (let i = 0; i < 50; i++) {
-			camera.position.copy(centre).addScaledVector(VIEW_DIR, distance);
-			camera.lookAt(centre);
-			camera.updateMatrixWorld();
-			camera.updateProjectionMatrix();
-			let extent = 0;
-			for (const p of framePoints) {
-				const q = p.clone().project(camera);
-				extent = Math.max(extent, Math.abs(q.x), Math.abs(q.y));
-			}
-			if (extent > 0.9) distance *= 1 + (extent - 0.9) * 1.6;
-			else if (extent < 0.82) distance *= 0.985;
-			else break;
-		}
-		camera.position.copy(centre).addScaledVector(VIEW_DIR, distance);
+		camera.position.copy(centre).addScaledVector(VIEW_DIR, 20);
 		camera.lookAt(centre);
+		camera.updateMatrixWorld();
+		const points = framePoints.map(p => p.clone().applyMatrix4(camera.matrixWorldInverse));
+		const minY = Math.min(...points.map(p => p.y));
+		const maxY = Math.max(...points.map(p => p.y));
+		const width = 2 * Math.max(...points.map(p => Math.abs(p.x)));
+		const height = Math.max((maxY - minY) / 0.97, width / (0.84 * aspect));
+		camera.left = -height * aspect / 2;
+		camera.right = height * aspect / 2;
+		camera.top = (minY + maxY + height) / 2;
+		camera.bottom = (minY + maxY - height) / 2;
+		camera.updateProjectionMatrix();
 	};
 	fitCamera(viewport.width / viewport.height);
 
@@ -1024,12 +1045,19 @@ export function createStageScene(
 		for (const id of [...ballMeshes.keys()]) removeBallMesh(id);
 		lastPositions.clear();
 		hangingRingField.reset();
+		spinnerField.sync(stage.spinners?.map(spinner => spinner.angle ?? 0) ?? []);
+		for (const view of shishiViews.values()) view.pivot.rotation.y = 0;
+		for (const bottom of holeBottoms) bottom.visible = true;
+		chargeLevel = 0;
+		chargeTarget = 0;
+		glowMat.opacity = 0;
+		confetti.reset();
 	}
 
 	// ---- 画面座標 → 板面座標 -------------------------------------------------
 	/**
 	 * クリック位置から板の面（y = BOARD_THICKNESS）への交点を求める。
-	 * カメラは透視投影で、板は傾けて置かれているので、画面の高さを z に
+	 * 板は傾けて置かれているので、画面の高さを z に
 	 * 比例させる近似ではどうやってもずれる（実機テストで発見）。
 	 * レイを板グループのローカル座標へ移してから面と交わらせる。
 	 */
@@ -1059,19 +1087,25 @@ export function createStageScene(
 	}
 
 	return {
+		view: { framePoints, camera, world: scene, renderer, boardGroup },
 		prepare,
 		resize(next: Viewport) {
 			renderer.setSize(next.width, next.height, false);
+			confetti.resize(next);
 			fitCamera(Math.max(0.1, next.width / Math.max(1, next.height)));
 		},
 		sync,
 		boardPointAt,
 		reset,
-		render(dt: number) {
+		celebrate: () => confetti.burst(),
+		render(dt: number, draw = true) {
 			// 溜めの光は、引きに合わせて滑らかに明るくなる。
 			chargeLevel += (chargeTarget - chargeLevel) * Math.min(1, dt * 14);
 			glowMat.opacity = chargeLevel * 0.42;
-			renderer.render(scene, camera);
+			if (draw) {
+				renderer.render(scene, camera);
+				confetti.render(renderer, dt);
+			}
 		},
 		setCharge(value: number) {
 			chargeTarget = Math.min(1, Math.max(0, value));
@@ -1089,13 +1123,30 @@ export function createStageScene(
 			ballMeshes.clear();
 			for (const d of disposables) d.dispose();
 			env?.dispose();
-			renderer.dispose();
+			if (!sharedRenderer) renderer.dispose();
 		},
 		__debug: {
 			framePoints,
 			camera,
 			boardGroup,
 			boardMesh,
+			pocketNumbers() {
+				boardGroup.updateMatrixWorld(true);
+				camera.updateMatrixWorld();
+				return pocketNumbers.map(({ payout, mesh }) => {
+					const geometry = mesh.geometry as THREE.PlaneGeometry;
+					const half = geometry.parameters.width * 0.45;
+					const samples = [[0, 0], [-half, -half], [half, -half], [-half, half], [half, half]];
+					const visible = samples.every(([x, y]) => {
+						const point = mesh.localToWorld(new THREE.Vector3(x, y, 0));
+						const projected = point.clone().project(camera);
+						if (Math.abs(projected.x) >= 1 || Math.abs(projected.y) >= 1) return false;
+						raycaster.setFromCamera(new THREE.Vector2(projected.x, projected.y), camera);
+						return raycaster.intersectObject(boardGroup, true)[0]?.object === mesh;
+					});
+					return { payout, visible };
+				});
+			},
 			ballPositions: () =>
 				[...ballMeshes.entries()].map(([id, entry]) => ({
 					id,
@@ -1109,7 +1160,7 @@ export function createStageScene(
 	} catch (error) {
 		for (const d of disposables) d.dispose();
 		env?.dispose();
-		renderer.dispose();
+		if (!sharedRenderer) renderer.dispose();
 		throw error;
 	}
 }

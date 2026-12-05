@@ -51,8 +51,11 @@ describe('ステージ定義', () => {
 		}
 	});
 
-	test('ステージは 7 面（既存 6 面＋振り子の盤）', () => {
-		expect(STAGES).toHaveLength(7);
+	test('釘6面、吊りリング2面、風車盤1面、振り子の盤1面の計9面が登録されている', () => {
+		expect(STAGES).toHaveLength(9);
+		for (const id of ['hanging-ring-single', 'hanging-ring-trio', 'shishi-odoshi', 'nails-only']) {
+			expect(STAGES.some(stage => stage.id === id)).toBe(false);
+		}
 		expect(DEFAULT_STAGE_ID).toBe('funnel-nails');
 		expect(STAGES[0].id).toBe('funnel-nails');
 	});
