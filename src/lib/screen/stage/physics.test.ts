@@ -16,13 +16,14 @@ import { STUCK_CENTER_Y, StagePhysics } from './physics';
 
 const STEP = 1 / 60;
 
-/** 釘と穴だけで遊ぶ 5 ステージ（すべてゴム 0 本）。 */
+/** 釘と穴だけで遊ぶ 6 ステージ（すべてゴム 0 本）。 */
 const NAIL_STAGES = [
 	'funnel-nails',
 	'diamond-forest',
 	'wave-pins',
 	'double-funnel-star',
-	'cascade-forest'
+	'cascade-forest',
+	'staggered-holes'
 ];
 
 for (const id of NAIL_STAGES) {
@@ -937,9 +938,10 @@ describe('穴の接触境界', () => {
 		}
 	});
 
-	test('障害物を残した実ステージの全穴で、8 方向からの偏心投入がすべてクリアランス内に固定される', async () => {
-		const inradiusFactor = Math.cos(Math.PI / HOLE_SEGMENTS);
-		for (const stage of STAGES) {
+	test.each(STAGES.filter((stage) => stage.holes.length > 0).map((stage) => [stage.name, stage] as const))(
+		'%s: 障害物を残した全穴で、8 方向からの偏心投入がすべてクリアランス内に固定される',
+		async (_name, stage) => {
+			const inradiusFactor = Math.cos(Math.PI / HOLE_SEGMENTS);
 			const layout = stageLayout(stage);
 			for (let hi = 0; hi < stage.holes.length; hi++) {
 				const hole = layout.holes[hi];
@@ -962,7 +964,7 @@ describe('穴の接触境界', () => {
 				}
 			}
 		}
-	});
+	);
 
 	test('全ステージで同期縮小後の全埋め落下が木口へ食い込まず 1 秒以内に完了し 2 周目も再捕捉できる', async () => {
 		const inradiusFactor = Math.cos(Math.PI / HOLE_SEGMENTS);
