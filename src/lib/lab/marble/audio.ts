@@ -41,8 +41,8 @@ export class MarbleAudio {
 	private lastImpactAt = new Map<string, number>();
 	private lastSample = -1;
 
-	/** Create or resume the audio context. Must be called from a user gesture. */
-	unlock(): void {
+	/** Allocate/decode while loading; playback still waits for unlock's gesture. */
+	prepare(): void {
 		if (!this.ctx) {
 			const Ctor =
 				window.AudioContext ??
@@ -76,7 +76,12 @@ export class MarbleAudio {
 				return;
 			}
 		}
-		if (this.ctx.state === 'suspended') void this.ctx.resume();
+	}
+
+	/** Resume from a user gesture; the expensive setup can be prepared earlier. */
+	unlock(): void {
+		this.prepare();
+		if (this.ctx?.state === 'suspended') void this.ctx.resume();
 	}
 
 	/** Turn one embedded 16-bit PCM clip into an AudioBuffer. */

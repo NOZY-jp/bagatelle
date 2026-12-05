@@ -37,6 +37,7 @@
 
 	/** SSE の投球を、いまのステージの実行に渡す。 */
 	let deliver: ((event: Throw) => void) | null = null;
+	const pendingThrows: Throw[] = [];
 
 	let runtime: StageRuntime | null = null;
 	let generation = 0;
@@ -59,6 +60,7 @@
 		runtime?.dispose();
 		runtime = null;
 		status = 'loading';
+		deliver = null;
 		const carried = keepLikes ? (likesTotal ?? 0) : 0;
 
 		try {
@@ -101,6 +103,7 @@
 				const aim = -Math.min(1, Math.max(0, angle / maxAngle)) * (0.4 + randomness * 0.6);
 				created.launch(power, aim, event);
 			};
+			for (const event of pendingThrows.splice(0)) deliver(event);
 		} catch (error) {
 			status = 'error';
 			failure = error instanceof Error ? error.message : String(error);
@@ -206,7 +209,11 @@
 		sourceRef.addEventListener('throw', (event: MessageEvent<string>) => {
 			try {
 				const data = JSON.parse(event.data) as Throw;
-				deliver?.(data);
+				if (deliver) deliver(data);
+				else {
+					pendingThrows.push(data);
+					if (pendingThrows.length > 128) pendingThrows.shift();
+				}
 			} catch {
 				// 壊れたイベントは捨てる
 			}
@@ -235,6 +242,7 @@
 			runtime?.dispose();
 			runtime = null;
 			deliver = null;
+			pendingThrows.length = 0;
 			void disposed;
 		};
 	});

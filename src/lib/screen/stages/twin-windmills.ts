@@ -6,7 +6,7 @@ import { NAIL_RADIUS, type HoleSpec, type SpinnerSpec } from './types';
 const arch = archLayout(FIRST_BOARD.board);
 const pocketSpan = lanePockets(FIRST_BOARD.board, arch);
 const centre = (pocketSpan.from + pocketSpan.to) / 2;
-const board = { ...FIRST_BOARD.board, pocketSpan, launchSpeed: { min: 4.04, max: 5.9 } };
+const board = { ...FIRST_BOARD.board, pocketSpan };
 const marbleClearance = BALL_DIAMETER + NAIL_RADIUS;
 
 const holes: HoleSpec[] = [

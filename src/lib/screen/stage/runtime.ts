@@ -240,6 +240,9 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		physics.addBall(hole.x, hole.z, 0, 0.4);
 	}
 
+	marbleAudio.prepare();
+	boardAudio.prepare();
+	await scene.prepare();
 	let frame = 0;
 	let last = performance.now();
 	const loop = (now: number) => {
@@ -251,7 +254,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		for (const id of owners.keys()) if (!live.has(id)) owners.delete(id);
 		if (clearing && physics.clearComplete()) finishClear();
 		scene.setHoleBottomsVisible(physics.holeCupsEnabled());
-		scene.sync(physics.balls(), physics.spinnerAngles());
+		scene.sync(physics.renderBalls(), physics.renderSpinnerAngles());
 		scene.render(dt);
 		frame = requestAnimationFrame(loop);
 	};

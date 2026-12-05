@@ -3,8 +3,8 @@ import { FIRST_BOARD } from './first-board';
 import { BALL_DIAMETER, circleZone, defineStage, keepClear, pocketRow, staggerGrid } from './parts';
 import { NAIL_RADIUS, type SpinnerSpec } from './types';
 
-// この盤では弱い発射からアーチに届くようにして、釘の入口を狙い分ける。
-const board = { ...FIRST_BOARD.board, launchSpeed: { min: 3.95, max: 6.1 } };
+// Phone's gentle shots must clear the same arch; share its measured speed range.
+const board = { ...FIRST_BOARD.board };
 const arch = archLayout(board);
 const ballPassage = BALL_DIAMETER + NAIL_RADIUS;
 

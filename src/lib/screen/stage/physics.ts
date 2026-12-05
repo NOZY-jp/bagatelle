@@ -243,6 +243,8 @@ export class StagePhysics {
 	private readonly onEscape?: (ball: number) => void;
 	private readonly pocketZ: number;
 	private accumulator = 0;
+	private previousBalls = new Map<number, StageBall>();
+	private previousSpinnerAngles: number[] = [];
 	private nextId = 1;
 	private disposed = false;
 	/** 全埋め解除で受け皿が抜け、全穴を一時蓋で塞いでいる。 */
@@ -1236,6 +1238,8 @@ export class StagePhysics {
 		this.accumulator += Math.min(Math.max(dt, 0), 0.1);
 		let steps = 0;
 		while (this.accumulator >= FIXED_STEP && steps < MAX_STEPS_PER_FRAME) {
+			this.previousBalls = new Map(this.balls().map(ball => [ball.id, ball]));
+			this.previousSpinnerAngles = this.spinnerAngles();
 			this.applyHoleAssist(FIXED_STEP);
 			this.world.step(this.events);
 			this.drainImpacts();
@@ -1554,6 +1558,29 @@ export class StagePhysics {
 	}
 
 	/** ステージ定義と同じ順番の風車の角度。 */
+	/** Render one fixed step behind, interpolated at the display's cadence. */
+	renderBalls(): StageBall[] {
+		const alpha = this.accumulator / FIXED_STEP;
+		return this.balls().map(ball => {
+			const previous = this.previousBalls.get(ball.id);
+			if (!previous || ball.stuck || previous.stuck !== ball.stuck || previous.returning !== ball.returning) return ball;
+			return { ...ball,
+				x: previous.x + (ball.x - previous.x) * alpha,
+				y: previous.y + (ball.y - previous.y) * alpha,
+				z: previous.z + (ball.z - previous.z) * alpha
+			};
+		});
+	}
+
+	renderSpinnerAngles(): number[] {
+		const alpha = this.accumulator / FIXED_STEP;
+		return this.spinnerAngles().map((angle, i) => {
+			const previous = this.previousSpinnerAngles[i] ?? angle;
+			const delta = Math.atan2(Math.sin(angle - previous), Math.cos(angle - previous));
+			return previous + delta * alpha;
+		});
+	}
+
 	spinnerAngles(): number[] {
 		return this.spinners.map((body) => {
 			const { y, w } = body.rotation();
