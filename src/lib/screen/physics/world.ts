@@ -24,6 +24,9 @@ import {
  */
 const PREDICTION_DISTANCE = 0.25;
 
+/** 曲面を球の連鎖で作るときの球の間隔（px）。 */
+const CHAIN_STEP = 6;
+
 export type BallState = { id: number; x: number; y: number };
 
 export type BoardWorld = {
@@ -114,6 +117,11 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 
 	// 外周・天井のアーチ・縦レールはすべて同じ壁として扱う
 	for (const line of walls) {
+		if (line.length > 2) {
+			// 曲面（アーチ）は球の連鎖にして、かすめた玉が折れ目に引っかからないようにする
+			addChain(line);
+			continue;
+		}
 		for (let i = 0; i < line.length - 1; i++) addSegment(line[i], line[i + 1]);
 		for (const point of line) addCap(point);
 	}
@@ -162,6 +170,24 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 
 		// 画面右の外から真上に打ち出す（Issue #30 の追加指示）。
 		return addBall(x, y, LAUNCH_DIRECTION.x * speed, LAUNCH_DIRECTION.y * speed);
+	}
+
+	/**
+	 * 折れ線に沿って球を並べ、滑らかな壁にする。
+	 * 直方体の連続だと折れ目（面の向きの変化）が残り、かすめた玉が面から離されやすい。
+	 * 球の間隔を十分細かくすると、玉は曲面に沿って滑る。
+	 */
+	function addChain(points: Vec2[]) {
+		for (let i = 0; i < points.length - 1; i++) {
+			const a = points[i];
+			const b = points[i + 1];
+			const length = Math.hypot(b.x - a.x, b.y - a.y);
+			const steps = Math.max(1, Math.ceil(length / CHAIN_STEP));
+			for (let k = 0; k <= steps; k++) {
+				const s = k / steps;
+				addCap({ x: a.x + (b.x - a.x) * s, y: a.y + (b.y - a.y) * s });
+			}
+		}
 	}
 
 	function step(dt: number) {
