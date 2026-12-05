@@ -55,12 +55,12 @@ export async function verifyBrowser(base, screenToken) {
   await screen.waitForFunction(()=>window.relayEvents.filter(e=>e.type==='throw').length===3);
   const next=await screen.evaluate(()=>window.relayEvents.filter(e=>e.type==='throw').at(-1).data);
   assert.notEqual(next.screenGeneration,shot.screenGeneration);
-  // Match this actual clear's response ID, ignoring earlier replayable likes from the API tests.
-  const escaped=screen.waitForResponse(r=>r.url().endsWith('/api/likes')&&r.request().method()==='POST'&&r.status()===200).then(response=>response.json());
+  // Match this actual clear's operation ID, ignoring earlier replayable API test events.
+  const escaped=screen.waitForRequest(r=>r.url().endsWith('/api/likes')&&r.method()==='POST').then(request=>request.postDataJSON());
   await Promise.all([escaped, screen.evaluate(()=>{const rt=window.__bagatelleScreen.runtime;for(let i=0;i<rt.state().holes;i++)rt.dropIntoHole(i);})]);
   console.log('Browser: waiting for clear');
   const drop=await escaped;
-  await likes.waitForFunction(id=>window.relayEvents.some(e=>e.type==='likes'&&e.data.id===id),drop.id,{polling:100});
+  await likes.waitForFunction(id=>window.relayEvents.some(e=>e.type==='likes'&&e.data.operationId===id),drop.operationId,{polling:100});
   assert.deepEqual(errors,[]);
   console.log('Browser smoke passed: /phone remote fire -> physical marble + ACK, hole clear -> /likes, new-world generation.');
  } catch (error) {
