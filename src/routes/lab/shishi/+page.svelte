@@ -86,10 +86,11 @@
 <div class="page" bind:this={host}>
 	<canvas bind:this={canvas}></canvas>
 	<div class="hud">
-		<div class="title">鹿威し — T 字が玉を左右に交互へ振り分ける</div>
+		<div class="title">鹿威し — 逆 T 字が玉を左右に交互へ振り分ける</div>
 		<div class="hint">
-			「玉を落とす」か Space で、真上から玉を落とします。羽根は −45°〜+45° で
-			ストッパー釘に止まり、1 球ごとに反対側へ倒れて次の玉を反対へ送ります。
+			「玉を落とす」か Space で、羽根の少し横から玉を落とします。動力は
+			ありません。玉の重みで羽根が回り、−45°〜+45° のストッパー釘で止まり、
+			倒れた側に留まるので、次の玉は反対側へ振り分けられます。
 		</div>
 		<div class="buttons">
 			<button onclick={dropBall} disabled={status !== 'ready'}>玉を落とす</button>

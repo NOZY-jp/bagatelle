@@ -28,8 +28,14 @@ const POCKETS = lanePockets(BOARD, archLayout(BOARD));
 
 /** 鹿威しの位置（この盤の真ん中）。 */
 export const SHISHI_DEMO_PIVOT = { x: 0, z: 0.4 };
-/** 玉を落とす位置（鹿威しの真上、盤の奥）。 */
-export const SHISHI_DEMO_DROP = { x: 0, z: -0.6 };
+/**
+ * 玉を落とす位置（鹿威しの少し横、盤の奥）。
+ *
+ * 羽根の V 字のちょうど真上に落とすと、玉が V の底で釣り合って止まる
+ * ことがある。実際の盤でも玉は羽根の中心へ真っ直ぐ落ちてくるわけではない
+ * ので、見本は少し横から落とす。
+ */
+export const SHISHI_DEMO_DROP = { x: 0.08, z: -0.6 };
 
 const { shishi, nails } = shishiOdoshi({
 	id: 'shishi',

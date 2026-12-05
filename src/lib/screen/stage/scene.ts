@@ -599,9 +599,10 @@ export function createStageScene(
 
 	// ---- 鹿威し -------------------------------------------------------------
 	//
-	// パステルカラーのプラスチックの T 字。横棒は玉の高さ、根元の真鍮釘が
-	// 回転軸。物理は `stage/physics.ts` の回転ジョイントが持ち、ここは
-	// `setShishiAngles` で角度を写すだけ。
+	// パステルカラーのプラスチック。上から見て逆 T 字で、板の上に釘と同じ
+	// 高さで立つ。根元の真鍮釘が y 軸まわりの回転軸。物理は
+	// `stage/physics.ts` の回転ジョイントが持ち、ここは `setShishiAngles`
+	// で角度を写すだけ（動力は無い）。
 	const shishiViews = new Map<string, { group: THREE.Group; pivot: THREE.Group }>();
 	for (const part of stage.shishi ?? []) {
 		const body = new THREE.Group();
@@ -621,17 +622,19 @@ export function createStageScene(
 		});
 		disposables.push(plasticMat);
 
-		const barGeo = new RoundedBoxGeometry(part.width, part.barHeight, part.thickness, 3, 0.012);
+		// 横棒（一直線）。
+		const barGeo = new RoundedBoxGeometry(part.width, part.height, part.thickness, 3, 0.012);
 		const bar = new THREE.Mesh(barGeo, plasticMat);
-		bar.position.y = part.height;
+		bar.position.y = part.height / 2;
 		bar.castShadow = true;
 		bar.receiveShadow = true;
 		pivot.add(bar);
 		disposables.push(barGeo);
 
-		const stemGeo = new RoundedBoxGeometry(0.06, part.height, 0.06, 3, 0.014);
+		// 縦棒（0° のとき上向き -z）。横棒とで V 字ポケットを作る。
+		const stemGeo = new RoundedBoxGeometry(part.thickness, part.height, part.stem, 3, 0.012);
 		const stem = new THREE.Mesh(stemGeo, plasticMat);
-		stem.position.y = part.height / 2;
+		stem.position.set(0, part.height / 2, -part.stem / 2);
 		stem.castShadow = true;
 		pivot.add(stem);
 		disposables.push(stemGeo);
@@ -643,15 +646,15 @@ export function createStageScene(
 			metalness: 0.85
 		});
 		disposables.push(axleMat);
-		const axleGeo = new THREE.CylinderGeometry(0.02, 0.02, 0.05, 16);
+		const axleGeo = new THREE.CylinderGeometry(0.02, 0.02, part.height + 0.02, 16);
 		const axle = new THREE.Mesh(axleGeo, axleMat);
-		axle.position.y = 0.025;
+		axle.position.y = (part.height + 0.02) / 2;
 		axle.castShadow = true;
 		body.add(axle);
 		disposables.push(axleGeo);
 		const headGeo = new THREE.SphereGeometry(0.032, 18, 12);
 		const head = new THREE.Mesh(headGeo, axleMat);
-		head.position.y = 0.062;
+		head.position.y = part.height + 0.03;
 		head.castShadow = true;
 		body.add(head);
 		disposables.push(headGeo);
