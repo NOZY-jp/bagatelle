@@ -18,8 +18,6 @@ function distance(a: { x: number; y: number }, b: { x: number; y: number }): num
 /** 玉が詰まっていないかを見るためのしきい値（px/s）。 */
 const STUCK_SPEED = 25;
 
-type Sample = { t: number; x: number; y: number; speed: number };
-
 describe('盤面（Issue #30 の追加指示）', () => {
 	test('玉の半径は 37.4（直径 74.8）で、画面サイズに比例する', () => {
 		const layout = createBoardLayout(WIDTH, HEIGHT);
@@ -135,27 +133,57 @@ describe('盤面（Issue #30 の追加指示）', () => {
 		expect(removed).toBe(true);
 	});
 
-	test('玉は右上のステージ外から打ち出され、盤面へ入る', async () => {
+	test('玉は画面右の外から真上に打ち出され、アーチに沿って盤面へ入る', async () => {
 		const layout = createBoardLayout(WIDTH, HEIGHT);
-		expect(layout.track.start.x).toBeGreaterThan(WIDTH / 2);
+		// 画面（1920）の右外、右の壁（x=1912）の上端（379）より下
+		const track = { x: layout.track.start.x + WIDTH / 2, y: HEIGHT / 2 - layout.track.start.y };
+		expect(track.x).toBeGreaterThan(WIDTH);
+		expect(track.x).toBeGreaterThan(1912);
+		expect(track.y).toBeGreaterThan(379);
+		expect(track.x + layout.ballRadius).toBeGreaterThan(WIDTH);
 
 		const world = await createBoardWorld(layout);
 		const handle = world.launch(0.6, 0, 0);
 		expect(handle).not.toBeNull();
 
-		const samples: Sample[] = [];
-		for (let step = 0; step < 480; step++) {
+		let startY = track.y;
+		let highest = track.y;
+		let lowest = track.y;
+		let entered = false;
+		let pegged = false;
+		let resting = 0;
+		let maxResting = 0;
+		let previous: { x: number; y: number } | null = null;
+
+		for (let step = 0; step < 1200; step++) {
 			world.step(FIXED_DT);
+			world.cull(WIDTH, HEIGHT);
 			const ball = world.balls().find((candidate) => candidate.id === handle?.id);
 			if (!ball) break;
-			samples.push({ t: step * FIXED_DT, x: ball.x, y: ball.y, speed: 0 });
+			const designX = ball.x + WIDTH / 2;
+			const designY = HEIGHT / 2 - ball.y;
+			highest = Math.min(highest, designY);
+			lowest = Math.max(lowest, designY);
+			if (designX < 1900) entered = true;
+			if (designX < 1912 && designY > 363) pegged = true;
+			if (previous) {
+				const speed = Math.hypot(ball.x - previous.x, ball.y - previous.y) / FIXED_DT;
+				if (speed < 25) {
+					resting += FIXED_DT;
+					maxResting = Math.max(maxResting, resting);
+				} else {
+					resting = 0;
+				}
+			}
+			previous = { x: ball.x, y: ball.y };
 		}
 		world.destroy();
 
-		const entered = samples.find((sample) => sample.x < WIDTH / 2 - layout.ballRadius);
-		expect(entered).toBeDefined();
-		expect(entered!.t).toBeGreaterThan(0);
-		// 盤面の内側まで入り、下まで落ちていく
-		expect(Math.min(...samples.map((sample) => sample.y))).toBeLessThan(0);
+		// 真上に上がり、アーチに当たって盤面へ入り、釘の列を抜けて下へ落ちる
+		expect(startY - highest).toBeGreaterThan(150);
+		expect(entered).toBe(true);
+		expect(pegged).toBe(true);
+		expect(maxResting).toBeLessThan(2);
+		expect(lowest).toBeGreaterThan(363);
 	});
 });

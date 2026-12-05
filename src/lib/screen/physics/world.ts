@@ -23,8 +23,9 @@ export type BallState = { id: number; x: number; y: number };
 export type BoardWorld = {
 	spawn(x: number, y: number): BallState | null;
 	/**
-	 * 画面右下のレーンから投球する。power は 0..1、angle は 0 = 真上、正で左向き（ラジアン）。
-	 * randomness は 0..1 で、1 のとき角度 ±14°・強さ ±15% のぶれを加える。
+	 * 画面右の外から真上に投球する。power は 0..1 で速度に線形対応する。
+	 * 向きは config の LAUNCH_DIRECTION（真上）で決まり、angle は使わない（Issue #30 の追加指示）。
+	 * randomness は 0..1 で、1 のとき強さ ±15%・角度 ±14° のぶれを加える。
 	 */
 	launch(power: number, angle: number, randomness?: number): BallState | null;
 	step(dt: number): void;
@@ -128,7 +129,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		const jittered = applyThrowSpread(power, angle, randomness);
 		const speed = layout.launchSpeed * jittered.power;
 
-		// 画面右上の外から、やや下向き・左向きに打ち出す（Issue #30）。
+		// 画面右の外から真上に打ち出す（Issue #30 の追加指示）。
 		return addBall(x, y, LAUNCH_DIRECTION.x * speed, LAUNCH_DIRECTION.y * speed);
 	}
 

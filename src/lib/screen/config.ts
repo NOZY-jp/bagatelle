@@ -124,16 +124,13 @@ const WALLS_DESIGN: [Vec2, Vec2][] = [
 ];
 
 /**
- * 玉を置く点（図面座標）。画面右上の外（x=1945 はステージの右外）。
- * アーチの下・右の壁の上の空きにあり、どちらにも触れない（Issue #30）。
+ * 玉を置く点（図面座標）。画面右の外（x=1975 はステージの右外 1920 より右）、右の壁の上端 (379) より下。
+ * 真上に打ち上げた玉がアーチの下面に当たり、右上の入口から盤面へ入る位置（Issue #30 の追加指示）。
  */
-const TRACK_DESIGN: Vec2 = { x: 1945, y: 232 };
+const TRACK_DESIGN: Vec2 = { x: 1975, y: 470 };
 
-/** 打ち出す向き（ワールド座標、y 上向き）。左へ 14° 下向き（Issue #30）。 */
-export const LAUNCH_DIRECTION = {
-	x: -Math.cos((14 * Math.PI) / 180),
-	y: -Math.sin((14 * Math.PI) / 180)
-};
+/** 打ち出す向き（ワールド座標、y 上向き）。真上（Issue #30 の追加指示）。 */
+export const LAUNCH_DIRECTION = { x: 0, y: 1 };
 
 /** 3 次ベジェを等間隔の点列にする。 */
 function sampleCubics(cubics: Cubic[], stepsPerCurve = 12): Vec2[] {
