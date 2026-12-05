@@ -15,6 +15,7 @@ import {
 	type HoleSpec,
 	type NailSpec,
 	type PocketSpec,
+	type ShishiSpec,
 	type StageDefinition,
 	type Vec2
 } from './types';
@@ -189,6 +190,71 @@ export function diagonalRow(options: {
 	return nails;
 }
 
+/** 鹿威しの羽根の色（パステルのプラスチック）。 */
+export const SHISHI_TINTS = ['#f08fab', '#8cc9ec', '#9fdcb4', '#f3d383', '#bda8e8'] as const;
+
+/**
+ * 鹿威しを置く。逆 T 字の羽根と、回転を止める 2 本のストッパー釘を
+ * セットで返す。
+ *
+ * 羽根は xz 平面（上から見た形）の逆 T 字。根元（`x`, `z`）の釘を
+ * y 軸まわりの回転軸にして、−45°〜+45° で回る。ストッパー釘は横棒の
+ * 端が ±45° で**実際に当たる**位置に置く（端の面と釘の表面が接する距離。
+ * ここを離すと羽根は釘に当たらず、ジョイントのリミットまで回ってしまう）。
+ *
+ * 戻り値はそのまま `shishi: [part]` と `nails: [...nails]` に入れる。
+ */
+export function shishiOdoshi(options: {
+	id: string;
+	x: number;
+	z: number;
+	tint?: string;
+	width?: number;
+	stem?: number;
+	height?: number;
+	limitDeg?: number;
+}): { shishi: ShishiSpec; nails: NailSpec[] } {
+	const width = options.width ?? 0.6;
+	const stem = options.stem ?? 0.32;
+	const limitDeg = options.limitDeg ?? 45;
+	const thickness = 0.05;
+	// 高さは釘（0.2）と同じくらい。
+	const height = options.height ?? 0.2;
+	const half = width / 2;
+	const limit = (limitDeg * Math.PI) / 180;
+	// ストッパー釘は、羽根が ±45° に達したときの**横棒の先の角**が
+	// ちょうど触れる位置に置く。端の面の中心で狙うと、角が先に当たって
+	// 40° ほどで止まる（実測）。角の位置をそのまま使えば 45° で止まる。
+	const cornerRadius = Math.hypot(half, thickness / 2);
+	const outward = (cornerRadius + NAIL_RADIUS - 0.001) / cornerRadius;
+	// 回転方向の**先の角**が ±limit で釘に当たる。角は横棒の端の角なので、
+	// 端の中心で狙うと 5° ほど手前で止まる（実測）。
+	const rot = (x: number, z: number, deg: number) => {
+		const t = (deg * Math.PI) / 180;
+		return { x: x * Math.cos(t) + z * Math.sin(t), z: -x * Math.sin(t) + z * Math.cos(t) };
+	};
+	const left = rot(-half, thickness / 2, limitDeg);
+	const right = rot(half, thickness / 2, -limitDeg);
+	return {
+		shishi: {
+			id: options.id,
+			x: options.x,
+			z: options.z,
+			width,
+			stem,
+			thickness,
+			height,
+			limitDeg,
+			tint: options.tint ?? SHISHI_TINTS[0]
+		},
+		nails: [
+			// +45° で横棒の左下の角が当たる位置と、−45° で右下の角が当たる位置。
+			{ x: options.x + left.x * outward, z: options.z + left.z * outward, id: `${options.id}-stop-left` },
+			{ x: options.x + right.x * outward, z: options.z + right.z * outward, id: `${options.id}-stop-right` }
+		]
+	};
+}
+
 /** 穴の口を挟む 2 本の釘（ゲート）。 */
 export function gatePair(options: {
 	idPrefix: string;
@@ -327,7 +393,8 @@ export function defineStage(stage: StageDefinition): StageDefinition {
 		},
 		nails: stage.nails.map((nail, index) => ({ ...nail, id: nail.id ?? `nail-${index}` })),
 		bumpers: stage.bumpers.map((bumper) => ({ ...bumper, points: bumper.points.map((p) => ({ ...p })) })),
-		guides: stage.guides ?? []
+		guides: stage.guides ?? [],
+		shishi: stage.shishi ?? []
 	};
 
 	// 右のレーンと曲げ木アーチに掛かる釘は落とす。玉の通り道なので、
