@@ -2,7 +2,7 @@ import { archClearance, archLayout, archOuterEdge, laneCoverEdge } from '../stag
 import { BALL_DIAMETER, defineStage, pocketRow, screenBoard, staggerGrid } from './parts';
 import { BALL_RADIUS, NAIL_RADIUS, type HoleSpec, type NailSpec } from './types';
 
-const board = screenBoard({ launchSpeed: { min: 4.04, max: 5.9 } });
+const board = screenBoard();
 const arch = archLayout(board);
 const pocketSpan = board.pocketSpan!;
 const centre = (pocketSpan.from + pocketSpan.to) / 2;

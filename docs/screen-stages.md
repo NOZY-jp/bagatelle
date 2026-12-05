@@ -59,7 +59,7 @@ src/lib/screen/
 | `wallThickness: 0.16` / `wallHeight: 0.34` | 枠板 |
 | `slopeDeg: 16` | 台の傾き（物理では重力の向き） |
 | `launch: { x: 1.52, z: -2.28 }` | 発射位置（レーンの中） |
-| `launchSpeed: { min: 2.6, max: 6.6 }` | 発射の強さの範囲。アーチを回るには 3.6 m/s 以上要る |
+| `launchSpeed: { min: 4.3, max: 6.6 }` | スマホの最弱打でもレーンを抜け、最強打でもアーチに押し付き続けない共通速度範囲。power は速度の二乗へ補間する |
 
 `screenBoard()` は `lanePockets()` で `pocketSpan` も決める。右のレーンと
 下部ポケットの取り合い（レーンの仕切りより左でポケットを終わらせる）は
@@ -172,13 +172,20 @@ bun run scripts/sweep-stage.ts staggered-holes 200 --filled
 | 穴を挟む 2 本 | `gatePair` | 穴の口に的を作る |
 | 輪ゴム 2 ピン | `bumper2` | 平たいバー。玉を弾き返す |
 | 輪ゴム 3 ピン | `bumper3` | 三角のバンパー |
+| 吊りリング | `hangingRing` | 釘から糸で吊るし、玉が当たると振り子のように揺れる |
 | 穴 | `holes` に直接 | 盤面途中の目標。玉が上半分を出してハマる |
 | ガイド木片 | `guides` に直接 | 板に立てた帯で玉を導く |
 | 下部ポケット | `pocketRow` | 数字が当たり、なしはハズレ |
 
-余白のための `Zone`（`holeZone` / `guideZone` / `bumperZone` / `circleZone` /
-`segmentZone`）を `keepClear` に渡すと、釘が穴・ガイド・輪ゴムを貫かない。
-釘と穴のあいだは、玉が通れる幅（中心距離 0.193 以上）を空ける。
+余白のための `Zone`（`holeZone` / `guideZone` / `bumperZone` / `hangingRingZone` /
+`circleZone` / `segmentZone`）を `keepClear` に渡すと、釘が穴・ガイド・輪ゴム・
+吊りリングの可動域を貫かない。釘と穴のあいだは、玉が通れる幅（中心距離 0.193 以上）を空ける。
+
+吊りリングは `hangingRings: [hangingRing({ id: 'ring', x: 0, z: -0.6, radius: 0.22 })]`
+のように置く。`x` / `z` は支点となる真鍮釘の位置で、リングは傾斜重力で下流（`+z`）へ垂れ下がる。
+`radius`（外半径、既定 `0.21`・外径 `0.42` > 玉径 `0.16`）、`thickness`（厚み、既定 `0.16`）、
+`stringLength`（糸の長さ、既定 `0.28`）、`material`（`'wood' | 'brass' | 'resin'`）、
+`damping`、`mass` などを調整でき、`/lab/ring` でサイズ・素材・糸長を変えながら挙動を確認できる。
 
 ## レーンとアーチの余白（`stage/arch.ts`）
 
