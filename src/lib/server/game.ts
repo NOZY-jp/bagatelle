@@ -9,11 +9,12 @@
  *
  * 時刻は引数で受け取る（テストで 10 秒の失効と 60 秒の TTL を通すため）。
  */
-import { BOARD } from '../board/data';
-import { payoutFor, payoutSpeech, type PayoutPocket } from '../board/payout';
+import { BOARD, HOT_POCKET_ORDER } from '../board/data';
+import { HOT_PAYOUT, payoutSpeech } from '../board/payout';
 import {
 	addPendingPayoutOnce,
 	addPendingRefund,
+	claimBallForThrow,
 	recentFor,
 	recordOutcome,
 	resetBallStore,
@@ -70,26 +71,38 @@ export type CaptureInput = {
 	hot?: unknown;
 };
 
+/** 捕捉を受け付けなかった理由（`/api/capture` のステータスに使う）。 */
+export type CaptureCode = 'invalid' | 'unknown-throw' | 'unknown-pocket' | 'ball-mismatch';
+
 export type CaptureOutcome = {
 	ok: boolean;
 	added: number;
 	duplicate: boolean;
 	playerId: string | null;
+	/** 受け付けなかったときの理由。 */
+	code?: CaptureCode;
 };
 
 /**
- * 穴 ID と当たり穴かどうかから払い出しを決める（§3.2・§9.3）。
- * 知らない穴は 0（玉を増やさない）。
+ * 穴 ID と「当たり穴か」から払い出しを決める（§3.2・§9.3）。知らない穴は `null`。
+ *
+ * **当たり穴の状態（どの穴が 6 秒間 +2 か）は画面のタイマーが正本**で、サーバーは持たない
+ * （設計 §3.3）。サーバーは `hot` を信頼したうえで、穴の種類による**上限だけ**を掛ける:
+ * 当たり穴になれるのは中穴（`HOT_POCKET_ORDER`）だけで、額は「その穴の基礎 + 1」を上限にする
+ * （中穴の +1 → +2）。底穴・増玉穴・チューリップに `hot: true` が付いても基礎額のまま。
  */
-export function payoutForPocket(pocketId: string, hot: boolean): number {
+export function payoutForPocket(pocketId: string, hot: boolean): number | null {
 	const element = BOARD.elements.find(
 		(candidate) =>
 			candidate.id === pocketId && (candidate.kind === 'pocket' || candidate.kind === 'tulip')
 	);
-	if (!element) return 0;
+	if (!element) return null;
 
-	const pocket: PayoutPocket = { id: element.id, payout: element.payout ?? 0 };
-	return Math.max(0, Math.trunc(payoutFor(pocket, hot ? element.id : null)));
+	const base = Math.max(0, Math.trunc(element.payout ?? 0));
+	if (!hot) return base;
+	if (!HOT_POCKET_ORDER.includes(element.id)) return base;
+
+	return Math.min(HOT_PAYOUT, base + 1);
 }
 
 /**
@@ -202,35 +215,56 @@ export function resetPlayer(jar: PlayerCookieJar, now = Date.now()): ResetOutcom
 
 /**
  * 捕捉（払い出し）。投球 ID からプレイヤーを引き、穴の払い出しを保留に足す。
- * 宛先はサーバーが持つ投球の記録だけで決める（本文の `playerId` は照合にだけ使う）。
- * 同じ捕捉の再送は加算しない（`ballStore` の冪等キー）。
+ *
+ * 宛先はサーバーが持つ投球の記録だけで決める（本文の `playerId` は使わない）。
+ * 検証するのは形だけ:
+ *   - `throwId` が受付済みの投球（記録が 60 秒以内）であること。無ければ 409。
+ *   - `ballId` がその投球の玉であること（1 投球 1 玉。別の `ballId` は 409）。
+ *   - `pocketId` が盤面の穴であること。知らない穴は 400。
+ *
+ * **信頼境界**: `/api/capture` は会場の画面（信頼できる 1 台）だけが呼ぶ。電話は投球だけを送る。
+ * 当たり穴の状態（`hot`）は画面のタイマーが正本（§3.3）なので、`hot` は画面の申告を信頼する。
+ * サーバー側では「中穴だけが当たり穴になれる」上限で抑える。将来サーバー権威にするときは、
+ * `hot` の状態をサーバーへ移し、ここで照合する。
  */
 export function acceptCapture(input: CaptureInput, now = Date.now()): CaptureOutcome {
 	const throwId = typeof input.throwId === 'string' ? input.throwId.trim() : '';
 	const pocketId = typeof input.pocketId === 'string' ? input.pocketId.trim() : '';
 	const ballId = Number(input.ballId);
 
-	if (!THROW_ID_PATTERN.test(throwId) || !pocketId) {
-		return { ok: false, added: 0, duplicate: false, playerId: null };
-	}
-	if (!Number.isFinite(ballId) || ballId < 0) {
-		return { ok: false, added: 0, duplicate: false, playerId: null };
+	const id = Math.trunc(ballId);
+
+	if (!THROW_ID_PATTERN.test(throwId) || !pocketId || !Number.isFinite(ballId) || id < 0) {
+		return { ok: false, added: 0, duplicate: false, playerId: null, code: 'invalid' };
 	}
 
 	const record = getThrow(throwId, now);
 	if (!record?.playerId) {
 		// 投球の記録が無い（60 秒より前の投球）。宛先が決まらないので加算しない。
-		return { ok: false, added: 0, duplicate: false, playerId: null };
+		return { ok: false, added: 0, duplicate: false, playerId: null, code: 'unknown-throw' };
 	}
-	// 本文の `playerId` は画面の自己申告。食い違っても記録（受付時の ID）を正とする。
 
 	const payout = payoutForPocket(pocketId, input.hot === true);
-	const applied = addPendingPayoutOnce(record.playerId, throwId, Math.trunc(ballId), payout, now);
+	if (payout === null) {
+		return { ok: false, added: 0, duplicate: false, playerId: record.playerId, code: 'unknown-pocket' };
+	}
+
+	// 1 投球 1 玉。同じ投球に別の玉 ID が来たら、その玉は払い出し済みとして扱う。
+	if (claimBallForThrow(record.playerId, throwId, id, now) === 'mismatch') {
+		return { ok: false, added: 0, duplicate: true, playerId: record.playerId, code: 'ball-mismatch' };
+	}
+
+	const applied = addPendingPayoutOnce(record.playerId, throwId, id, payout, now);
 
 	if (applied.added > 0) recordOutcome(record.playerId, throwId, `+${payoutSpeech(applied.added)}`, now);
 	else if (!applied.duplicate) recordOutcome(record.playerId, throwId, payoutSpeech(0), now);
 
-	return { ok: true, added: applied.added, duplicate: applied.duplicate, playerId: record.playerId };
+	return {
+		ok: true,
+		added: applied.added,
+		duplicate: applied.duplicate,
+		playerId: record.playerId
+	};
 }
 
 /**

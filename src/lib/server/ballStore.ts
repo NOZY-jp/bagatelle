@@ -48,6 +48,7 @@ export type RecentOutcome = {
 
 const pending = new Map<string, PendingBalls>();
 const idempotency = new Map<string, number>();
+const ballClaims = new Map<string, { ballId: number; at: number }>();
 const recent = new Map<string, RecentOutcome[]>();
 
 /**
@@ -86,9 +87,46 @@ function pruneIdempotency(now: number): void {
 }
 
 /**
+ * 1 つの投球の玉は 1 つ。同じ投球に別の `ballId` が来たら受け付けない。
+ *
+ * 画面の玉 ID は画面（プロセス）ごとの連番なので、投球 ID と組にしてはじめて一意になる。
+ * 戻り値が `'mismatch'` のときは、その投球の玉はすでに別の ID で払い出し済み。
+ */
+export function claimBallForThrow(
+	playerId: string,
+	throwId: string,
+	ballId: number,
+	now = Date.now()
+): 'ok' | 'mismatch' {
+	pruneBallClaims(now);
+	const key = `ball|${playerId}|${throwId}`;
+	const claim = ballClaims.get(key);
+
+	if (!claim) {
+		ballClaims.set(key, { ballId, at: now });
+		pruneBallClaims(now);
+		return 'ok';
+	}
+
+	// 挿入順を「最後に触った順」に更新する。
+	ballClaims.delete(key);
+	ballClaims.set(key, { ballId: claim.ballId, at: now });
+	return claim.ballId === ballId ? 'ok' : 'mismatch';
+}
+
+function pruneBallClaims(now: number): void {
+	for (const [key, claim] of ballClaims) {
+		if (ballClaims.size <= MAX_IDEMPOTENCY_KEYS && now - claim.at < IDEMPOTENCY_TTL_MS) continue;
+		ballClaims.delete(key);
+	}
+}
+
+/**
  * 捕捉の払い出しを、同じ玉で 1 回だけ保留に足す（冪等）。
- * 同じ `playerId`＋`throwId`＋`ballId` の再送は、穴 ID が違っても 0 を返す。
- * 払い出しの額は最初に受理したときの `payout`（呼び出し側が穴から計算した値）で決まる。
+ *
+ * **0 球の捕捉も必ずキーに記録する**（先に `seen` を通す）。底穴（0球）で先に受理した玉を、
+ * あとから中穴として送り直しても加算しない。払い出しの額は最初に受理したときの `payout`
+ * （呼び出し側が穴から計算した値）で決まる。
  */
 export function addPendingPayoutOnce(
 	playerId: string,
@@ -97,12 +135,14 @@ export function addPendingPayoutOnce(
 	payout: number,
 	now = Date.now()
 ): { added: number; duplicate: boolean } {
-	if (payout <= 0) return { added: 0, duplicate: false };
-	if (seen(captureKey(playerId, throwId, ballId), now)) {
-		return { added: 0, duplicate: true };
-	}
-	addPending(playerId, { gain: payout, refund: 0 }, now);
-	return { added: payout, duplicate: false };
+	const duplicate = seen(captureKey(playerId, throwId, ballId), now);
+	if (duplicate) return { added: 0, duplicate: true };
+
+	const gain = Math.max(0, Math.trunc(payout));
+	if (gain === 0) return { added: 0, duplicate: false };
+
+	addPending(playerId, { gain, refund: 0 }, now);
+	return { added: gain, duplicate: false };
 }
 
 /** 失効の返却を保留に足す。同じ投球の返却は 1 回だけ。 */
@@ -186,5 +226,6 @@ export function recentFor(playerId: string, now = Date.now()): RecentOutcome[] {
 export function resetBallStore(): void {
 	pending.clear();
 	idempotency.clear();
+	ballClaims.clear();
 	recent.clear();
 }

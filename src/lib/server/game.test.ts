@@ -203,21 +203,95 @@ describe('捕捉と払い出し（§9.3）', () => {
 		expect(pollPlayer(jar, at(3000)).balls).toBe(11);
 	});
 
-	test('当たり穴は +2、底穴は 0、知らない穴は 0', () => {
+	test('当たり穴は中穴だけで +2、それ以外は基礎額のまま（知らない穴は null）', () => {
 		expect(payoutForPocket('pocket-mid-1', false)).toBe(1);
 		expect(payoutForPocket('pocket-mid-1', true)).toBe(2);
 		expect(payoutForPocket('pocket-bonus-left', false)).toBe(2);
-		expect(payoutForPocket('pocket-bottom-1', false)).toBe(0);
-		expect(payoutForPocket('tulip-center', false)).toBe(3);
-		expect(payoutForPocket('pocket-does-not-exist', false)).toBe(0);
+		// hot が付いても中穴以外は基礎額（上限は「基礎 + 1」かつ HOT_PAYOUT まで）
+		expect(payoutForPocket('pocket-bonus-left', true)).toBe(2);
+		expect(payoutForPocket('pocket-bottom-center', true)).toBe(1);
+		expect(payoutForPocket('pocket-bottom-1', true)).toBe(0);
+		expect(payoutForPocket('tulip-center', true)).toBe(3);
+		expect(payoutForPocket('pocket-does-not-exist', false)).toBeNull();
 	});
 
-	test('玉数の分からない捕捉は加算しない（pending を汚さない）', () => {
+	test('0球の捕捉も記録する（底穴→中穴の順に同じ玉を送っても増えない）', () => {
+		requestThrow(jar, { throwId: newThrowId(30), power: 0.5 }, at(0));
+		const throwId = newThrowId(30);
+
+		const bottom = acceptCapture({ throwId, ballId: 4, pocketId: 'pocket-bottom-1', hot: false }, at(1000));
+		const mid = acceptCapture({ throwId, ballId: 4, pocketId: 'pocket-mid-1', hot: true }, at(1100));
+
+		expect(bottom.ok).toBe(true);
+		expect(bottom.added).toBe(0);
+		expect(bottom.duplicate).toBe(false);
+		expect(mid.ok).toBe(true);
+		expect(mid.added).toBe(0);
+		expect(mid.duplicate).toBe(true);
+		// 0球で受理した玉は、あとから中穴として送り直しても玉にならない
+		expect(pollPlayer(jar, at(2000)).balls).toBe(9);
+	});
+
+	test('中穴→底穴の順でも払い出しは 1 球だけ', () => {
+		requestThrow(jar, { throwId: newThrowId(31), power: 0.5 }, at(0));
+		const throwId = newThrowId(31);
+
+		expect(acceptCapture({ throwId, ballId: 5, pocketId: 'pocket-mid-1', hot: false }, at(1000)).added).toBe(1);
+		const second = acceptCapture({ throwId, ballId: 5, pocketId: 'pocket-bottom-1', hot: false }, at(1100));
+		expect(second.added).toBe(0);
+		expect(second.duplicate).toBe(true);
+		expect(pollPlayer(jar, at(2000)).balls).toBe(10);
+	});
+
+	test('同じ投球に別の玉 ID を送ると拒否する（1 投球 1 玉）', () => {
+		requestThrow(jar, { throwId: newThrowId(32), power: 0.5 }, at(0));
+		const throwId = newThrowId(32);
+
+		expect(acceptCapture({ throwId, ballId: 10, pocketId: 'pocket-mid-1', hot: false }, at(1000)).added).toBe(1);
+		const other = acceptCapture({ throwId, ballId: 11, pocketId: 'pocket-mid-1', hot: false }, at(1100));
+
+		expect(other.ok).toBe(false);
+		expect(other.code).toBe('ball-mismatch');
+		expect(other.added).toBe(0);
+		expect(pollPlayer(jar, at(2000)).balls).toBe(10);
+	});
+
+	test('知らない穴は受け付けない（玉を増やさない）', () => {
+		requestThrow(jar, { throwId: newThrowId(33), power: 0.5 }, at(0));
+		const capture = acceptCapture(
+			{ throwId: newThrowId(33), ballId: 20, pocketId: 'pocket-does-not-exist', hot: true },
+			at(1000)
+		);
+
+		expect(capture.ok).toBe(false);
+		expect(capture.code).toBe('unknown-pocket');
+		expect(capture.added).toBe(0);
+		expect(pollPlayer(jar, at(2000)).balls).toBe(9);
+	});
+
+	test('中穴以外に hot を付けても基礎額のまま（増玉穴 +2・底穴 0）', () => {
+		requestThrow(jar, { throwId: newThrowId(34), power: 0.5 }, at(0));
+		requestThrow(jar, { throwId: newThrowId(35), power: 0.5 }, at(1));
+
+		expect(
+			acceptCapture({ throwId: newThrowId(34), ballId: 30, pocketId: 'pocket-bonus-left', hot: true }, at(1000))
+				.added
+		).toBe(2);
+		expect(
+			acceptCapture({ throwId: newThrowId(35), ballId: 31, pocketId: 'pocket-bottom-2', hot: true }, at(1000))
+				.added
+		).toBe(0);
+		// 8 - 0 + 2
+		expect(pollPlayer(jar, at(2000)).balls).toBe(10);
+	});
+
+	test('投球の記録が無い捕捉は加算しない（pending を汚さない）', () => {
 		const capture = acceptCapture(
 			{ throwId: newThrowId(23), ballId: 1, pocketId: 'pocket-mid-1', hot: false },
 			at(0)
 		);
 		expect(capture.ok).toBe(false);
+		expect(capture.code).toBe('unknown-throw');
 		expect(capture.added).toBe(0);
 		expect(pollPlayer(jar, at(1000)).balls).toBe(10);
 	});
