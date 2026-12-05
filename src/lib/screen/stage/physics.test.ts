@@ -1,9 +1,33 @@
 import { describe, expect, test } from 'bun:test';
-import { STAGES } from '../stages';
+import { STAGES, stageById } from '../stages';
 import { BALL_RADIUS, BOARD_THICKNESS, type StageDefinition } from '../stages/types';
 import { STUCK_CENTER_Y, StagePhysics } from './physics';
 
 const STEP = 1 / 60;
+
+test.each(['funnel-nails', 'gate-corridor'])('%s は発射台から全穴を狙え、外れ玉は底まで抜ける', async (id) => {
+	const stage = stageById(id);
+	expect(stage).toBeDefined();
+	const hits = Array<number>(stage!.holes.length).fill(0);
+	let pockets = 0;
+	for (let percent = 10; percent <= 100; percent++) {
+		let settled = false;
+		const physics = await StagePhysics.create({
+			stage: stage!,
+			onCapture: (_, hole) => { hits[hole]++; settled = true; },
+			onPocket: () => { pockets++; settled = true; }
+		});
+		try {
+			physics.launch(percent / 100);
+			for (let frame = 0; frame < 600 && !settled; frame++) physics.step(STEP);
+			expect(settled, `power=${percent}%`).toBe(true);
+		} finally {
+			physics.dispose();
+		}
+	}
+	expect(hits.every((count) => count > 0), `穴別捕獲数 ${hits}`).toBe(true);
+	expect(pockets).toBeGreaterThan(0);
+});
 
 /** 玉を落として、止まるまで回す。 */
 async function run(stage: StageDefinition, seconds: number, action: (physics: StagePhysics) => void) {

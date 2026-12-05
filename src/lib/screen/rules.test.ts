@@ -17,6 +17,21 @@ import { STAGES, DEFAULT_STAGE_ID, nextStage, stageById } from './stages';
 import { BALL_RADIUS, NAIL_RADIUS } from './stages/types';
 
 describe('ステージ定義', () => {
+	test.each([
+		{ id: 'funnel-nails', name: 'じょうごの釘盤', holes: 4, stock: 7, payouts: [0, 1, 0, 2, 0, 1, 0] },
+		{ id: 'gate-corridor', name: '命釘の回廊', holes: 5, stock: 8, payouts: [1, 0, 0, 2, 0, 0, 1] }
+	])('$name は釘と穴だけで遊べる', ({ id, name, holes, stock, payouts }) => {
+		const stage = stageById(id);
+		expect(stage).toBeDefined();
+		expect(stage!.name).toBe(name);
+		expect(stage!.holes).toHaveLength(holes);
+		expect(stage!.rules.initialBalls).toBe(stock);
+		expect(stage!.pockets.map((pocket) => pocket.payout)).toEqual(payouts);
+		expect(stage!.nails.length).toBeGreaterThan(0);
+		expect(stage!.bumpers).toEqual([]);
+		expect(stage!.guides).toEqual([]);
+	});
+
 	test('2 つの性格の違うステージが登録されている', () => {
 		expect(STAGES.length).toBeGreaterThanOrEqual(2);
 		const ids = STAGES.map((stage) => stage.id);
