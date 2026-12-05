@@ -48,14 +48,14 @@
 
 <div class="page">
 	<header>
-		<p class="eyebrow">DEBUG — MARBLES 36</p>
-		<h1>ビー玉 36 種類</h1>
+		<p class="eyebrow">LAB — MARBLES 42</p>
+		<h1>ビー玉 42 種類</h1>
 		<p class="lede">
-			6 行がガラスの地の色、6 列が中の模様の色です。玉はドラッグでそのまま動かせます（R で元の並び）。
+			7 列がガラスの地の色、6 行が中の模様の色です。`/lab/tray` と同じビー玉で、玉はドラッグでそのまま動かせます（R で元の並び）。
 		</p>
 		<div class="legend">
 			<div>
-				<span class="label">地の色（行）</span>
+				<span class="label">地の色（列）</span>
 				<ul>
 					{#each MARBLE_BASE_COLORS as base, row (base.id)}
 						<li><i style="background: {base.attenuation}"></i>{row + 1} {base.name}</li>
@@ -63,7 +63,7 @@
 				</ul>
 			</div>
 			<div>
-				<span class="label">模様の色（列）</span>
+				<span class="label">模様の色（行）</span>
 				<ul>
 					{#each MARBLE_PATTERN_COLORS as pattern, col (pattern.id)}
 						<li>

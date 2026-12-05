@@ -1,38 +1,32 @@
 /**
- * ビー玉 36 種類のデバッグ一覧（Issue #42）。
+ * ビー玉 42 種類の一覧（Issue #42）。
  *
- * 6 行 = ガラスの地の色、6 列 = 中の模様の色。並んだ玉はドラッグで
- * そのまま動かせる（`/lab/tray` のドラッグ投げと同じ、板の平面に沿って
- * 掴んだ位置を保つ方式）。物理は載せず、色を見比べるための画面。
+ * 見た目は `/lab/tray` のビー玉に準拠する。新しいシェーダーは作らず、
+ * 同じ `createMarble` と質感テクスチャをそのまま使う。7 列 = ガラスの地の
+ * 色、6 行 = 中の模様の色。玉はドラッグでそのまま動かせる
+ * （`/lab/tray` のドラッグ投げと同じ、盤の平面へ投影して掴んだ位置を保つ方式）。
  */
 import * as THREE from 'three';
-import { MarbleKit } from '../corinth/glass';
-import {
-	MARBLE_BASE_COLORS,
-	MARBLE_VARIANT_COUNT,
-	marbleVariant
-} from '../../screen/marble-variants';
+import { createMarble, type Marble } from '../marble/marble';
+import { makeGlassWearTextures } from '../marble/textures';
+import { MARBLE_BASE_COLORS, MARBLE_VARIANT_COUNT, marbleVariant } from '../../screen/marble-variants';
 
-/** 一覧では小さすぎるので、玉を 3 倍で見せる。 */
-export const GALLERY_SCALE = 3;
-/** 並べる間隔。 */
-const SPACING = 0.86;
-/** 玉の中心の高さ（スケール後の半径）。 */
-const BALL_Y = 0.08 * GALLERY_SCALE;
+/** 一覧の玉の半径。 */
+const RADIUS = 0.34;
+const SPACING = 0.84;
+const TABLE_TOP = 0;
+const BALL_Y = TABLE_TOP + RADIUS;
 
 export type MarbleGallery = {
-	/** 元の並びに戻す。 */
 	reset: () => void;
 	dispose: () => void;
-	/** デバッグ表示用の状態。 */
-	stats: () => { marbles: number; sceneChildren: number; camera: string; drawn: number };
 };
 
 export function createMarbleGallery(host: HTMLElement): MarbleGallery {
 	const renderer = new THREE.WebGLRenderer({ antialias: true });
 	renderer.outputColorSpace = THREE.SRGBColorSpace;
 	renderer.toneMapping = THREE.ACESFilmicToneMapping;
-	renderer.toneMappingExposure = 1.05;
+	renderer.toneMappingExposure = 1.04;
 	renderer.shadowMap.enabled = true;
 	renderer.shadowMap.type = THREE.PCFShadowMap;
 	renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
@@ -43,17 +37,16 @@ export function createMarbleGallery(host: HTMLElement): MarbleGallery {
 	renderer.domElement.style.touchAction = 'none';
 
 	const scene = new THREE.Scene();
-	scene.background = new THREE.Color('#e9dfcd');
-
+	scene.background = new THREE.Color('#e6dfd3');
 	const env = makeStudioEnvironment(renderer);
 	scene.environment = env.texture;
 
-	const camera = new THREE.PerspectiveCamera(38, 1, 0.05, 80);
-	camera.position.set(0, 7.0, 7.8);
-	camera.lookAt(0, 0, 0.1);
+	const camera = new THREE.PerspectiveCamera(36, 1, 0.05, 80);
+	camera.position.set(0, 9.6, 10.6);
+	camera.lookAt(0, 0, 0.25);
 
 	scene.add(new THREE.HemisphereLight('#fffaf0', '#c6b9a6', 0.45));
-	const key = new THREE.DirectionalLight('#fff5e4', 1.9);
+	const key = new THREE.DirectionalLight('#fff5e4', 2.05);
 	key.position.set(-4.2, 8.4, 5.2);
 	key.castShadow = true;
 	key.shadow.mapSize.set(2048, 2048);
@@ -65,37 +58,46 @@ export function createMarbleGallery(host: HTMLElement): MarbleGallery {
 	key.shadow.normalBias = 0.012;
 	key.shadow.radius = 3.2;
 	scene.add(key);
-	const rim = new THREE.DirectionalLight('#ffe6c6', 0.5);
+	const rim = new THREE.DirectionalLight('#ffe4c2', 0.48);
 	rim.position.set(4.2, 3.4, -4.6);
 	scene.add(rim);
 
-	// 玉を置く板。
 	const floorGeo = new THREE.PlaneGeometry(80, 80);
-	const floorMat = new THREE.MeshStandardMaterial({ color: '#e9dfcd', roughness: 0.92, metalness: 0 });
+	const floorMat = new THREE.MeshStandardMaterial({ color: '#e9dfcd', roughness: 0.94, metalness: 0 });
 	const floor = new THREE.Mesh(floorGeo, floorMat);
 	floor.rotation.x = -Math.PI / 2;
+	floor.position.y = TABLE_TOP;
 	floor.receiveShadow = true;
 	scene.add(floor);
 
-	const kit = new MarbleKit();
-	const marbles: Array<{ group: THREE.Group; glass: THREE.Mesh; home: THREE.Vector3 }> = [];
+	const wear = makeGlassWearTextures(1024);
+	const marbles: Array<{ marble: Marble; home: THREE.Vector3 }> = [];
 
 	for (let index = 0; index < MARBLE_VARIANT_COUNT; index++) {
-		const marble = kit.create(index);
-		marble.glass.castShadow = true;
-		marble.group.scale.setScalar(GALLERY_SCALE);
-		// MarbleKit は置く側が visible を立てる前提（既定は false）。
-		marble.group.visible = true;
-		const row = Math.floor(index / MARBLE_BASE_COLORS.length);
+		const variant = marbleVariant(index);
 		const col = index % MARBLE_BASE_COLORS.length;
-		const home = new THREE.Vector3((col - 2.5) * SPACING, BALL_Y, (row - 2.5) * SPACING);
+		const row = Math.floor(index / MARBLE_BASE_COLORS.length);
+		const home = new THREE.Vector3((col - (MARBLE_BASE_COLORS.length - 1) / 2) * SPACING, BALL_Y, (row - 2.5) * SPACING);
+		const marble = createMarble(
+			{
+				radius: RADIUS,
+				x: home.x,
+				z: home.z,
+				ribbonA: variant.pattern.a,
+				ribbonB: variant.pattern.b,
+				attenuation: variant.base.attenuation,
+				seed: variant.seed,
+				tilt: variant.seed * 0.9
+			},
+			TABLE_TOP,
+			wear
+		);
 		marble.group.position.copy(home);
-		marble.group.userData.variant = marbleVariant(index);
 		scene.add(marble.group);
-		marbles.push({ group: marble.group, glass: marble.glass, home });
+		marbles.push({ marble, home });
 	}
 
-	const glassMeshes = marbles.map((marble) => marble.glass);
+	const glassMeshes = marbles.map((entry) => entry.marble.glass);
 
 	// ---- ドラッグ（`/lab/tray` と同じ方式） ---------------------------------
 	const raycaster = new THREE.Raycaster();
@@ -117,20 +119,20 @@ export function createMarbleGallery(host: HTMLElement): MarbleGallery {
 		const hits = raycaster.intersectObjects(glassMeshes, false);
 		if (hits.length === 0) return;
 		const mesh = hits[0].object as THREE.Mesh;
-		const owner = marbles.find((marble) => marble.glass === mesh);
+		const owner = marbles.find((entry) => entry.marble.glass === mesh);
 		if (!owner) return;
 		if (!raycaster.ray.intersectPlane(dragPlane, hitPoint)) return;
-		grabbed = owner.group;
-		grabOffset.x = owner.group.position.x - hitPoint.x;
-		grabOffset.z = owner.group.position.z - hitPoint.z;
+		grabbed = owner.marble.group;
+		grabOffset.x = owner.marble.group.position.x - hitPoint.x;
+		grabOffset.z = owner.marble.group.position.z - hitPoint.z;
 		try {
 			renderer.domElement.setPointerCapture(event.pointerId);
 		} catch {
 			// 合成イベントなど、掴めないポインタでも動かせるようにする。
 		}
 		renderer.domElement.style.cursor = 'grabbing';
-		scene.remove(owner.group);
-		scene.add(owner.group);
+		scene.remove(owner.marble.group);
+		scene.add(owner.marble.group);
 	};
 
 	const onPointerMove = (event: PointerEvent) => {
@@ -139,6 +141,7 @@ export function createMarbleGallery(host: HTMLElement): MarbleGallery {
 		if (grabbed) {
 			if (raycaster.ray.intersectPlane(dragPlane, hitPoint)) {
 				grabbed.position.set(hitPoint.x + grabOffset.x, BALL_Y, hitPoint.z + grabOffset.z);
+				(grabbed as THREE.Group & { center?: THREE.Vector3 }).center?.copy(grabbed.position);
 			}
 			return;
 		}
@@ -170,23 +173,15 @@ export function createMarbleGallery(host: HTMLElement): MarbleGallery {
 	onResize();
 	window.addEventListener('resize', onResize);
 
-	let drawn = 0;
 	const loop = () => {
 		frame = requestAnimationFrame(loop);
 		renderer.render(scene, camera);
-		drawn++;
 	};
 	loop();
 
 	return {
-		stats: () => ({
-			marbles: marbles.length,
-			sceneChildren: scene.children.length,
-			camera: `${camera.position.x.toFixed(1)},${camera.position.y.toFixed(1)},${camera.position.z.toFixed(1)}`,
-			drawn
-		}),
 		reset: () => {
-			for (const marble of marbles) marble.group.position.copy(marble.home);
+			for (const entry of marbles) entry.marble.group.position.copy(entry.home);
 		},
 		dispose: () => {
 			cancelAnimationFrame(frame);
@@ -195,8 +190,17 @@ export function createMarbleGallery(host: HTMLElement): MarbleGallery {
 			renderer.domElement.removeEventListener('pointermove', onPointerMove);
 			renderer.domElement.removeEventListener('pointerup', finishGrab);
 			renderer.domElement.removeEventListener('pointercancel', finishGrab);
-			for (const marble of marbles) scene.remove(marble.group);
-			kit.dispose();
+			for (const entry of marbles) {
+				scene.remove(entry.marble.group);
+				entry.marble.glass.geometry.dispose();
+				(entry.marble.glass.material as THREE.Material).dispose();
+				entry.marble.ribbon.geometry.dispose();
+				(entry.marble.ribbon.material as THREE.Material).dispose();
+			}
+			wear.polishNormalMap.dispose();
+			wear.scratchNormalMap.dispose();
+			wear.clearcoatRoughnessMap.dispose();
+			wear.scratchGlowMap.dispose();
 			env.dispose();
 			floorGeo.dispose();
 			floorMat.dispose();
@@ -206,7 +210,10 @@ export function createMarbleGallery(host: HTMLElement): MarbleGallery {
 	};
 }
 
-/** スタジオの環境光（`/screen` の盤と同じ考え方の簡易版）。 */
+/**
+ * スタジオの環境光。`/lab/tray` のものと同じ（ソフトボックスの楕円パネルと
+ * 小さなキャッチライト）。
+ */
 function makeStudioEnvironment(renderer: THREE.WebGLRenderer): {
 	texture: THREE.Texture;
 	dispose: () => void;
@@ -216,39 +223,62 @@ function makeStudioEnvironment(renderer: THREE.WebGLRenderer): {
 	const geometries: THREE.BufferGeometry[] = [];
 	const materials: THREE.Material[] = [];
 
-	const shellGeo = new THREE.SphereGeometry(26, 40, 28);
+	const shellGeo = new THREE.SphereGeometry(30, 48, 32);
 	const shellMat = new THREE.MeshBasicMaterial({
-		color: new THREE.Color(0.16, 0.145, 0.125),
+		color: new THREE.Color(0.11, 0.095, 0.08),
 		side: THREE.BackSide
 	});
 	geometries.push(shellGeo);
 	materials.push(shellMat);
 	envScene.add(new THREE.Mesh(shellGeo, shellMat));
 
-	const addPanel = (pos: [number, number, number], radius: number, color: THREE.Color) => {
-		const geo = new THREE.CircleGeometry(radius, 32);
-		const mat = new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide });
+	const glowSize = 128;
+	const glowCanvas = document.createElement('canvas');
+	glowCanvas.width = glowSize;
+	glowCanvas.height = glowSize;
+	const ctx = glowCanvas.getContext('2d');
+	if (!ctx) throw new Error('Could not create studio panel texture');
+	const grad = ctx.createRadialGradient(glowSize / 2, glowSize / 2, 0, glowSize / 2, glowSize / 2, glowSize / 2);
+	grad.addColorStop(0, 'rgba(255,255,255,1)');
+	grad.addColorStop(0.55, 'rgba(255,255,255,0.72)');
+	grad.addColorStop(0.85, 'rgba(255,255,255,0.18)');
+	grad.addColorStop(1, 'rgba(255,255,255,0)');
+	ctx.fillStyle = grad;
+	ctx.fillRect(0, 0, glowSize, glowSize);
+	const glowTex = new THREE.CanvasTexture(glowCanvas);
+	glowTex.colorSpace = THREE.SRGBColorSpace;
+
+	const addPanel = (pos: [number, number, number], scale: [number, number], color: THREE.Color, soft = true) => {
+		const geo = new THREE.CircleGeometry(1, 48);
+		const mat = new THREE.MeshBasicMaterial({
+			color,
+			...(soft ? { alphaMap: glowTex, transparent: true, depthWrite: false } : {}),
+			side: THREE.DoubleSide
+		});
 		geometries.push(geo);
 		materials.push(mat);
 		const mesh = new THREE.Mesh(geo, mat);
 		mesh.position.set(pos[0], pos[1], pos[2]);
-		mesh.lookAt(0, 0, 0);
+		mesh.scale.set(scale[0], scale[1], 1);
+		mesh.lookAt(0, 0.4, 0);
 		envScene.add(mesh);
 	};
 
-	addPanel([-9, 12, 7], 5.4, new THREE.Color(2.6, 2.5, 2.3));
-	addPanel([10, 7, -6], 3.6, new THREE.Color(1.4, 1.25, 1.05));
-	addPanel([0, -10, 4], 6, new THREE.Color(0.5, 0.46, 0.4));
+	addPanel([-4.2, 10.5, 5.2], [9.5, 6.2], new THREE.Color(2.9, 2.75, 2.52));
+	addPanel([9.5, 5.2, 2.2], [6.5, 4.5], new THREE.Color(1.4, 1.55, 1.8));
+	addPanel([1.2, 4.8, -9.2], [8.5, 3.8], new THREE.Color(2.2, 1.9, 1.52));
+	addPanel([0, -7.2, 0], [16, 16], new THREE.Color(0.85, 0.76, 0.65));
+	addPanel([-2.8, 7.6, 5.2], [0.46, 0.46], new THREE.Color(9.0, 8.8, 8.4), false);
+	addPanel([3.8, 6.4, 4.4], [0.28, 0.28], new THREE.Color(7.2, 7.4, 7.8), false);
 
-	const target = pmrem.fromScene(envScene, 0.04);
+	const rt = pmrem.fromScene(envScene, 0.04);
+	glowTex.dispose();
+	for (const g of geometries) g.dispose();
+	for (const m of materials) m.dispose();
 	pmrem.dispose();
-	for (const geo of geometries) geo.dispose();
-	for (const mat of materials) mat.dispose();
 
 	return {
-		texture: target.texture,
-		dispose: () => {
-			target.dispose();
-		}
+		texture: rt.texture,
+		dispose: () => rt.dispose()
 	};
 }
