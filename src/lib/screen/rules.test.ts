@@ -15,7 +15,7 @@ import {
 } from './rules';
 import { SHISHI_DEMO_STAGE } from '../lab/shishi/stage';
 import { STAGES, DEFAULT_STAGE_ID, nextStage, stageById } from './stages';
-import { BALL_DIAMETER } from './stages/parts';
+import { BALL_DIAMETER, distanceToSegment } from './stages/parts';
 import { BALL_RADIUS, NAIL_RADIUS } from './stages/types';
 import { DEFAULT_RING_LAB_CONFIG, buildRingLabStage } from '../lab/ring/stage';
 import { archClearance, archLayout, archOuterEdge } from './stage/arch';
@@ -51,8 +51,8 @@ describe('ステージ定義', () => {
 		}
 	});
 
-	test('ステージは 6 面（既存 5 面＋千鳥十穴の釘盤）', () => {
-		expect(STAGES).toHaveLength(6);
+	test('ステージは 10 面（既存 5 面＋千鳥十穴の釘盤＋木片・釘の輪の 4 面）', () => {
+		expect(STAGES).toHaveLength(10);
 		expect(DEFAULT_STAGE_ID).toBe('funnel-nails');
 		expect(STAGES[0].id).toBe('funnel-nails');
 	});
@@ -228,6 +228,41 @@ describe('ステージ定義', () => {
 						(nail) => Math.abs(nail.x - point.x) < 1e-6 && Math.abs(nail.z - point.z) < 1e-6
 					);
 					expect(hit).toBe(true);
+				}
+			}
+		}
+	});
+
+	test('ガイド木片は板の内側にあり、穴の口を塞がない', () => {
+		for (const stage of STAGES) {
+			for (const guide of stage.guides) {
+				const half = (guide.thickness ?? 0.06) / 2;
+				for (const end of [guide.from, guide.to]) {
+					expect(Math.abs(end.x)).toBeLessThan(stage.board.innerHalfX);
+					expect(end.z).toBeGreaterThan(stage.board.backZ);
+					expect(end.z).toBeLessThan(stage.board.frontZ);
+				}
+				for (const hole of stage.holes) {
+					// 穴の口に木片が掛かると、玉がハマる受け皿に届かない。
+					expect(distanceToSegment(hole, guide.from, guide.to)).toBeGreaterThan(
+						hole.radius + half
+					);
+				}
+			}
+		}
+	});
+
+	test('ガイド木片と釘のあいだに、玉が挟まる半端な隙間がない', () => {
+		// 隙間は「玉が通れる」か「玉が入れないほど詰まっている」かのどちらか。
+		// 玉の直径より狭く、詰まってもいない隙間だと、玉が木片と釘に挟まって止まる。
+		for (const stage of STAGES) {
+			for (const guide of stage.guides) {
+				const half = (guide.thickness ?? 0.06) / 2;
+				for (const nail of stage.nails) {
+					const gap = distanceToSegment(nail, guide.from, guide.to) - half - NAIL_RADIUS;
+					const passable = gap >= BALL_DIAMETER;
+					const closed = gap <= 0.03;
+					expect(passable || closed, `${stage.id}: ${guide.id} と釘 ${nail.id}`).toBe(true);
 				}
 			}
 		}

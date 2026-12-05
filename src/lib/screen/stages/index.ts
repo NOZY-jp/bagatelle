@@ -16,6 +16,10 @@ import { DOUBLE_FUNNEL_STAR } from './double-funnel-star';
 import { FUNNEL_NAILS } from './funnel-nails';
 import { WAVE_PINS } from './wave-pins';
 import { STAGGERED_HOLES } from './staggered-holes';
+import { TERRACE_PLANKS } from './terrace-planks';
+import { THREE_CHANNELS } from './three-channels';
+import { NAIL_RINGS } from './nail-rings';
+import { PLANK_VANES } from './plank-vanes';
 import type { StageDefinition } from './types';
 
 export const STAGES: readonly StageDefinition[] = [
@@ -24,7 +28,11 @@ export const STAGES: readonly StageDefinition[] = [
 	WAVE_PINS,
 	DOUBLE_FUNNEL_STAR,
 	CASCADE_FOREST,
-	STAGGERED_HOLES
+	STAGGERED_HOLES,
+	TERRACE_PLANKS,
+	THREE_CHANNELS,
+	NAIL_RINGS,
+	PLANK_VANES
 ];
 
 export const DEFAULT_STAGE_ID = FUNNEL_NAILS.id;
