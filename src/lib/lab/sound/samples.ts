@@ -16,7 +16,7 @@
 
 export const SAMPLE_RATE = 32000;
 
-export type HitCategory = 'nail' | 'wood';
+export type HitCategory = 'nail' | 'wood' | 'plastic';
 
 export interface HitSample {
 	readonly name: string;

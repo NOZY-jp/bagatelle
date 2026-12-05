@@ -94,6 +94,21 @@ export type ShishiSpec = {
 	tint: string;
 };
 
+/** 真鍮釘を軸に、ビー玉の衝突で回る風車。x / z は軸の位置。 */
+export type SpinnerSpec = Vec2 & {
+	id: string;
+	/** 羽根の掃過半径。 */
+	radius: number;
+	tint: string;
+	/** 羽根の輪郭を左右反転する。 */
+	mirrored?: boolean;
+	/** 板に垂直な軸まわりの初期角度（ラジアン）。 */
+	angle?: number;
+} & (
+	| { shape?: 'blades'; bladeCount?: 3 | 4 | 6 }
+	| { shape: 'crescent'; bladeCount?: never }
+);
+
 /** ガイド木片・仕切り。板に立てた木の帯で、玉を導く。 */
 export type GuideSpec = {
 	id: string;
@@ -148,6 +163,7 @@ export type StageDefinition = {
 	pockets: PocketSpec[];
 	nails: NailSpec[];
 	bumpers: BumperSpec[];
+	spinners?: SpinnerSpec[];
 	guides: GuideSpec[];
 	/** 鹿威し。省略時は無し（既存ステージはそのまま動く）。 */
 	shishi?: ShishiSpec[];

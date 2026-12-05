@@ -22,8 +22,10 @@ import { makeCausticTexture, makePaperTexture } from '../../lab/marble/textures'
 import { createCraftWoodMaterial } from '../../lab/wood/material';
 import { type StageBall } from './physics';
 import { HOLE_LINER_INSET, HOLE_SEGMENTS, stageLayout } from './layout';
+import { SPINNER_AXLE_STAND } from './spinner';
+import { createSpinnerField } from './spinner-mesh';
 import { archLayout, archPath } from './arch';
-import { BALL_RADIUS, BOARD_THICKNESS, type StageDefinition } from '../stages/types';
+import { BALL_RADIUS, BOARD_THICKNESS, NAIL_RADIUS, type StageDefinition } from '../stages/types';
 
 export type Viewport = { width: number; height: number };
 
@@ -31,8 +33,8 @@ export type StageScene = {
 	resize(viewport: Viewport): void;
 	/** 画面のクリック位置を板面座標にする（Raycaster。板の傾きも込み）。 */
 	boardPointAt(clientX: number, clientY: number): { x: number; z: number } | null;
-	/** 物理の玉を描く。 */
-	sync(balls: StageBall[]): void;
+	/** 物理の玉と風車を描く。 */
+	sync(balls: StageBall[], spinnerAngles: readonly number[]): void;
 	/** 発射の溜め（0..1）。レーンの中の玉のあたりが光る。 */
 	setCharge(value: number): void;
 	/** 鹿威しの羽根を物理の角度に合わせる（rad、逆 T 字が 0）。 */
@@ -559,13 +561,14 @@ export function createStageScene(
 	}
 
 	// ---- 立ち真鍮釘 ---------------------------------------------------------
-	if (stage.nails.length > 0) {
+	const spinners = stage.spinners ?? [];
+	if (stage.nails.length > 0 || spinners.length > 0) {
 		const pins = stage.nails.map((nail, index) => {
 			const seed = (index * 2.399963) % (Math.PI * 2);
 			return {
 				x: nail.x,
 				z: nail.z,
-				radius: 0.0165 + ((index * 37) % 11) * 0.00008,
+				radius: NAIL_RADIUS + ((index * 37) % 11) * 0.00008,
 				stand: 0.2 + (((index * 53) % 13) - 6) * 0.0013,
 				lean: 0.008 + ((index * 29) % 17) * 0.0011,
 				leanDir: seed,
@@ -573,11 +576,28 @@ export function createStageScene(
 				tone: ((index * 71) % 97) / 97
 			};
 		});
+		for (const spinner of spinners) {
+			// 真鍮釘は既存と同じ。軸がぶれないよう垂直に打つ。
+			pins.push({
+				x: spinner.x,
+				z: spinner.z,
+				radius: NAIL_RADIUS,
+				stand: SPINNER_AXLE_STAND,
+				lean: 0,
+				leanDir: 0,
+				spin: 0,
+				tone: 0.5
+			});
+		}
 		const field = createPinField(pins);
 		field.mesh.position.y = BOARD_THICKNESS;
 		boardGroup.add(field.mesh);
 		disposables.push(field);
 	}
+
+	const spinnerField = createSpinnerField(spinners);
+	boardGroup.add(spinnerField.group);
+	disposables.push(spinnerField);
 
 	// ---- 輪ゴムバンパー -----------------------------------------------------
 	if (stage.bumpers.length > 0) {
@@ -896,7 +916,8 @@ export function createStageScene(
 		ballMeshes.delete(id);
 	}
 
-	function sync(balls: StageBall[]) {
+	function sync(balls: StageBall[], spinnerAngles: readonly number[]) {
+		spinnerField.sync(spinnerAngles);
 		const alive = new Set<number>();
 		for (const ball of balls) {
 			alive.add(ball.id);
