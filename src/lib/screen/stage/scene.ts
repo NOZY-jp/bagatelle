@@ -21,9 +21,11 @@ import { createPinField } from '../../lab/corinth/pins';
 import { makeCausticTexture, makePaperTexture } from '../../lab/marble/textures';
 import { createCraftWoodMaterial } from '../../lab/wood/material';
 import { type StageBall } from './physics';
-import { stageLayout } from './layout';
+import { HOLE_LINER_INSET, HOLE_SEGMENTS, stageLayout } from './layout';
+import { SPINNER_AXLE_STAND } from './spinner';
+import { createSpinnerField } from './spinner-mesh';
 import { archLayout, archPath } from './arch';
-import { BALL_RADIUS, BOARD_THICKNESS, type StageDefinition } from '../stages/types';
+import { BALL_RADIUS, BOARD_THICKNESS, NAIL_RADIUS, type StageDefinition } from '../stages/types';
 
 export type Viewport = { width: number; height: number };
 
@@ -31,8 +33,8 @@ export type StageScene = {
 	resize(viewport: Viewport): void;
 	/** 画面のクリック位置を板面座標にする（Raycaster。板の傾きも込み）。 */
 	boardPointAt(clientX: number, clientY: number): { x: number; z: number } | null;
-	/** 物理の玉を描く。 */
-	sync(balls: StageBall[]): void;
+	/** 物理の玉と風車を描く。 */
+	sync(balls: StageBall[], spinnerAngles: readonly number[]): void;
 	/** 発射の溜め（0..1）。レーンの中の玉のあたりが光る。 */
 	setCharge(value: number): void;
 	/** 穴の暗い底の表示を物理の受け皿状態と同期する（全埋め解除中は非表示）。 */
@@ -358,7 +360,10 @@ export function createStageScene(
 		return mesh;
 	}
 
+	const route = stageLayout(stage);
+
 	// 底板。盤面の穴は「板に空いた開口」として切り抜く（穴の中を暗い筒で見せる）。
+	// 物理と同じ `route.holes` の有効半径を使い、見た目と当たりを完全に一致させる。
 	const boardShape = new THREE.Shape();
 	{
 		const x0 = -outerHalfX;
@@ -371,7 +376,7 @@ export function createStageScene(
 		boardShape.lineTo(x1, z1);
 		boardShape.lineTo(x0, z1);
 		boardShape.closePath();
-		for (const hole of stage.holes) {
+		for (const hole of route.holes) {
 			const cut = new THREE.Path();
 			cut.absarc(hole.x, hole.z, hole.radius, 0, Math.PI * 2, true);
 			boardShape.holes.push(cut);
@@ -380,7 +385,8 @@ export function createStageScene(
 	const boardGeometry = new THREE.ExtrudeGeometry(boardShape, {
 		depth: BOARD_THICKNESS,
 		bevelEnabled: false,
-		curveSegments: 40
+		// 円弧は Three.js が curveSegments の 2 倍で分割するため、物理の HOLE_SEGMENTS と揃える。
+		curveSegments: HOLE_SEGMENTS / 2
 	});
 	boardGeometry.rotateX(Math.PI / 2);
 	boardGeometry.translate(0, BOARD_THICKNESS, 0);
@@ -505,7 +511,8 @@ export function createStageScene(
 	const recessMat = new THREE.MeshStandardMaterial({
 		color: '#2a1d13',
 		roughness: 0.95,
-		metalness: 0
+		metalness: 0,
+		side: THREE.DoubleSide
 	});
 	const lipMat = new THREE.MeshStandardMaterial({
 		color: '#c2a87e',
@@ -514,14 +521,13 @@ export function createStageScene(
 	});
 	disposables.push(recessMat, lipMat);
 	const holeBottoms: THREE.Mesh[] = [];
-	for (const hole of stage.holes) {
+	for (const hole of route.holes) {
 		// 開口の内側を一段暗い土台（ライナー）で縁取る。板の切り口の木口は
 		// 明るい面として残し、その下が暗いので「本当に開いている」と読める。
-		// 見える穴の深さ。玉の下半分（0.08）がちょうど収まる深さにして、
-		// 底の暗い円盤が玉の真下に来るようにする。ここを深くすると、
-		// 板の裏を通る樋が見えてしまう。
-		const depth = 0.08;
-		const bottomGeo = new THREE.CircleGeometry(hole.radius * 0.96, 40);
+		// 見える穴の深さは玉の下半分＋わずかな余白にし、底の暗い円盤が玉にめり込まないようにする。
+		const depth = BALL_RADIUS + 0.004;
+		const linerRadius = hole.radius - HOLE_LINER_INSET;
+		const bottomGeo = new THREE.CircleGeometry(linerRadius, HOLE_SEGMENTS);
 		bottomGeo.rotateX(-Math.PI / 2);
 		const bottom = new THREE.Mesh(bottomGeo, recessMat);
 		bottom.position.set(hole.x, BOARD_THICKNESS - depth, hole.z);
@@ -529,22 +535,22 @@ export function createStageScene(
 		holeBottoms.push(bottom);
 		disposables.push(bottomGeo);
 
+		// 内壁は垂直円筒にして、全埋め落下時に下端で狭まって干渉しないようにする。
 		const wallGeo = new THREE.CylinderGeometry(
-			hole.radius * 0.98,
-			hole.radius * 0.9,
+			linerRadius,
+			linerRadius,
 			depth,
-			40,
+			HOLE_SEGMENTS,
 			1,
 			true
 		);
 		const wall = new THREE.Mesh(wallGeo, recessMat);
 		wall.position.set(hole.x, BOARD_THICKNESS - depth / 2, hole.z);
-		wall.scale.x = -1;
 		holeGroup.add(wall);
 		disposables.push(wallGeo);
 
-		// 面取りした縁（板の切り口の明るい面）。
-		const lipGeo = new THREE.RingGeometry(hole.radius * 0.98, hole.radius * 1.12, 40);
+		// 面取りした縁（開口の外側に置き、開口内へ張り出させない）。
+		const lipGeo = new THREE.RingGeometry(hole.radius, hole.radius + 0.009, HOLE_SEGMENTS);
 		lipGeo.rotateX(-Math.PI / 2);
 		const lip = new THREE.Mesh(lipGeo, lipMat);
 		lip.position.set(hole.x, BOARD_THICKNESS + 0.0012, hole.z);
@@ -553,13 +559,14 @@ export function createStageScene(
 	}
 
 	// ---- 立ち真鍮釘 ---------------------------------------------------------
-	if (stage.nails.length > 0) {
+	const spinners = stage.spinners ?? [];
+	if (stage.nails.length > 0 || spinners.length > 0) {
 		const pins = stage.nails.map((nail, index) => {
 			const seed = (index * 2.399963) % (Math.PI * 2);
 			return {
 				x: nail.x,
 				z: nail.z,
-				radius: 0.0165 + ((index * 37) % 11) * 0.00008,
+				radius: NAIL_RADIUS + ((index * 37) % 11) * 0.00008,
 				stand: 0.2 + (((index * 53) % 13) - 6) * 0.0013,
 				lean: 0.008 + ((index * 29) % 17) * 0.0011,
 				leanDir: seed,
@@ -567,11 +574,28 @@ export function createStageScene(
 				tone: ((index * 71) % 97) / 97
 			};
 		});
+		for (const spinner of spinners) {
+			// 真鍮釘は既存と同じ。軸がぶれないよう垂直に打つ。
+			pins.push({
+				x: spinner.x,
+				z: spinner.z,
+				radius: NAIL_RADIUS,
+				stand: SPINNER_AXLE_STAND,
+				lean: 0,
+				leanDir: 0,
+				spin: 0,
+				tone: 0.5
+			});
+		}
 		const field = createPinField(pins);
 		field.mesh.position.y = BOARD_THICKNESS;
 		boardGroup.add(field.mesh);
 		disposables.push(field);
 	}
+
+	const spinnerField = createSpinnerField(spinners);
+	boardGroup.add(spinnerField.group);
+	disposables.push(spinnerField);
 
 	// ---- 輪ゴムバンパー -----------------------------------------------------
 	if (stage.bumpers.length > 0) {
@@ -686,8 +710,6 @@ export function createStageScene(
 	boardGroup.add(chargeGlow);
 	let chargeTarget = 0;
 	let chargeLevel = 0;
-
-	const route = stageLayout(stage);
 
 	// ---- 下部ポケットの屋根 ------------------------------------------------
 	// 桶に入った玉はこの木の下へ転がり込み、隠れてから回収される。
@@ -826,7 +848,8 @@ export function createStageScene(
 		ballMeshes.delete(id);
 	}
 
-	function sync(balls: StageBall[]) {
+	function sync(balls: StageBall[], spinnerAngles: readonly number[]) {
+		spinnerField.sync(spinnerAngles);
 		const alive = new Set<number>();
 		for (const ball of balls) {
 			alive.add(ball.id);

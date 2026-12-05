@@ -107,6 +107,9 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 				case 'nail':
 					boardAudio.hit('nail', impact.speed, `n:${impact.ball}:${impact.x.toFixed(2)}`, 0.08);
 					break;
+				case 'plastic':
+					boardAudio.hit('plastic', impact.speed, `p:${impact.ball}`);
+					break;
 				case 'rubber':
 					boardAudio.hit('wood', impact.speed * 1.1, `r:${impact.ball}`, 0.08);
 					break;
@@ -238,7 +241,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		physics.prune();
 		if (clearing && physics.clearComplete()) finishClear();
 		scene.setHoleBottomsVisible(physics.holeCupsEnabled());
-		scene.sync(physics.balls());
+		scene.sync(physics.balls(), physics.spinnerAngles());
 		scene.render(dt);
 		frame = requestAnimationFrame(loop);
 	};
