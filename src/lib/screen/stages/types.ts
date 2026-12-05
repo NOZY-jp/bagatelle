@@ -14,6 +14,8 @@
 import type { GameRules } from '../rules';
 
 export const BALL_RADIUS = 0.08;
+/** 玉の直径。釘・穴・壁・リングの間隔と厚みの基準。 */
+export const BALL_DIAMETER = BALL_RADIUS * 2;
 /** 板（底板）の厚さ。玉が穴に半分沈む深さの基準になる。 */
 export const BOARD_THICKNESS = 0.16;
 /** 立ち真鍮釘の軸の半径（見た目と当たりの両方）。 */
@@ -76,6 +78,39 @@ export type SpinnerSpec = Vec2 & {
 	| { shape: 'crescent'; bladeCount?: never }
 );
 
+/** 吊りリングの素材プリセット。見た目と物理（質量・反発・音）の両方に効く。 */
+export type HangingRingMaterial = 'wood' | 'brass' | 'resin';
+
+/**
+ * 釘から糸で吊るされ、ビー玉が当たると振り子のように揺れるリング障害物。
+ *
+ * `x` / `z` は糸を結び付ける釘の位置。リングは盤面の傾斜重力（+z 方向）で
+ * 垂れ下がり、ビー玉の衝突で振り子のように揺れて減衰する。
+ */
+export type HangingRingSpec = Vec2 & {
+	id: string;
+	/** リングの外半径。外径（2 * radius）が玉の直径（0.16）より大きいこと。 */
+	radius: number;
+	/** リングの高さ方向の厚み（省略時は玉の直径 0.16）。 */
+	thickness?: number;
+	/** リングの輪の径方向太さ（省略時は外半径に応じた自然な太さ）。 */
+	bandWidth?: number;
+	/** 釘からリング外縁の結び目までの糸の長さ（省略時は 0.28）。 */
+	stringLength?: number;
+	/** リングの質量（省略時は体積と素材密度から自動算出）。 */
+	mass?: number;
+	/** 振り子の減衰係数（1/s、省略時は 0.55）。 */
+	damping?: number;
+	/** ビー玉との反発係数（省略時は素材に応じた既定値）。 */
+	restitution?: number;
+	/** リングの素材感（省略時は 'wood'）。 */
+	material?: HangingRingMaterial;
+	/** リングの色（省略時は素材に応じた既定色）。 */
+	tint?: string;
+	/** 初期の振り子角（ラジアン、0 が真下 +z、正が右 +x。省略時は 0）。 */
+	initialAngle?: number;
+};
+
 /** ガイド木片・仕切り。板に立てた木の帯で、玉を導く。 */
 export type GuideSpec = {
 	id: string;
@@ -131,5 +166,6 @@ export type StageDefinition = {
 	nails: NailSpec[];
 	bumpers: BumperSpec[];
 	spinners?: SpinnerSpec[];
+	hangingRings?: HangingRingSpec[];
 	guides: GuideSpec[];
 };

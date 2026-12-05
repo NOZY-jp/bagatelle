@@ -7,10 +7,20 @@
  */
 import type { ArchLayout } from '../stage/arch';
 import {
+	DEFAULT_RING_DAMPING,
+	DEFAULT_RING_RADIUS,
+	DEFAULT_RING_STRING_LENGTH,
+	DEFAULT_RING_THICKNESS,
+	hangingRingLayout
+} from '../stage/hanging-ring';
+import {
+	BALL_DIAMETER,
 	BALL_RADIUS,
 	NAIL_RADIUS,
 	type BumperSpec,
 	type GuideSpec,
+	type HangingRingMaterial,
+	type HangingRingSpec,
 	type HoleSpec,
 	type NailSpec,
 	type PocketSpec,
@@ -18,8 +28,7 @@ import {
 	type Vec2
 } from './types';
 
-/** 玉の直径。釘・穴・壁の間隔の基準。 */
-export const BALL_DIAMETER = BALL_RADIUS * 2;
+export { BALL_DIAMETER };
 
 /**
  * 釘を置かない領域。
@@ -81,6 +90,77 @@ export function bumperZone(bumper: BumperSpec): Zone[] {
 		zones.push(segmentZone(bumper.points[i], bumper.points[(i + 1) % n], NAIL_RADIUS + BALL_DIAMETER));
 	}
 	return zones;
+}
+
+/**
+ * 吊りリングの支点釘と振り子可動域に釘を置かないための領域。
+ *
+ * 支点釘の周囲に加え、左右 `maxSwingRad` まで振れたときの両端・途中の弧・
+ * 糸が緩んで内側へ寄る範囲までを連続して覆う。
+ */
+export function hangingRingZone(ring: HangingRingSpec, maxSwingRad = Math.PI * 0.42): Zone[] {
+	const layout = hangingRingLayout(ring);
+	const anchor = { x: ring.x, z: ring.z };
+	const clampedSwing = Math.min(Math.PI, Math.max(0, maxSwingRad));
+	const ringClear = layout.outerRadius + NAIL_RADIUS + BALL_RADIUS;
+	const zones: Zone[] = [circleZone(anchor.x, anchor.z, NAIL_RADIUS + BALL_DIAMETER)];
+
+	const steps = Math.max(8, Math.ceil((clampedSwing * 2) / 0.14));
+	for (let i = 0; i <= steps; i++) {
+		const t = i / steps;
+		const angle = -clampedSwing + t * clampedSwing * 2;
+		const end = {
+			x: anchor.x + Math.sin(angle) * layout.pendulumLength,
+			z: anchor.z + Math.cos(angle) * layout.pendulumLength
+		};
+		zones.push(segmentZone(anchor, end, ringClear));
+	}
+	return zones;
+}
+
+export type HangingRingOptions = {
+	id: string;
+	x: number;
+	z: number;
+	/** リングの外半径（省略時は 0.21、外径 0.42 > 玉の直径 0.16）。 */
+	radius?: number;
+	/** リングの厚み（省略時は玉の直径 0.16）。 */
+	thickness?: number;
+	/** リングの輪の径方向太さ。 */
+	bandWidth?: number;
+	/** 釘からリング外縁の結び目までの糸の長さ（省略時は 0.28）。 */
+	stringLength?: number;
+	/** リングの質量（省略時は素材密度から自動算出）。 */
+	mass?: number;
+	/** 振り子の減衰係数（省略時は 0.55）。 */
+	damping?: number;
+	/** ビー玉との反発係数。 */
+	restitution?: number;
+	/** 素材プリセット（省略時は 'wood'）。 */
+	material?: HangingRingMaterial;
+	/** リングの色。 */
+	tint?: string;
+	/** 初期の振り子角（ラジアン）。 */
+	initialAngle?: number;
+};
+
+/** 釘・糸・リングで構成された振り子障害物を作るビルダー。 */
+export function hangingRing(options: HangingRingOptions): HangingRingSpec {
+	return {
+		id: options.id,
+		x: options.x,
+		z: options.z,
+		radius: options.radius ?? DEFAULT_RING_RADIUS,
+		thickness: options.thickness ?? DEFAULT_RING_THICKNESS,
+		...(options.bandWidth !== undefined ? { bandWidth: options.bandWidth } : {}),
+		stringLength: options.stringLength ?? DEFAULT_RING_STRING_LENGTH,
+		...(options.mass !== undefined ? { mass: options.mass } : {}),
+		damping: options.damping ?? DEFAULT_RING_DAMPING,
+		...(options.restitution !== undefined ? { restitution: options.restitution } : {}),
+		material: options.material ?? 'wood',
+		...(options.tint !== undefined ? { tint: options.tint } : {}),
+		...(options.initialAngle !== undefined ? { initialAngle: options.initialAngle } : {})
+	};
 }
 
 export type GridOptions = {
@@ -232,6 +312,25 @@ export function defineStage(stage: StageDefinition): StageDefinition {
 		},
 		nails: stage.nails.map((nail, index) => ({ ...nail, id: nail.id ?? `nail-${index}` })),
 		bumpers: stage.bumpers.map((bumper) => ({ ...bumper, points: bumper.points.map((p) => ({ ...p })) })),
+		...(stage.hangingRings
+			? {
+					hangingRings: stage.hangingRings.map((ring) => {
+						const layout = hangingRingLayout(ring);
+						return {
+							...ring,
+							radius: layout.outerRadius,
+							thickness: layout.thickness,
+							bandWidth: layout.bandWidth,
+							stringLength: layout.stringLength,
+							damping: layout.damping,
+							restitution: layout.restitution,
+							material: layout.material,
+							tint: layout.tint,
+							initialAngle: layout.initialAngle
+						};
+					})
+				}
+			: {}),
 		guides: stage.guides ?? []
 	};
 

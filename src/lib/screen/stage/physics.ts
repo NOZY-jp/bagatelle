@@ -22,6 +22,13 @@ import * as THREE from 'three';
 import { pocketIndexOf, pocketPayout, type RoundState } from '../rules';
 import { MARBLE_VARIANT_COUNT } from '../marble-variants';
 import { archLayout, archPath } from './arch';
+import {
+	hangingRingInitialPose,
+	hangingRingLayout,
+	wrapAngle,
+	type HangingRingLayout,
+	type HangingRingState
+} from './hanging-ring';
 import { SPINNER_HUB_BOTTOM, SPINNER_HUB_TOP, SPINNER_Y, spinnerLayout } from './spinner';
 import {
 	CUP_RIM_DROP,
@@ -38,6 +45,8 @@ import {
 	BALL_RADIUS,
 	BOARD_THICKNESS,
 	NAIL_RADIUS,
+	type HangingRingMaterial,
+	type HangingRingSpec,
 	type StageDefinition,
 	type Vec2
 } from '../stages/types';
@@ -70,11 +79,15 @@ const GROUP_LANE = 0x0002;
 const GROUP_RETURNING = 0x0004;
 const GROUP_STATIC = 0x0008;
 const GROUP_LID = 0x0010;
-const BALL_GROUP_BOARD = (GROUP_BOARD << 16) | (GROUP_BOARD | GROUP_STATIC | GROUP_LID);
+const GROUP_RING = 0x0020;
+const BALL_GROUP_BOARD =
+	(GROUP_BOARD << 16) | (GROUP_BOARD | GROUP_STATIC | GROUP_LID | GROUP_RING);
 const BALL_GROUP_LANE = (GROUP_LANE << 16) | GROUP_STATIC;
 const BALL_GROUP_RETURNING = (GROUP_RETURNING << 16) | (GROUP_RETURNING | GROUP_STATIC);
-const STATIC_GROUP = (GROUP_STATIC << 16) | (GROUP_BOARD | GROUP_LANE | GROUP_RETURNING);
+const STATIC_GROUP =
+	(GROUP_STATIC << 16) | (GROUP_BOARD | GROUP_LANE | GROUP_RETURNING | GROUP_RING);
 const LID_STATIC_GROUP = (GROUP_LID << 16) | GROUP_BOARD;
+const RING_GROUP = (GROUP_RING << 16) | (GROUP_BOARD | GROUP_STATIC | GROUP_RING);
 const MAX_STEPS_PER_FRAME = 5;
 const GRAVITY = 9.81;
 
@@ -196,7 +209,15 @@ type Tag =
 	| { kind: 'plastic' }
 	| { kind: 'nail'; index: number }
 	| { kind: 'rubber'; index: number }
+	| { kind: 'ring'; index: number; material: HangingRingMaterial }
 	| { kind: 'ball'; index: number };
+
+type HangingRingEntry = {
+	spec: HangingRingSpec;
+	layout: HangingRingLayout;
+	anchorBody: RAPIER.RigidBody;
+	ringBody: RAPIER.RigidBody;
+};
 
 type Entry = {
 	id: number;
@@ -223,6 +244,7 @@ export class StagePhysics {
 	/** 穴ごとの受け皿（底）。全埋めで下へ落とす。 */
 	private readonly cups: RAPIER.Collider[] = [];
 	private readonly spinners: RAPIER.RigidBody[] = [];
+	private readonly hangingRings: HangingRingEntry[] = [];
 	/** 埋まった穴の開口を塞ぐ見えない蓋コライダー（板面と面一）。 */
 	private readonly lids: Array<RAPIER.Collider | null>;
 	/** 同時進入した他球が抜けるまで蓋の設置を待つフラグ。 */
@@ -299,7 +321,12 @@ export class StagePhysics {
 			stageLayout(stage),
 			arch
 		);
-		self.build();
+		try {
+			self.build();
+		} catch (error) {
+			self.dispose();
+			throw error;
+		}
 		return self;
 	}
 
@@ -547,6 +574,7 @@ export class StagePhysics {
 		}
 
 		this.buildSpinners();
+		this.buildHangingRings();
 
 		// 輪ゴムバンパー。張られた直線を、太さのある帯として置く。
 		for (let i = 0; i < stage.bumpers.length; i++) {
@@ -628,6 +656,191 @@ export class StagePhysics {
 				}
 			}
 			this.spinners.push(rotor);
+		}
+	}
+
+	/**
+	 * 釘から糸で吊るされたリング障害物を作る。
+	 *
+	 * - 釘は固定剛体（静的円柱コライダー付き）として支点に立てる。
+	 * - リングは板面（x, z）内の並進と y 軸回転だけ許可した動体剛体とし、
+	 *   内側が空いた 24 分割の凸包コライダー（roundConvexHull）で本物のリング形状を作る。
+	 * - 釘とリング外縁の結び目を Rapier の `RopeJoint` で結び、盤面の傾斜重力（+z）で
+	 *   自然に垂れ下がって振り子振動するようにする。
+	 */
+	private buildHangingRings(): void {
+		const specs = this.stage.hangingRings ?? [];
+		for (let index = 0; index < specs.length; index++) {
+			const spec = specs[index];
+			const layout = hangingRingLayout(spec);
+			const pose = hangingRingInitialPose(spec);
+
+			// 支点となる真鍮釘の固定剛体と円柱コライダー。
+			const anchorBody = this.world.createRigidBody(
+				RAPIER.RigidBodyDesc.fixed().setTranslation(spec.x, layout.centerY, spec.z)
+			);
+			const nailHalfHeight = layout.nailStand / 2;
+			const nailLocalY = BOARD_THICKNESS + nailHalfHeight - layout.centerY;
+			const nailCollider = this.world.createCollider(
+				RAPIER.ColliderDesc.cylinder(nailHalfHeight, NAIL_RADIUS)
+					.setTranslation(0, nailLocalY, 0)
+					.setFriction(0.2)
+					.setRestitution(0.5)
+					.setCollisionGroups(STATIC_GROUP)
+					.setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
+				anchorBody
+			);
+			this.tag(nailCollider, { kind: 'nail', index: this.stage.nails.length + index });
+
+			// 中空リングの動体剛体。板面内（x, z）の振り子運動と y 軸回転のみ許可する。
+			const ringDesc = RAPIER.RigidBodyDesc.dynamic()
+				.setTranslation(pose.x, pose.y, pose.z)
+				.setRotation(quatFromYAngle(pose.angle))
+				.enabledTranslations(true, false, true)
+				.enabledRotations(false, true, false)
+				.setLinearDamping(layout.damping)
+				.setAngularDamping(layout.damping * 1.4)
+				.setAdditionalSolverIterations(8)
+				.setCcdEnabled(true)
+				.setCanSleep(false)
+				.setAdditionalMassProperties(
+					layout.mass,
+					{ x: 0, y: 0, z: 0 },
+					{ x: layout.inertiaY * 0.6, y: layout.inertiaY, z: layout.inertiaY * 0.6 },
+					quatFromYAngle(0)
+				);
+			const ringBody = this.world.createRigidBody(ringDesc);
+
+			const halfDepth = layout.colliderHalfDepth;
+			for (const segment of layout.collisionSegments) {
+				const points = new Float32Array(
+					segment.flatMap(({ x, z }) => [x, -halfDepth, z, x, halfDepth, z])
+				);
+				const shape = RAPIER.ColliderDesc.roundConvexHull(points, layout.colliderBevel);
+				if (!shape) throw new Error(`吊りリングの当たり判定を作れませんでした: ${spec.id}`);
+				const collider = this.world.createCollider(
+					shape
+						.setDensity(0)
+						.setFriction(layout.friction)
+						.setRestitution(layout.restitution)
+						.setCollisionGroups(RING_GROUP)
+						.setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
+					ringBody
+				);
+				this.tag(collider, { kind: 'ring', index, material: layout.material });
+			}
+
+			// 釘（支点）からリング外縁（ローカル -z 端）へ糸（RopeJoint）を結ぶ。
+			const rope = RAPIER.JointData.rope(
+				layout.stringLength,
+				{ x: 0, y: 0, z: 0 },
+				{ x: 0, y: 0, z: -layout.attachRadius }
+			);
+			this.world.createImpulseJoint(rope, anchorBody, ringBody, true);
+
+			this.hangingRings.push({ spec, layout, anchorBody, ringBody });
+		}
+	}
+
+	/**
+	 * 吊りリングの結び目まわりの姿勢安定化。
+	 *
+	 * 振り子のスイング自体は傾斜重力と RopeJoint に任せつつ、`sin(delta)` ベースの
+	 * 不連続のないねじれ復元（バネ・ダンパ）を角速度へ穏やかに掛ける。
+	 */
+	private updateHangingRings(dt: number): void {
+		if (this.hangingRings.length === 0) return;
+		for (const entry of this.hangingRings) {
+			const { layout, ringBody } = entry;
+			const p = ringBody.translation();
+			const q = ringBody.rotation();
+			const v = ringBody.linvel();
+			const av = ringBody.angvel();
+
+			const cx = p.x - layout.anchor.x;
+			const cz = p.z - layout.anchor.z;
+			const centerDist = Math.hypot(cx, cz);
+			const ringAngle = wrapAngle(2 * Math.atan2(q.y, q.w));
+			const targetAngle = centerDist > 0.02 ? Math.atan2(cx, cz) : 0;
+			const delta = wrapAngle(ringAngle - targetAngle);
+
+			// ±π 付近でも符号反転による不連続が起きないよう sin(delta) ベースで復元する。
+			const omega = Math.abs(delta) > 0.55 ? 16 : 9.5;
+			const zeta = 0.78;
+			let nextAngVel = av.y - omega * omega * Math.sin(delta) * dt;
+			nextAngVel *= Math.exp(-2 * zeta * omega * dt);
+			nextAngVel = Math.max(-12, Math.min(12, nextAngVel));
+			ringBody.setAngvel({ x: 0, y: nextAngVel, z: 0 }, true);
+
+			// 異常な高速衝突でも発散しないように線速度の上限を保護する。
+			const speed = Math.hypot(v.x, v.z);
+			if (speed > 9) {
+				const scale = 9 / speed;
+				ringBody.setLinvel({ x: v.x * scale, y: 0, z: v.z * scale }, true);
+			}
+		}
+	}
+
+	/**
+	 * ステップ後の幾何拘束: 結び目から支点への糸がリング本体を貫通しない姿勢に保つ。
+	 *
+	 * 結び目 K におけるリング外向き法線 n = (K - C) / R に対し、n · (A - K) >= 0
+	 * （すなわち |C - A| cos(delta) >= R）を満たす角度範囲へ滑らかに収める。
+	 */
+	private clampHangingRingGeometry(): void {
+		if (this.hangingRings.length === 0) return;
+		for (const entry of this.hangingRings) {
+			const { layout, ringBody } = entry;
+			const p = ringBody.translation();
+			let cx = p.x - layout.anchor.x;
+			let cz = p.z - layout.anchor.z;
+			let centerDist = Math.hypot(cx, cz);
+
+			// 糸が大きく緩んでリング中心が支点釘へ食い込むのを防ぐ。
+			const minCenterDist = layout.outerRadius + NAIL_RADIUS + 0.012;
+			if (centerDist < minCenterDist) {
+				const ux = centerDist > 1e-5 ? cx / centerDist : 0;
+				const uz = centerDist > 1e-5 ? cz / centerDist : 1;
+				cx = ux * minCenterDist;
+				cz = uz * minCenterDist;
+				centerDist = minCenterDist;
+				ringBody.setTranslation(
+					{ x: layout.anchor.x + cx, y: layout.centerY, z: layout.anchor.z + cz },
+					true
+				);
+				const v = ringBody.linvel();
+				const vn = v.x * ux + v.z * uz;
+				if (vn < 0) {
+					ringBody.setLinvel({ x: v.x - vn * ux, y: 0, z: v.z - vn * uz }, true);
+				}
+			}
+
+			const q = ringBody.rotation();
+			const ringAngle = wrapAngle(2 * Math.atan2(q.y, q.w));
+			const targetAngle = Math.atan2(cx, cz);
+			const delta = wrapAngle(ringAngle - targetAngle);
+			const cosLimit = Math.min(0.998, (layout.outerRadius + 0.008) / centerDist);
+			const maxTilt = Math.min(Math.PI * 0.35, Math.acos(cosLimit));
+
+			if (Math.abs(delta) > maxTilt) {
+				const clampedAngle = wrapAngle(targetAngle + Math.sign(delta) * maxTilt);
+				ringBody.setRotation(quatFromYAngle(clampedAngle), true);
+				const av = ringBody.angvel();
+				if (Math.sign(av.y) === Math.sign(delta)) {
+					ringBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+				}
+			}
+		}
+	}
+
+	private resetHangingRings(): void {
+		for (const entry of this.hangingRings) {
+			const pose = hangingRingInitialPose(entry.spec);
+			entry.ringBody.setTranslation({ x: pose.x, y: pose.y, z: pose.z }, true);
+			entry.ringBody.setRotation(quatFromYAngle(pose.angle), true);
+			entry.ringBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+			entry.ringBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+			entry.ringBody.wakeUp();
 		}
 	}
 
@@ -1234,9 +1447,33 @@ export class StagePhysics {
 		this.accumulator += Math.min(Math.max(dt, 0), 0.1);
 		let steps = 0;
 		while (this.accumulator >= FIXED_STEP && steps < MAX_STEPS_PER_FRAME) {
-			this.applyHoleAssist(FIXED_STEP);
-			this.world.step(this.events);
-			this.drainImpacts();
+			// 吊りリングがある盤で超高速の玉が飛ぶときだけサブステップ分割し、薄い外壁のすり抜けを防ぐ。
+			let substeps = 1;
+			if (this.hangingRings.length > 0) {
+				let maxSpeed = 0;
+				for (const entry of this.entries) {
+					if (entry.gone || entry.stuck || entry.returning) continue;
+					const v = entry.body.linvel();
+					const speed = Math.hypot(v.x, v.y, v.z);
+					if (speed > maxSpeed) maxSpeed = speed;
+				}
+				if (maxSpeed > 5.0) {
+					substeps = Math.min(6, Math.ceil(maxSpeed / 3.2));
+				}
+			}
+			const subDt = FIXED_STEP / substeps;
+			if (substeps > 1) this.world.timestep = subDt;
+			const ringHitPairs = this.hangingRings.length > 0 ? new Set<string>() : null;
+			for (let s = 0; s < substeps; s++) {
+				const preStep = this.snapshotImpactVelocities();
+				this.applyHoleAssist(subDt);
+				this.updateHangingRings(subDt);
+				this.world.step(this.events);
+				this.clampHangingRingGeometry();
+				this.drainImpacts(preStep, ringHitPairs);
+			}
+			if (substeps > 1) this.world.timestep = FIXED_STEP;
+
 			this.capture(FIXED_STEP);
 			this.flushPendingLids(FIXED_STEP);
 			this.updateLaneGroups();
@@ -1439,14 +1676,41 @@ export class StagePhysics {
 		}
 	}
 
-	/** 音のための接触。玉の速さがしきい値を超えたときだけ返す。 */
-	private drainImpacts(): void {
-		const report = this.onImpact;
-		const prev = new Map<number, { x: number; y: number; z: number }>();
+	/** 衝突音判定のため、ステップ直前の玉・リング速度を控える。 */
+	private snapshotImpactVelocities(): {
+		balls: Map<number, { x: number; y: number; z: number }>;
+		rings: Array<{ x: number; y: number; z: number }>;
+	} | null {
+		if (!this.onImpact) return null;
+		const balls = new Map<number, { x: number; y: number; z: number }>();
 		for (const entry of this.entries) {
-			if (!entry.body.isValid()) continue;
+			if (entry.gone || !entry.body.isValid()) continue;
 			const v = entry.body.linvel();
-			prev.set(entry.id, { x: v.x, y: v.y, z: v.z });
+			balls.set(entry.id, { x: v.x, y: v.y, z: v.z });
+		}
+		const rings = this.hangingRings.map(({ ringBody }) => {
+			const v = ringBody.linvel();
+			return { x: v.x, y: v.y, z: v.z };
+		});
+		return { balls, rings };
+	}
+
+	/** 音のための接触。玉の速さ（リングは相対速度）がしきい値を超えたときだけ返す。 */
+	private drainImpacts(
+		preStep: {
+			balls: Map<number, { x: number; y: number; z: number }>;
+			rings: Array<{ x: number; y: number; z: number }>;
+		} | null,
+		ringHitPairs: Set<string> | null
+	): void {
+		const report = this.onImpact;
+		const postBalls = new Map<number, { x: number; y: number; z: number }>();
+		if (report) {
+			for (const entry of this.entries) {
+				if (!entry.body.isValid()) continue;
+				const v = entry.body.linvel();
+				postBalls.set(entry.id, { x: v.x, y: v.y, z: v.z });
+			}
 		}
 
 		this.events.drainCollisionEvents((h1, h2, started) => {
@@ -1460,7 +1724,7 @@ export class StagePhysics {
 			const other = ballTag === t1 ? t2 : t1;
 			const entry = this.entries[ballTag.index];
 			if (!entry || entry.gone) return;
-			const v = prev.get(entry.id);
+			const v = postBalls.get(entry.id);
 			if (!v) return;
 			const speed = Math.hypot(v.x, v.y, v.z);
 			const p = entry.body.translation();
@@ -1477,6 +1741,25 @@ export class StagePhysics {
 			} else if (other.kind === 'rubber') {
 				if (speed < 0.5) return;
 				report({ surface: 'rubber', speed, ball: entry.id, x: p.x, z: p.z });
+			} else if (other.kind === 'ring') {
+				// 24 分割コライダーの複数セグメント同時接触を 1 ステップ 1 通知にまとめる。
+				const pairKey = `${entry.id}:${other.index}`;
+				if (ringHitPairs) {
+					if (ringHitPairs.has(pairKey)) return;
+				}
+				const bv = preStep?.balls.get(entry.id) ?? v;
+				const rv = preStep?.rings[other.index] ?? { x: 0, y: 0, z: 0 };
+				const relSpeed = Math.hypot(bv.x - rv.x, bv.y - rv.y, bv.z - rv.z);
+				const effectiveSpeed = Math.max(relSpeed, speed);
+				if (effectiveSpeed < 0.5) return;
+				ringHitPairs?.add(pairKey);
+				const surface: ImpactSurface =
+					other.material === 'brass'
+						? 'nail'
+						: other.material === 'resin'
+							? 'plastic'
+							: 'wood';
+				report({ surface, speed: effectiveSpeed, ball: entry.id, x: p.x, z: p.z });
 			} else {
 				if (speed < 1.1) return;
 				report({ surface: 'wood', speed, ball: entry.id, x: p.x, z: p.z });
@@ -1556,6 +1839,33 @@ export class StagePhysics {
 		return this.spinners.map((body) => {
 			const { y, w } = body.rotation();
 			return 2 * Math.atan2(y, w);
+		});
+	}
+
+	/** ステージ定義と同じ順番の吊りリングの姿勢（描画・検証用）。 */
+	hangingRingStates(): HangingRingState[] {
+		return this.hangingRings.map(({ layout, ringBody }) => {
+			const p = ringBody.translation();
+			const q = ringBody.rotation();
+			const angle = wrapAngle(2 * Math.atan2(q.y, q.w));
+			const knotX = p.x - layout.attachRadius * Math.sin(angle);
+			const knotZ = p.z - layout.attachRadius * Math.cos(angle);
+			const stringDist = Math.hypot(knotX - layout.anchor.x, knotZ - layout.anchor.z);
+			const tautness = Math.min(1.05, stringDist / layout.stringLength);
+			const swingAngle = wrapAngle(Math.atan2(p.x - layout.anchor.x, p.z - layout.anchor.z));
+			return {
+				id: layout.id,
+				anchorX: layout.anchor.x,
+				anchorZ: layout.anchor.z,
+				x: p.x,
+				y: p.y,
+				z: p.z,
+				angle,
+				swingAngle,
+				tautness,
+				knotX,
+				knotZ
+			};
 		});
 	}
 
@@ -1641,9 +1951,10 @@ export class StagePhysics {
 		this.restoreHoles();
 	}
 
-	/** 盤面を初期状態へ戻す（玉・透明蓋を片づけ、すべての穴の受け皿を復元する）。 */
+	/** 盤面を初期状態へ戻す（玉・透明蓋を片づけ、穴の受け皿と吊りリングを初期姿勢へ復元する）。 */
 	reset(): void {
 		this.clearBalls();
+		this.resetHangingRings();
 	}
 
 	dispose(): void {

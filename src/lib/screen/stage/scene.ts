@@ -21,6 +21,8 @@ import { createPinField } from '../../lab/corinth/pins';
 import { makeCausticTexture, makePaperTexture } from '../../lab/marble/textures';
 import { createCraftWoodMaterial } from '../../lab/wood/material';
 import { type StageBall } from './physics';
+import { hangingRingLayout, type HangingRingState } from './hanging-ring';
+import { createHangingRingField } from './hanging-ring-mesh';
 import { HOLE_LINER_INSET, HOLE_SEGMENTS, stageLayout } from './layout';
 import { SPINNER_AXLE_STAND } from './spinner';
 import { createSpinnerField } from './spinner-mesh';
@@ -33,8 +35,12 @@ export type StageScene = {
 	resize(viewport: Viewport): void;
 	/** 画面のクリック位置を板面座標にする（Raycaster。板の傾きも込み）。 */
 	boardPointAt(clientX: number, clientY: number): { x: number; z: number } | null;
-	/** 物理の玉と風車を描く。 */
-	sync(balls: StageBall[], spinnerAngles: readonly number[]): void;
+	/** 物理の玉・風車・吊りリングを描く。 */
+	sync(
+		balls: StageBall[],
+		spinnerAngles: readonly number[],
+		hangingRings?: readonly HangingRingState[]
+	): void;
 	/** 発射の溜め（0..1）。レーンの中の玉のあたりが光る。 */
 	setCharge(value: number): void;
 	/** 穴の暗い底の表示を物理の受け皿状態と同期する（全埋め解除中は非表示）。 */
@@ -560,7 +566,8 @@ export function createStageScene(
 
 	// ---- 立ち真鍮釘 ---------------------------------------------------------
 	const spinners = stage.spinners ?? [];
-	if (stage.nails.length > 0 || spinners.length > 0) {
+	const hangingRings = stage.hangingRings ?? [];
+	if (stage.nails.length > 0 || spinners.length > 0 || hangingRings.length > 0) {
 		const pins = stage.nails.map((nail, index) => {
 			const seed = (index * 2.399963) % (Math.PI * 2);
 			return {
@@ -587,6 +594,20 @@ export function createStageScene(
 				tone: 0.5
 			});
 		}
+		for (const ring of hangingRings) {
+			const layout = hangingRingLayout(ring);
+			// 吊りリングの支点釘。糸を丸頭の下に巻けるよう垂直に打つ。
+			pins.push({
+				x: ring.x,
+				z: ring.z,
+				radius: NAIL_RADIUS,
+				stand: layout.nailStand,
+				lean: 0,
+				leanDir: 0,
+				spin: 0,
+				tone: 0.55
+			});
+		}
 		const field = createPinField(pins);
 		field.mesh.position.y = BOARD_THICKNESS;
 		boardGroup.add(field.mesh);
@@ -596,6 +617,10 @@ export function createStageScene(
 	const spinnerField = createSpinnerField(spinners);
 	boardGroup.add(spinnerField.group);
 	disposables.push(spinnerField);
+
+	const hangingRingField = createHangingRingField(hangingRings);
+	boardGroup.add(hangingRingField.group);
+	disposables.push(hangingRingField);
 
 	// ---- 輪ゴムバンパー -----------------------------------------------------
 	if (stage.bumpers.length > 0) {
@@ -848,8 +873,13 @@ export function createStageScene(
 		ballMeshes.delete(id);
 	}
 
-	function sync(balls: StageBall[], spinnerAngles: readonly number[]) {
+	function sync(
+		balls: StageBall[],
+		spinnerAngles: readonly number[],
+		hangingRings: readonly HangingRingState[] = []
+	) {
 		spinnerField.sync(spinnerAngles);
+		if (hangingRings.length > 0) hangingRingField.sync(hangingRings);
 		const alive = new Set<number>();
 		for (const ball of balls) {
 			alive.add(ball.id);
@@ -897,6 +927,7 @@ export function createStageScene(
 	function reset() {
 		for (const id of [...ballMeshes.keys()]) removeBallMesh(id);
 		lastPositions.clear();
+		hangingRingField.reset();
 	}
 
 	// ---- 画面座標 → 板面座標 -------------------------------------------------

@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { STAGES } from '../stages';
-import { BALL_RADIUS, BOARD_THICKNESS, type StageDefinition } from '../stages/types';
+import { BALL_DIAMETER, hangingRing } from '../stages/parts';
+import { BALL_RADIUS, BOARD_THICKNESS, type HangingRingSpec, type StageDefinition } from '../stages/types';
+import { hangingRingLayout } from './hanging-ring';
 import {
 	CUP_RIM_INSET,
 	CUP_TOP_Y,
@@ -10,7 +12,7 @@ import {
 	effectiveHoleRadius,
 	stageLayout
 } from './layout';
-import { STUCK_CENTER_Y, StagePhysics } from './physics';
+import { STUCK_CENTER_Y, StagePhysics, type StageImpact } from './physics';
 
 const STEP = 1 / 60;
 
@@ -1010,5 +1012,355 @@ describe('右の隠されたレーン（完成形）', () => {
 		}
 		expect(gone).toBe(true);
 		physics.dispose();
+	});
+});
+
+function ringTestStage(rings: HangingRingSpec[]): StageDefinition {
+	const span = STAGES[0].board.pocketSpan ?? {
+		from: -STAGES[0].board.innerHalfX,
+		to: STAGES[0].board.innerHalfX
+	};
+	return {
+		...STAGES[0],
+		id: 'test-hanging-rings',
+		holes: [],
+		// ポケット仕切り上の偶発的な静止を避け、リング自体の玉詰まりだけを純粋に検証する。
+		pockets: [{ id: 'catch-all', payout: 0, width: span.to - span.from }],
+		nails: [],
+		bumpers: [],
+		spinners: [],
+		guides: [],
+		hangingRings: rings
+	};
+}
+
+describe('吊るされたリング障害物（Issue #53）', () => {
+	test('傾斜重力で真下（+z）に垂れ下がり、糸がピンと張って静止する', async () => {
+		const spec = hangingRing({ id: 'r0', x: 0, z: -0.7, radius: 0.22, stringLength: 0.28 });
+		const layout = hangingRingLayout(spec);
+		const physics = await StagePhysics.create({ stage: ringTestStage([spec]) });
+		try {
+			for (let i = 0; i < 120; i++) physics.step(STEP);
+			const [state] = physics.hangingRingStates();
+			expect(state).toBeDefined();
+			expect(Math.abs(state.swingAngle)).toBeLessThan(0.01);
+			expect(state.x).toBeCloseTo(spec.x, 2);
+			expect(state.z).toBeCloseTo(spec.z + layout.pendulumLength, 2);
+			expect(state.tautness).toBeGreaterThan(0.98);
+			expect(state.tautness).toBeLessThan(1.03);
+			expect(layout.thickness).toBeCloseTo(BALL_DIAMETER, 6);
+		} finally {
+			physics.dispose();
+		}
+	});
+
+	test('ビー玉が側面へ当たると振り子のように左右へ振動し、時間経過で中央へ減衰する', async () => {
+		const spec = hangingRing({
+			id: 'pendulum',
+			x: 0,
+			z: -0.75,
+			radius: 0.22,
+			stringLength: 0.3,
+			damping: 0.45,
+			material: 'wood'
+		});
+		const impacts: StageImpact[] = [];
+		const physics = await StagePhysics.create({
+			stage: ringTestStage([spec]),
+			onImpact: (impact) => impacts.push(impact)
+		});
+		try {
+			// リングの左肩へビー玉を当てる（釘を避けて左外縁へ衝突させる）。
+			physics.addBall(-0.17, -1.12, 0.12, 2.2);
+
+			const angles: number[] = [];
+			let maxPositive = 0;
+			let minNegative = 0;
+			let signChanges = 0;
+			let lastSign = 0;
+
+			for (let i = 0; i < 60 * 10; i++) {
+				physics.step(STEP);
+				physics.prune();
+				const [state] = physics.hangingRingStates();
+				angles.push(state.swingAngle);
+				if (state.swingAngle > maxPositive) maxPositive = state.swingAngle;
+				if (state.swingAngle < minNegative) minNegative = state.swingAngle;
+				const sign = Math.abs(state.swingAngle) > 0.03 ? Math.sign(state.swingAngle) : 0;
+				if (sign !== 0 && lastSign !== 0 && sign !== lastSign) signChanges++;
+				if (sign !== 0) lastSign = sign;
+			}
+
+			// 衝突で大きく右へ振れ、振り子として逆側（左）へ折り返して複数回振動する。
+			expect(maxPositive).toBeGreaterThan(0.18);
+			expect(minNegative).toBeLessThan(-0.08);
+			expect(signChanges).toBeGreaterThanOrEqual(2);
+
+			// 後半では減衰して初期ピークより十分小さくなる。
+			const peak = Math.max(maxPositive, Math.abs(minNegative));
+			const tailPeak = Math.max(...angles.slice(-120).map((a) => Math.abs(a)));
+			expect(tailPeak).toBeLessThan(peak * 0.45);
+
+			// 木リングとの衝突音が通知される。
+			expect(impacts.some((impact) => impact.surface === 'wood')).toBe(true);
+		} finally {
+			physics.dispose();
+		}
+	});
+
+	test('リングサイズをパラメータで変えると外径の当たり位置が変わり、内側が空洞になっている', async () => {
+		const measureHitZ = async (radius: number) => {
+			const spec = hangingRing({ id: `r-${radius}`, x: 0, z: -0.8, radius, stringLength: 0.25 });
+			const physics = await StagePhysics.create({ stage: ringTestStage([spec]) });
+			try {
+				// 釘の右脇（x = 0.12）から下向きに落とし、リングが動き始めた瞬間の玉の z を測る。
+				const ball = physics.addBall(0.12, -1.15, 0, 1.8);
+				let hitBallZ = 0;
+				for (let i = 0; i < 120; i++) {
+					physics.step(STEP);
+					const [state] = physics.hangingRingStates();
+					const cur = physics.ballById(ball.id);
+					if (cur && Math.abs(state.swingAngle) > 0.015) {
+						hitBallZ = cur.z;
+						break;
+					}
+				}
+				return hitBallZ;
+			} finally {
+				physics.dispose();
+			}
+		};
+
+		// 大きいリングは上縁の湾曲が広いため、同じオフセット x=0.12 でもより手前（小さい z）で接触する。
+		const smallHitZ = await measureHitZ(0.15);
+		const largeHitZ = await measureHitZ(0.28);
+		expect(smallHitZ).not.toBe(0);
+		expect(largeHitZ).not.toBe(0);
+		expect(largeHitZ).toBeLessThan(smallHitZ);
+
+		// 中空構造の確認: リング中心に玉を置いても弾き飛ばされず、内壁に届くまで中空を保てる。
+		const hollowSpec = hangingRing({ id: 'hollow', x: 0, z: -0.8, radius: 0.26, stringLength: 0.25 });
+		const layout = hangingRingLayout(hollowSpec);
+		expect(layout.innerRadius).toBeGreaterThan(BALL_RADIUS + 0.08);
+		const physics = await StagePhysics.create({ stage: ringTestStage([hollowSpec]) });
+		try {
+			const [before] = physics.hangingRingStates();
+			const inside = physics.addBall(before.x, before.z, 0, 0);
+			// 3 フレーム時点では内壁（innerRadius - BALL_RADIUS ≈ 0.12）に届いておらず、衝突反発しない。
+			for (let i = 0; i < 3; i++) physics.step(STEP);
+			const cur = physics.ballById(inside.id)!;
+			expect(Math.hypot(cur.x - before.x, cur.z - before.z)).toBeLessThan(0.03);
+			expect(Math.abs(cur.y - (BOARD_THICKNESS + BALL_RADIUS))).toBeLessThan(0.01);
+		} finally {
+			physics.dispose();
+		}
+	});
+
+	test('糸の長さで振り子周期が変わり、reset() で初期姿勢へ完全復帰する', async () => {
+		const measureHalfPeriod = async (stringLength: number) => {
+			const spec = hangingRing({
+				id: `len-${stringLength}`,
+				x: 0,
+				z: -0.9,
+				radius: 0.2,
+				stringLength,
+				damping: 0.2,
+				initialAngle: 0.45
+			});
+			const physics = await StagePhysics.create({ stage: ringTestStage([spec]) });
+			try {
+				let zeroCrossFrame = 0;
+				for (let i = 1; i <= 240; i++) {
+					physics.step(STEP);
+					const [state] = physics.hangingRingStates();
+					if (state.swingAngle <= 0) {
+						zeroCrossFrame = i;
+						break;
+					}
+				}
+				return zeroCrossFrame * STEP;
+			} finally {
+				physics.dispose();
+			}
+		};
+
+		const shortQuarter = await measureHalfPeriod(0.14);
+		const longQuarter = await measureHalfPeriod(0.5);
+		expect(shortQuarter).toBeGreaterThan(0.2);
+		expect(longQuarter).toBeGreaterThan(shortQuarter + 0.12);
+
+		// 大きく揺らした後に reset() すると初期位置・静止状態に戻る。
+		const resetSpec = hangingRing({
+			id: 'reset-ring',
+			x: 0,
+			z: -0.75,
+			radius: 0.22,
+			stringLength: 0.28,
+			material: 'brass'
+		});
+		const impacts: StageImpact[] = [];
+		const physics = await StagePhysics.create({
+			stage: ringTestStage([resetSpec]),
+			onImpact: (impact) => impacts.push(impact)
+		});
+		try {
+			physics.addBall(-0.18, -1.1, 0.15, 2.4);
+			for (let i = 0; i < 60; i++) physics.step(STEP);
+			expect(Math.abs(physics.hangingRingStates()[0].swingAngle)).toBeGreaterThan(0.1);
+			// 真鍮リングは釘と同じ金属音カテゴリを鳴らす。
+			expect(impacts.some((impact) => impact.surface === 'nail')).toBe(true);
+
+			physics.reset();
+			const [restored] = physics.hangingRingStates();
+			expect(Math.abs(restored.swingAngle)).toBeLessThan(1e-5);
+			expect(restored.x).toBeCloseTo(resetSpec.x, 5);
+			expect(restored.z).toBeCloseTo(resetSpec.z + 0.28 + 0.22, 5);
+			// リセット後にステップを進めても残留速度で揺れ出さない。
+			for (let i = 0; i < 30; i++) physics.step(STEP);
+			expect(Math.abs(physics.hangingRingStates()[0].swingAngle)).toBeLessThan(0.01);
+		} finally {
+			physics.dispose();
+		}
+	});
+
+	test('複数球の連続衝突でも発散せず、玉詰まりも起きない', async () => {
+		const spec = hangingRing({
+			id: 'stress-ring',
+			x: 0,
+			z: -0.7,
+			radius: 0.22,
+			stringLength: 0.28,
+			material: 'resin'
+		});
+		const physics = await StagePhysics.create({ stage: ringTestStage([spec]) });
+		try {
+			const offsets = [-0.22, 0.18, -0.15, 0.24, -0.19, 0.16];
+			for (let shot = 0; shot < offsets.length; shot++) {
+				physics.addBall(offsets[shot], -1.15, 0, 2.5);
+				for (let i = 0; i < 20; i++) {
+					physics.step(STEP);
+					physics.prune();
+				}
+			}
+			for (let i = 0; i < 60 * 6; i++) {
+				physics.step(STEP);
+				physics.prune();
+				const [state] = physics.hangingRingStates();
+				expect(Number.isFinite(state.x)).toBe(true);
+				expect(Number.isFinite(state.z)).toBe(true);
+				expect(Number.isFinite(state.swingAngle)).toBe(true);
+				const knotDist = Math.hypot(state.knotX - state.anchorX, state.knotZ - state.anchorZ);
+				expect(knotDist).toBeLessThan(0.28 + 0.05);
+			}
+			// 投入した玉はすべてリングに引っかからずポケットへ流れ去る。
+			expect(physics.ballCount()).toBe(0);
+		} finally {
+			physics.dispose();
+		}
+	});
+
+	test('吊りリングの支点釘もビー玉を弾き、真鍮釘の接触音を通知する', async () => {
+		const spec = hangingRing({ id: 'nail-hit', x: 0, z: -0.7, radius: 0.22, stringLength: 0.28 });
+		const impacts: StageImpact[] = [];
+		const physics = await StagePhysics.create({
+			stage: ringTestStage([spec]),
+			onImpact: (impact) => impacts.push(impact)
+		});
+		try {
+			const ball = physics.addBall(spec.x, spec.z - 0.36, 0, 2.2);
+			for (let i = 0; i < 40; i++) physics.step(STEP);
+			const hit = impacts.find(({ surface, ball: id }) => surface === 'nail' && id === ball.id);
+			expect(hit).toBeDefined();
+			expect(hit!.z).toBeLessThan(spec.z);
+		} finally {
+			physics.dispose();
+		}
+	});
+
+	test('下流からの強打でも糸がリング本体を貫通せず、高速玉も乗り越えやすり抜けで内側に残らない', async () => {
+		// 1. 下流強打で糸の中心線がリング断面を貫通しない（結び目の外向き法線 n · (A - K) >= 0）。
+		const ring = hangingRing({ id: 'upshot', x: 0, z: -0.7, radius: 0.22, stringLength: 0.28 });
+		const physics = await StagePhysics.create({ stage: ringTestStage([ring]) });
+		try {
+			physics.addBall(0.2, 0.45, 0, -5.95);
+			for (let frame = 0; frame < 60 * 6; frame++) {
+				physics.step(STEP);
+				physics.prune();
+				const [state] = physics.hangingRingStates();
+				const nx = -Math.sin(state.angle);
+				const nz = -Math.cos(state.angle);
+				const sx = state.anchorX - state.knotX;
+				const sz = state.anchorZ - state.knotZ;
+				expect(nx * sx + nz * sz).toBeGreaterThanOrEqual(-0.005);
+			}
+			expect(physics.ballCount()).toBe(0);
+		} finally {
+			physics.dispose();
+		}
+
+		// 2. 薄い指定（0.08 → 下限クランプ）や超高速玉（vz = -15）でもリング内へ閉じ込められない。
+		for (const [radius, thickness, vz] of [
+			[0.32, 0.08, -6.6],
+			[0.22, BALL_DIAMETER, -15]
+		] as const) {
+			const spec = hangingRing({ id: `fast-${radius}`, x: 0, z: -0.7, radius, thickness, stringLength: 0.28 });
+			const p = await StagePhysics.create({ stage: ringTestStage([spec]) });
+			try {
+				p.addBall(0.1, 0.65, 0, vz);
+				for (let frame = 0; frame < 60 * 8; frame++) {
+					p.step(STEP);
+					p.prune();
+				}
+				expect(p.ballCount()).toBe(0);
+			} finally {
+				p.dispose();
+			}
+		}
+	});
+
+	test('1 回の衝突で同一ステップにリング音響イベントが重複発火せず、隣接リング同士の衝突も安定する', async () => {
+		const spec = hangingRing({ id: 'sound-dedup', x: 0, z: -0.75, radius: 0.22, stringLength: 0.3, material: 'wood' });
+		let maxPerStep = 0;
+		let stepHits = 0;
+		const physics = await StagePhysics.create({
+			stage: ringTestStage([spec]),
+			onImpact: (impact) => {
+				if (impact.surface === 'wood') stepHits++;
+			}
+		});
+		try {
+			physics.addBall(-0.17, -1.12, 0.12, 2.2);
+			for (let frame = 0; frame < 180; frame++) {
+				stepHits = 0;
+				physics.step(STEP);
+				physics.prune();
+				if (stepHits > maxPerStep) maxPerStep = stepHits;
+			}
+			expect(maxPerStep).toBe(1);
+		} finally {
+			physics.dispose();
+		}
+
+		// 隣接する 2 基のリングがぶつかり合っても発散・玉詰まりしない。
+		const pair = [
+			hangingRing({ id: 'pair-l', x: -0.24, z: -0.75, radius: 0.19, stringLength: 0.26, material: 'wood' }),
+			hangingRing({ id: 'pair-r', x: 0.24, z: -0.75, radius: 0.19, stringLength: 0.26, material: 'brass' })
+		];
+		const pairPhysics = await StagePhysics.create({ stage: ringTestStage(pair) });
+		try {
+			pairPhysics.addBall(-0.42, -1.15, 0.35, 2.8);
+			for (let frame = 0; frame < 60 * 6; frame++) {
+				pairPhysics.step(STEP);
+				pairPhysics.prune();
+				for (const state of pairPhysics.hangingRingStates()) {
+					expect(Number.isFinite(state.x)).toBe(true);
+					expect(Number.isFinite(state.z)).toBe(true);
+					expect(Number.isFinite(state.swingAngle)).toBe(true);
+				}
+			}
+			expect(pairPhysics.ballCount()).toBe(0);
+		} finally {
+			pairPhysics.dispose();
+		}
 	});
 });
