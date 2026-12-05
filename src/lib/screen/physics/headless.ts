@@ -7,7 +7,19 @@
  */
 import RAPIER from '@dimforge/rapier3d-compat';
 import { releaseSpeed, releaseVelocity } from '../../board/launchPath';
+import {
+	createTulipState,
+	insideTulipClosingArea,
+	tickTulip,
+	tulipCaptureEnabled,
+	tulipPoseAt,
+	tulipPushVelocity,
+	tulipSpec,
+	type TulipPose,
+	type TulipState
+} from '../../board/tulip';
 import type { Board, BoardElement, Vec2 } from '../../board/types';
+import { createTulipBlades, type TulipBladeBodies } from './tulipBlades';
 
 let rapierReady: Promise<void> | null = null;
 
@@ -17,14 +29,20 @@ export function initRapier(): Promise<void> {
 	return rapierReady;
 }
 
+/** チューリップの動かし方。 */
+export type TulipMode = 'cycle' | 'open' | 'closed';
+
 export type BallHandle = {
 	id: number;
 	body: RAPIER.RigidBody;
 };
 
 export type HeadlessBoardOptions = {
-	/** チューリップを開けた状態で作るか。既定は開（入賞できる状態）。 */
-	tulipOpen?: boolean;
+	/**
+	 * チューリップの扱い（#17）。既定は `cycle`（8 秒周期の開閉をヘッドレスでも回す）。
+	 * `open` / `closed` は形の検証用に固定する。
+	 */
+	tulip?: TulipMode;
 	/** 釘の反発係数（既定は盤面の既定値）。 */
 	pegRestitution?: number;
 	/** 風車の角速度（rad/s）。 */
@@ -50,6 +68,19 @@ export type HeadlessBoard = {
 	dropBall(point: Vec2, velocity?: Vec2): BallHandle;
 	/** 風車の角度を 0 に戻す（投球ごとに再現できるようにする）。 */
 	resetWindmills(): void;
+	/** チューリップのいまの状態（テストと掃引の確認用）。 */
+	tulip(): {
+		mode: TulipMode;
+		phase: TulipPose['phase'];
+		openness: number;
+		open: boolean;
+		/** 閉じ遅延の残り秒。 */
+		hold: number;
+	};
+	/** チューリップのタイマーを 0 に戻す。 */
+	resetTulip(): void;
+	/** 羽根の当たり判定（形の確認用）。 */
+	blades(): ReturnType<TulipBladeBodies['bars']> | null;
 	destroy(): void;
 };
 
@@ -89,7 +120,8 @@ export async function createHeadlessBoard(
 	await initRapier();
 
 	const { ballRadius, wallThickness } = board.dimensions;
-	const tulipOpen = options.tulipOpen ?? true;
+	const tulipMode: TulipMode = options.tulip ?? 'cycle';
+	const tulip = tulipSpec(board);
 	const pegRestitution = options.pegRestitution ?? PEG_RESTITUTION;
 
 	const world = new RAPIER.World({ x: board.dimensions.gravityX, y: board.dimensions.gravity, z: 0 });
@@ -175,27 +207,58 @@ export async function createHeadlessBoard(
 		}
 	}
 
-	// 閉じたチューリップは屋根になる（意図したバリア）。
-	let tulipBody: RAPIER.RigidBody | null = null;
-	if (!tulipOpen) {
-		const tulip = board.elements.find((element) => element.kind === 'tulip');
-		if (tulip && tulip.shape.type === 'circle') {
-			tulipBody = world.createRigidBody(
-				RAPIER.RigidBodyDesc.fixed().setTranslation(tulip.shape.center.x, tulip.shape.center.y, 0)
+	// チューリップの羽根（キネマティック）。閉時は屋根になり、開時は左右へ退く（#17）。
+	const blades = tulip && tulipMode !== 'closed' ? createTulipBlades(world, board) : null;
+	let tulipState: TulipState = createTulipState();
+	const tulipModeOpenness = tulipMode === 'open' ? 1 : 0;
+	if (tulipMode === 'closed') {
+		// 閉を固定するときは、口を丸ごと塞ぐ（#11・#14 と同じ保守的なバリア）。
+		if (tulip) {
+			const body = world.createRigidBody(
+				RAPIER.RigidBodyDesc.fixed().setTranslation(tulip.center.x, tulip.center.y, 0)
 			);
 			world.createCollider(
-				RAPIER.ColliderDesc.ball(tulip.shape.radius)
+				RAPIER.ColliderDesc.ball(tulip.radius)
 					.setRestitution(WALL_RESTITUTION)
 					.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
 					.setFriction(FRICTION),
-				tulipBody
+				body
 			);
 		}
+	} else {
+		blades?.setOpenness(tulipMode === 'open' ? 1 : 0);
 	}
 
-	const pockets = board.elements.filter(
-		(element) => element.kind === 'pocket' || (element.kind === 'tulip' && tulipOpen)
-	);
+	const pockets = board.elements.filter((element) => element.kind === 'pocket');
+
+	/** いま玉を捕捉してよいか（開閉はタイマーだけが決める）。 */
+	function tulipOpen(): boolean {
+		if (!tulip) return false;
+		if (tulipMode === 'open') return true;
+		if (tulipMode === 'closed') return false;
+		return tulipCaptureEnabled(tulipState);
+	}
+
+	/** 閉じる前に空けるべき場所（口の半径 + 玉の半径）に玉がいるか。 */
+	function closingBlocked(): boolean {
+		if (!tulip || tulipMode !== 'cycle') return false;
+		for (const ball of balls) {
+			const { x, y } = ball.body.translation();
+			if (insideTulipClosingArea(tulip.center, tulip.radius, ballRadius, { x, y })) return true;
+		}
+		return false;
+	}
+
+	/** 遅らせても残った玉を横へ小さく押す（消さない・捕捉しない）。 */
+	function pushBallsOffBlades(): void {
+		if (!tulip) return;
+		for (const ball of balls) {
+			const { x, y } = ball.body.translation();
+			if (!insideTulipClosingArea(tulip.center, tulip.radius, ballRadius, { x, y })) continue;
+			const velocity = tulipPushVelocity(tulip.center, { x, y }, ball.body.linvel());
+			ball.body.setLinvel({ x: velocity.x, y: velocity.y, z: 0 }, true);
+		}
+	}
 	let nextBallId = 1;
 	const balls = new Set<BallHandle>();
 
@@ -247,6 +310,15 @@ export async function createHeadlessBoard(
 	let windmillAngle = 0;
 
 	function step() {
+		if (tulipMode === 'cycle' && blades) {
+			const tick = tickTulip(tulipState, board.dimensions.fixedDt, { blocked: closingBlocked() });
+			tulipState = tick.state;
+			blades.setOpenness(tulipState.openness);
+			if (tick.push) pushBallsOffBlades();
+		} else if (blades) {
+			blades.setOpenness(tulipModeOpenness);
+		}
+
 		if (windmills.length > 0) {
 			windmillAngle += WINDMILL_ANGULAR_SPEED * board.dimensions.fixedDt;
 			const half = windmillAngle / 2;
@@ -272,11 +344,20 @@ export async function createHeadlessBoard(
 	}
 
 	function pocketAt(point: Vec2): BoardElement | null {
+		const open = tulipOpen();
 		for (const pocket of pockets) {
 			if (pocket.shape.type !== 'circle') continue;
 			const { center, radius } = pocket.shape;
 			if (Math.hypot(point.x - center.x, point.y - center.y) <= radius) return pocket;
 		}
+
+		if (tulip && open) {
+			const { center, radius } = tulip;
+			if (Math.hypot(point.x - center.x, point.y - center.y) <= radius) {
+				return board.elements.find((element) => element.kind === 'tulip') ?? null;
+			}
+		}
+
 		return null;
 	}
 
@@ -298,6 +379,18 @@ export async function createHeadlessBoard(
 		pocketAt,
 		dropBall,
 		resetWindmills,
+		tulip: () => ({
+			mode: tulipMode,
+			phase: tulipPoseAt(tulipState.elapsed).phase,
+			openness: tulipMode === 'cycle' ? tulipState.openness : tulipModeOpenness,
+			open: tulipOpen(),
+			hold: tulipMode === 'cycle' ? tulipState.hold : 0
+		}),
+		resetTulip: () => {
+			tulipState = createTulipState();
+			blades?.setOpenness(0);
+		},
+		blades: () => blades?.bars() ?? null,
 		destroy: () => {
 			world.free();
 		}

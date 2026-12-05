@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { BOARD } from '../../board/data';
+import { tulipSpec, TULIP_CLOSE_DELAY_SECONDS } from '../../board/tulip';
 import { createLiftPath, releaseVelocity } from '../../board/launchPath';
 import { createBoardLayout, toDesign } from '../config';
 import { countParticipants } from '../../board/identity';
@@ -245,6 +246,115 @@ describe('画面の世界（リフト→放出・§5.2）', () => {
 		const events = stepCaptures(world);
 		expect(events.every((event) => event.throwId === null)).toBe(true);
 		expect(events.length).toBeGreaterThanOrEqual(1);
+		world.destroy();
+	});
+});
+
+describe('中央チューリップ（#17）', () => {
+	const TULIP = tulipSpec(BOARD);
+	if (!TULIP) throw new Error('盤面にチューリップが無い');
+
+	/** チューリップが全開になるまで進める（最大 10 秒）。 */
+	function stepUntilOpen(world: Awaited<ReturnType<typeof createBoardWorld>>): boolean {
+		for (let i = 0; i < 600; i++) {
+			world.step(1 / 60);
+			if (world.view().tulip.open) return true;
+		}
+		return false;
+	}
+
+	test('閉時は屋根で、開いたときだけ捕捉して +3', async () => {
+		const world = await createBoardWorld(createBoardLayout(BOARD));
+		// 0 秒は閉（屋根）。
+		expect(world.view().tulip.phase).toBe('closed');
+		expect(world.view().tulip.open).toBe(false);
+
+		// 閉時の口には入らない（玉は消えない）。
+		dropDesign(world, TULIP.center.x, TULIP.center.y);
+		let events = world.takeCaptures();
+		for (let i = 0; i < 30; i++) events = [...events, ...stepCaptures(world)];
+		expect(events.some((event) => event.pocketId === 'tulip-center')).toBe(false);
+		world.trim(0);
+
+		// 開いたら同じ位置で捕捉され、+3 球。
+		expect(stepUntilOpen(world)).toBe(true);
+		dropDesign(world, TULIP.center.x, TULIP.center.y);
+		const captures = stepCaptures(world);
+		expect(captures).toHaveLength(1);
+		expect(captures[0].pocketId).toBe('tulip-center');
+		expect(captures[0].payout).toBe(3);
+		expect(captures[0].hot).toBe(false);
+		expect(world.payoutTotals().byPocket['tulip-center']).toBe(3);
+		world.destroy();
+	});
+
+	test('閉じ始めに玉がいると 0.3 秒閉じるのを遅らせ、玉を消さない', async () => {
+		const world = await createBoardWorld(createBoardLayout(BOARD));
+
+		// 開いている間のうち、閉じる直前まで進める（7.7 秒）。
+		for (let i = 0; i < 600; i++) {
+			world.step(1 / 60);
+			if (world.view().tulip.elapsed >= 7.7) break;
+		}
+		expect(world.view().tulip.open).toBe(true);
+
+		// 口のすぐ外（閉じる場所の内側）に玉を置く。
+		dropDesign(world, TULIP.center.x + 90, TULIP.center.y - 10);
+		const count = world.ballCount();
+		expect(count).toBeGreaterThan(0);
+
+		let sawHold = 0;
+		let pushedOutward = 0;
+		let otherPocket = 0;
+		let previousX = TULIP.center.x + 90;
+		for (let i = 0; i < 140; i++) {
+			world.step(1 / 120);
+			const state = world.view().tulip;
+			if (state.hold > 0) {
+				sawHold = Math.max(sawHold, state.hold);
+				// 遅延している間は羽根を全開のまま（挟まない）。
+				expect(state.openness).toBe(1);
+			}
+			// 玉は消えない（遅延の間は捕捉もしない）。
+			if (state.hold > 0) expect(world.ballCount()).toBe(count);
+			for (const capture of world.takeCaptures()) {
+				expect(capture.pocketId).not.toBe('tulip-center');
+				otherPocket++;
+			}
+			const ball = world.view().balls[0];
+			if (!ball) continue;
+			const at = toDesign({ x: ball.x, y: ball.y });
+			if (Math.abs(at.x - TULIP.center.x) > Math.abs(previousX - TULIP.center.x) + 1) {
+				pushedOutward++;
+			}
+			previousX = at.x;
+		}
+
+		expect(sawHold).toBeGreaterThan(TULIP_CLOSE_DELAY_SECONDS - 0.02);
+		expect(world.view().tulip.open).toBe(false);
+		// 閉じ遅延のあと、玉は横へ押されるか、そのまま受け皿の穴へ落ちる。
+		expect(pushedOutward + otherPocket).toBeGreaterThan(0);
+		world.destroy();
+	});
+
+	test('閉時の屋根に落ちた玉は転がり落ちる（羽根の上で止まらない）', async () => {
+		const world = await createBoardWorld(createBoardLayout(BOARD));
+		expect(world.view().tulip.phase).toBe('closed');
+
+		dropDesign(world, TULIP.center.x, TULIP.center.y - 120);
+		let stillSeconds = 0;
+		let maxStill = 0;
+		let last = world.view().balls[0];
+		for (let i = 0; i < 240; i++) {
+			world.step(1 / 120);
+			const ball = world.view().balls[0];
+			if (!ball) break;
+			const moved = last ? Math.hypot(ball.x - last.x, ball.y - last.y) : 1;
+			stillSeconds = moved < 1 ? stillSeconds + 1 / 120 : 0;
+			maxStill = Math.max(maxStill, stillSeconds);
+			last = ball;
+		}
+		expect(maxStill).toBeLessThan(2);
 		world.destroy();
 	});
 });

@@ -21,8 +21,9 @@ import {
 	type HotPocketState
 } from '../../board/hotPocket';
 import { payoutFor } from '../../board/payout';
+import { insideTulipBladeArea, tulipSpec } from '../../board/tulip';
 import type { Board, Vec2 } from '../../board/types';
-import { createHeadlessBoard } from './headless';
+import { createHeadlessBoard, type TulipMode } from './headless';
 
 export type SweepOptions = {
 	/** 投球数。 */
@@ -31,8 +32,11 @@ export type SweepOptions = {
 	seed?: number;
 	/** 1 投の上限秒数。 */
 	maxSeconds?: number;
-	/** チューリップを開けた状態で投げるか。 */
-	tulipOpen?: boolean;
+	/**
+	 * チューリップの扱い（#17）。既定は `cycle`（8 秒周期の開閉を投球と並行して回す）。
+	 * 掃引はタイマーを投球をまたいで進める（画面と同じ）。
+	 */
+	tulip?: TulipMode;
 	/** 玉がこの秒数以上ほぼ動かなければ「詰まり」とみなす。 */
 	staticLimitSeconds?: number;
 	/** 各投の記録を残すか（フル掃引では切る）。 */
@@ -57,6 +61,8 @@ const TRAY_ZONE_Y = 860;
 
 /** 受け皿の帯でこれ以上静止したら「受け皿で止まった」とみなす（秒）。 */
 const TRAY_STATIC_LIMIT = 2;
+/** 羽根の上でこれ以上静止したら「羽根の上で止まった」とみなす（秒）。 */
+const BLADE_STATIC_LIMIT = 2;
 
 export type SweepThrow = {
 	index: number;
@@ -75,6 +81,8 @@ export type SweepThrow = {
 	maxStaticSeconds: number;
 	/** 受け皿の帯（y>860）で連続して静止した最長時間（秒）。 */
 	trayStaticSeconds: number;
+	/** 羽根の上で連続して静止した最長時間（秒）。 */
+	bladeStaticSeconds: number;
 	outOfBounds: boolean;
 	wallPass: boolean;
 	laneReturn: boolean;
@@ -100,6 +108,12 @@ export type SweepReport = {
 	trayStuck: number;
 	/** 受け皿の帯での最長静止時間（秒）。 */
 	maxTrayStaticSeconds: number;
+	/** 羽根の上（掃過域の近く）で 2 秒以上静止した投球の数（#17 の受け入れ条件）。 */
+	bladeStuck: number;
+	/** 羽根の上での最長静止時間（秒）。 */
+	maxBladeStaticSeconds: number;
+	/** チューリップの羽根が開いていた時間の割合。 */
+	tulipOpenRatio: number;
 	timedOut: number;
 	outOfBounds: number;
 	wallPasses: number;
@@ -247,7 +261,7 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 	const seed = options.seed ?? DEFAULT_SEED;
 	const maxSeconds = options.maxSeconds ?? DEFAULT_MAX_SECONDS;
 	const staticLimit = options.staticLimitSeconds ?? DEFAULT_STATIC_LIMIT;
-	const tulipOpen = options.tulipOpen ?? true;
+	const tulipMode: TulipMode = options.tulip ?? 'cycle';
 	const keepThrows = options.keepThrows ?? true;
 
 	const { pegRadius, ballRadius, fixedDt } = board.dimensions;
@@ -285,12 +299,17 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 		}));
 
 	const random = createRandom(seed);
-	const physics = await createHeadlessBoard(board, { tulipOpen });
+	const physics = await createHeadlessBoard(board, { tulip: tulipMode });
 	const pockets = board.elements.filter(
-		(element) => element.kind === 'pocket' || (element.kind === 'tulip' && tulipOpen)
+		(element) => element.kind === 'pocket' || element.kind === 'tulip'
 	);
 	// 捕捉は画面と同じ純関数で判定する（受け皿の帯では最も近い底穴へ割り当てる）。
-	const targets = pocketTargets(board, { tulipOpen });
+	// チューリップは開いているステップだけ捕捉の対象に入れる（#17）。
+	const closedTargets = pocketTargets(board, { tulipOpen: false });
+	const openTargets = pocketTargets(board, { tulipOpen: true });
+	const tulip = tulipSpec(board);
+	let tulipOpenSteps = 0;
+	let totalSteps = 0;
 
 	const captures: Record<string, number> = {};
 	const payouts: Record<string, number> = {};
@@ -313,6 +332,8 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 	let stuck = 0;
 	let trayStuck = 0;
 	let maxTrayStaticSeconds = 0;
+	let bladeStuck = 0;
+	let maxBladeStaticSeconds = 0;
 	let timedOut = 0;
 	let outOfBounds = 0;
 	let wallPasses = 0;
@@ -344,6 +365,8 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 		let throwMaxStatic = 0;
 		let trayStaticRun = 0;
 		let throwTrayStatic = 0;
+		let bladeStaticRun = 0;
+		let throwBladeStatic = 0;
 		let throwWallPass = false;
 		let throwOutOfBounds = false;
 		let throwLaneReturn = false;
@@ -402,7 +425,11 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 			hot = tickHotPocket(hot, fixedDt, HOT_POCKET_ORDER);
 
 			// 盤外へ出た玉は捕捉扱いにしない（異常として数える）。
-			const pocket = done.outOfBounds ? null : captureAt(point, targets);
+			const tulipOpen = physics.tulip().open;
+			if (tulipOpen) tulipOpenSteps++;
+			const pocket = done.outOfBounds
+				? null
+				: captureAt(point, tulipOpen ? openTargets : closedTargets);
 			if (pocket) {
 				capturedPocket = pocket.id;
 				const hotId = hotPocketId(hot, HOT_POCKET_ORDER);
@@ -429,9 +456,17 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 			} else {
 				trayStaticRun = 0;
 			}
+			// 羽根の上で止まっていないか（#17）。掃過域と閉・開の羽根の面の近くだけを数える。
+			if (still && tulip && insideTulipBladeArea(tulip.center, tulip.radius, ballRadius, point)) {
+				bladeStaticRun += fixedDt;
+				throwBladeStatic = Math.max(throwBladeStatic, bladeStaticRun);
+			} else {
+				bladeStaticRun = 0;
+			}
 		}
 
 		const seconds = steps * fixedDt;
+		totalSteps += steps;
 		physics.remove(handle);
 
 		if (capturedPocket === null) {
@@ -441,6 +476,8 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 		if (throwMaxStatic >= staticLimit) stuck++;
 		if (throwTrayStatic >= TRAY_STATIC_LIMIT) trayStuck++;
 		maxTrayStaticSeconds = Math.max(maxTrayStaticSeconds, throwTrayStatic);
+		if (throwBladeStatic >= BLADE_STATIC_LIMIT) bladeStuck++;
+		maxBladeStaticSeconds = Math.max(maxBladeStaticSeconds, throwBladeStatic);
 		if (throwOutOfBounds) outOfBounds++;
 		if (throwWallPass) wallPasses++;
 		if (throwLaneReturn) laneReturns++;
@@ -470,6 +507,7 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 				seconds,
 				maxStaticSeconds: throwMaxStatic,
 				trayStaticSeconds: throwTrayStatic,
+				bladeStaticSeconds: throwBladeStatic,
 				outOfBounds: throwOutOfBounds,
 				wallPass: throwWallPass,
 				laneReturn: throwLaneReturn,
@@ -508,6 +546,9 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 		stuck,
 		trayStuck,
 		maxTrayStaticSeconds,
+		bladeStuck,
+		maxBladeStaticSeconds,
+		tulipOpenRatio: totalSteps > 0 ? tulipOpenSteps / totalSteps : 0,
 		timedOut,
 		outOfBounds,
 		wallPasses,
@@ -529,6 +570,7 @@ export async function runSweep(board: Board, options: SweepOptions = {}): Promis
 			lost === 0 &&
 			stuck === 0 &&
 			trayStuck === 0 &&
+			bladeStuck === 0 &&
 			outOfBounds === 0 &&
 			wallPasses === 0 &&
 			laneReturns === 0 &&
@@ -570,6 +612,9 @@ export function formatSweepReport(report: SweepReport): string {
 	);
 	lines.push(
 		`受け皿: 2秒以上静止${report.trayStuck}件 最長静止${report.maxTrayStaticSeconds.toFixed(2)}s（帯 y>860）`
+	);
+	lines.push(
+		`チューリップ: 開いていた割合${(report.tulipOpenRatio * 100).toFixed(0)}% 羽根の上で2秒以上静止${report.bladeStuck}件 最長${report.maxBladeStaticSeconds.toFixed(2)}s`
 	);
 	lines.push(
 		`進入x: 順位相関${report.spearman.toFixed(4)}（${report.spearmanSamples}投） 単調性違反${report.monotonicViolations}件 ` +

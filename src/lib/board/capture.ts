@@ -31,9 +31,15 @@ export type PocketTarget = {
  */
 export const TRAY_CAPTURE_Y = 915;
 
-/** 盤面から捕捉対象の穴を取り出す。閉じたチューリップは対象外（屋根なので入らない）。 */
+/**
+ * 盤面から捕捉対象の穴を取り出す。
+ *
+ * チューリップは**開いているときだけ**捕捉する（#17）。既定は閉（対象外）。
+ * #14 では「常に開」として扱っていたが、開閉を画面のタイマーが持つようになったので、
+ * 呼び出し側が `tulipOpen` を明示する（画面は羽根が全開のステップだけ true にする）。
+ */
 export function pocketTargets(board: Board, options: { tulipOpen?: boolean } = {}): PocketTarget[] {
-	const tulipOpen = options.tulipOpen ?? true;
+	const tulipOpen = options.tulipOpen ?? false;
 	const targets: PocketTarget[] = [];
 
 	for (const element of board.elements) {

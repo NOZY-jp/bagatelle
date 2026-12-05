@@ -25,6 +25,17 @@ import {
 } from '../../board/hotPocket';
 import { createLiftPath, releaseVelocity, type LiftPath } from '../../board/launchPath';
 import {
+	createTulipState,
+	insideTulipClosingArea,
+	tickTulip,
+	tulipCaptureEnabled,
+	tulipPoseAt,
+	tulipPushVelocity,
+	tulipSpec,
+	type TulipPose,
+	type TulipState
+} from '../../board/tulip';
+import {
 	addPayout,
 	createPayoutLedger,
 	payoutFor,
@@ -46,6 +57,7 @@ import {
 	type Vec2
 } from '../config';
 import { advanceLift, liftDelayFor, type LiftProgress } from '../launch/lift';
+import { createTulipBlades, type TulipBladeBodies } from './tulipBlades';
 
 /** プレイヤーの色の番号（0..5）。色そのものは描画側が決める（§4.5 の6色）。 */
 export type Owner = number;
@@ -85,6 +97,24 @@ export type CaptureView = {
 /** いまの当たり穴（§3.3）。 */
 export type HotPocketView = { pocketId: string; remaining: number };
 
+/**
+ * チューリップの見えている状態（#17）。**画面のタイマーだけが正本**。
+ * 電話にもサーバーにも送らない（サーバーは捕捉イベントの穴 ID から +3 を計算する）。
+ */
+export type TulipView = {
+	phase: TulipPose['phase'];
+	/** 羽根の開き具合 0..1。 */
+	openness: number;
+	/** 予告の進行 0..1（縮むリング）。 */
+	warningProgress: number;
+	/** 羽根が全開で、玉を捕捉できる。 */
+	open: boolean;
+	/** 閉じ遅延の残り秒（羽根の上に玉がいると閉じるのを待つ）。 */
+	hold: number;
+	/** タイマーの経過秒（予告の脈を描くのに使う）。 */
+	elapsed: number;
+};
+
 /** 画面が持つローカルの払い出し累計（#15 でサーバーの Cookie に接続する）。 */
 export type PayoutTotals = PayoutLedger;
 
@@ -115,6 +145,8 @@ export type BoardView = {
 	captures: CaptureView[];
 	/** いまの当たり穴。 */
 	hot: HotPocketView;
+	/** 中央チューリップの開閉（#17）。 */
+	tulip: TulipView;
 	/** リフトのシュート（ワールド座標）。描画は常にこれを描く。 */
 	chute: Vec2[];
 	/** 曲がり区間の始点（描画でまっすぐなレールと曲がりを塗り分ける）。 */
@@ -138,6 +170,8 @@ export type BoardWorld = {
 	cull(): void;
 	/** 捕捉イベントを取り出す（取り出したら消える）。実況と #15 の送信に使う。 */
 	takeCaptures(): CaptureEvent[];
+	/** チューリップの羽根（描画と確認用。設計座標ではなくワールド座標）。 */
+	tulipBlades(): { left: { hinge: Vec2; tip: Vec2 }; right: { hinge: Vec2; tip: Vec2 } } | null;
 	/** ローカルの払い出し累計（#15 でサーバーの Cookie に置き換える）。 */
 	payoutTotals(): PayoutTotals;
 	/** 盤面の玉が limit を超えたら古い玉から間引く。戻り値は間引いた数。 */
@@ -267,8 +301,14 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 	let accumulator = 0;
 	let elapsed = 0;
 
-	// 捕捉（§9.3）。穴は盤面定義から作る。チューリップは開いている前提（開閉は #17）。
-	const pockets: PocketTarget[] = pocketTargets(layout.board, { tulipOpen: true });
+	// 捕捉（§9.3）。穴は盤面定義から作る。チューリップは開いているステップだけ対象に入れる（#17）。
+	const staticPockets: PocketTarget[] = pocketTargets(layout.board, { tulipOpen: false });
+	const openPockets: PocketTarget[] = pocketTargets(layout.board, { tulipOpen: true });
+	const tulip = tulipSpec(layout.board);
+	/** チューリップの羽根（キネマティック）。閉時は屋根、開時は左右へ退く。 */
+	const blades: TulipBladeBodies | null = createTulipBlades(world, layout.board, toWorld);
+	/** 開閉のタイマー（画面の 1 本）。ページを再読み込みすると 0 に戻る。 */
+	let tulipState: TulipState = createTulipState();
 	/** 当たり穴の状態（§3.3）。物理の固定刻みで進む。 */
 	let hot: HotPocketState = createHotPocketState(HOT_POCKET_ORDER);
 	/** 縮小アニメ中の玉（物理からは外れている。描画だけが読む）。 */
@@ -426,6 +466,38 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 	 * - 同じステップの玉をまとめて判定し、当たり穴の払い出しを全員に適用してから 1 回だけ移す。
 	 * - 捕捉した玉はすぐ物理から外すので、次のステップでは二重に捕捉しない。
 	 */
+	/** 閉じる前に空けるべき場所（口の半径 + 玉の半径）に玉がいるか。 */
+	function bladeBlocked(): boolean {
+		if (!tulip) return false;
+		for (const entry of entries.values()) {
+			if (entry.phase !== 'flight') continue;
+			if (insideTulipClosingArea(tulip.center, tulip.radius, ballRadius, toDesign(entry.body.translation()))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** 遅らせても残った玉を横へ小さく押す。玉は消さない・捕捉しない。 */
+	function pushBallsOffBlades(): void {
+		if (!tulip) return;
+		for (const entry of entries.values()) {
+			if (entry.phase !== 'flight') continue;
+			const at = toDesign(entry.body.translation());
+			if (!insideTulipClosingArea(tulip.center, tulip.radius, ballRadius, at)) continue;
+			const velocity = tulipPushVelocity(tulip.center, at, entry.body.linvel());
+			entry.body.setLinvel({ x: velocity.x, y: velocity.y, z: 0 }, true);
+		}
+	}
+
+	/** 羽根の開閉を進める（タイマーは物理の固定刻みで進む）。 */
+	function tulipStep() {
+		const tick = tickTulip(tulipState, FIXED_DT, { blocked: bladeBlocked() });
+		tulipState = tick.state;
+		blades?.setOpenness(tulipState.openness);
+		if (tick.push) pushBallsOffBlades();
+	}
+
 	function captureStep() {
 		hot = tickHotPocket(hot, FIXED_DT, HOT_POCKET_ORDER);
 
@@ -437,7 +509,8 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		if (probes.length === 0) return;
 
 		const hotId = hotPocketId(hot, HOT_POCKET_ORDER);
-		const captures = capturePoints(probes, pockets);
+		const targets = tulipCaptureEnabled(tulipState) ? openPockets : staticPockets;
+		const captures = capturePoints(probes, targets);
 		if (captures.length === 0) return;
 
 		for (const capture of captures) {
@@ -529,6 +602,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		// 重いフレームでも実時間に追いつくまで回す。上限に達したら残りは捨てる
 		let steps = 0;
 		while (accumulator >= FIXED_DT && steps < MAX_SUBSTEPS) {
+			tulipStep();
 			world.step();
 			captureStep();
 			accumulator -= FIXED_DT;
@@ -609,11 +683,20 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 				flightAge: entry.flightAge
 			});
 		}
+		const pose = tulipPoseAt(tulipState.elapsed);
 		return {
 			balls,
 			flashes: flashes.map((flash) => ({ ...flash })),
 			captures: capturedBalls.map((capture) => ({ ...capture, at: { ...capture.at } })),
 			hot: { pocketId: hotPocketId(hot, HOT_POCKET_ORDER), remaining: hot.remaining },
+			tulip: {
+				phase: pose.phase,
+				openness: tulipState.openness,
+				warningProgress: pose.warningProgress,
+				open: tulipCaptureEnabled(tulipState),
+				hold: tulipState.hold,
+				elapsed: tulipState.elapsed
+			},
 			chute: path.samples.map(toWorld),
 			turnStart: toWorld(path.turnStart)
 		};
@@ -625,6 +708,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		step,
 		cull,
 		takeCaptures,
+		tulipBlades: () => blades?.bars() ?? null,
 		payoutTotals,
 		trim,
 		view,

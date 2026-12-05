@@ -13,7 +13,7 @@ import {
 	pocketTargets
 } from './capture';
 
-const TARGETS = pocketTargets(BOARD);
+const TARGETS = pocketTargets(BOARD, { tulipOpen: true });
 
 const targetOf = (id: string) => {
 	const pocket = TARGETS.find((candidate) => candidate.id === id);

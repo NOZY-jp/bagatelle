@@ -132,6 +132,22 @@ describe('静的検証', () => {
 		);
 	});
 
+	test('チューリップの羽根の掃過域に釘があると moving-part-clearance（#17）', () => {
+		// 羽根の掃過域（口のまわり）に釘を置く。
+		const at = BOARD.elements.find((element) => element.kind === 'tulip');
+		if (!at || at.shape.type !== 'circle') throw new Error('盤面にチューリップがない');
+		const board = withElements([peg('peg-blade', at.shape.center.x + 40, at.shape.center.y + 30)]);
+		const issues = validateStatic(board).filter((issue) => issue.ids.includes('peg-blade'));
+		expect(issues.some((issue) => issue.code === 'moving-part-clearance')).toBe(true);
+	});
+
+	test('羽根の端に玉が載る距離の釘も moving-part-clearance（#17）', () => {
+		// 屋根の右の先端 (1030, 700) の 90px 右。表面間で 80px 無いので玉が載って止まる。
+		const board = withElements([peg('peg-tip', 1120, 700)]);
+		const issues = validateStatic(board).filter((issue) => issue.ids.includes('peg-tip'));
+		expect(issues.some((issue) => issue.code === 'moving-part-clearance')).toBe(true);
+	});
+
 	test('盤外の釘は out-of-bounds', () => {
 		expect(codes(withElements([peg('peg-outside', 1880, 700)]))).toContain('out-of-bounds');
 	});

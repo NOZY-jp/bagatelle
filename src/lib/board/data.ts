@@ -11,6 +11,7 @@
  * 座標を動かしたら `bun test`（静的検証・到達性）と `bun run test:sweep`（500 投）で確かめる。
  */
 import { distancePointSegment, pointInPolygon, polylineSegments } from './geometry';
+import { bladePassGap, tulipClosedBlades } from './tulip';
 import type { Board, BoardElement, PocketRole, Rect, Vec2 } from './types';
 
 const DIMENSIONS = {
@@ -270,6 +271,14 @@ function pegAllowed(center: Vec2, layout: LayoutSpec): boolean {
 	// 放出点のまわり（玉が重ならない余白）。
 	if (Math.hypot(center.x - LAUNCH_POINT.x, center.y - LAUNCH_POINT.y) < CLEARANCE.launchToPeg) {
 		return false;
+	}
+
+	// チューリップの羽根（#17）。閉じた屋根の近くに釘を置くと、羽根の端と釘の間に
+	// 玉が載って止まる（掃引の実測）。玉がそのまま落ちられる間隔を空ける。
+	const blades = tulipClosedBlades({ x: layout.tulip.x, y: layout.tulip.y }, layout.tulip.radius);
+	const passGap = bladePassGap(DIMENSIONS.ballRadius, pegRadius);
+	for (const bar of [blades.left, blades.right]) {
+		if (distancePointSegment(center, bar.hinge, bar.tip) < passGap) return false;
 	}
 
 	// 穴。チューリップは閉じた屋根（可動役物）として扱う。

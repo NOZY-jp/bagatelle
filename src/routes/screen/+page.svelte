@@ -235,6 +235,12 @@
 
 					// 盤面の玉の持ち主（色 + 番号）から参加人数を数える（§6.1。サーバーに参加者リストは無い）。
 					const board = world.view();
+
+					// 開発時だけ: チューリップの開閉を外から読めるようにする（目視確認と QA 用）。
+					if (dev) {
+						(globalThis as { __bagatelleTulip?: unknown }).__bagatelleTulip = board.tulip;
+					}
+
 					scene.sync(board);
 					scene.render();
 

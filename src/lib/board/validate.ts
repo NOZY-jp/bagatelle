@@ -16,6 +16,17 @@ import {
 	shapeClearance
 } from './geometry';
 import { checkReachability } from './reachability';
+import {
+	bladeClosedTiltDeg,
+	bladePassGap,
+	bladePivot,
+	tulipClosedBlades,
+	tulipOpenBlades,
+	tulipSpec,
+	tulipSweptFans,
+	TULIP_BLADE,
+	TULIP_MIN_ROOF_TILT_DEG
+} from './tulip';
 import type { Board, BoardElement, CircleShape, Vec2 } from './types';
 
 export type ValidationCode =
@@ -29,6 +40,7 @@ export type ValidationCode =
 	| 'pocket-clearance'
 	| 'pocket-wall-clearance'
 	| 'moving-part-clearance'
+	| 'tulip-blade'
 	| 'element-overlap'
 	| 'lane-overlap'
 	| 'launch-clearance'
@@ -163,6 +175,212 @@ function checkBarriers(board: Board): ValidationIssue[] {
 					)
 				);
 			}
+		}
+	}
+
+	return issues;
+}
+
+/**
+ * チューリップの羽根（#17）。可動役物の掃過域を、静的な障害物と同じ規則で登録する（§4.4 の 8）。
+ *
+ * 規則:
+ * 1. 羽根の掃過域（2 枚の扇形）は、釘・他の穴・レーン・盤外から玉の半径ぶん離れている。
+ *    羽根は玉を弾く役物なので、掃過域そのものが障害物になる。
+ * 2. 掃過域は口（半径 70）のまわり（+8px）に収まる。閉じたチューリップを「半径 70 の円の
+ *    障害物」として扱う到達性・静的検証のモデルと矛盾しない（#11 の前提を保つ）。
+ * 3. 閉じた屋根は口の横幅いっぱいに架かり、傾きが 8° 以上ある（玉が屋根の上で止まらない）。
+ * 4. 開いた羽根は軸より下に退き、玉の中心が入る捕捉円の上端を空ける。
+ */
+function checkTulipBlades(board: Board): ValidationIssue[] {
+	const spec = tulipSpec(board);
+	if (!spec) return [];
+
+	const issues: ValidationIssue[] = [];
+	const { center, radius } = spec;
+	const { ballRadius } = board.dimensions;
+	const pivot = bladePivot(center);
+
+	/** 多角形（扇形）と点の表面間隔。点が内側なら負。 */
+	const fanGap = (fan: Vec2[], point: Vec2, pointRadius: number): number => {
+		if (pointInPolygon(point, fan)) return -pointRadius;
+		return distancePointPolygonBoundary(point, fan) - pointRadius;
+	};
+
+	const fans = tulipSweptFans(center, radius);
+	for (const [index, fan] of fans.entries()) {
+		// 2. 口のまわりに収まる。
+		for (const point of fan) {
+			const distance = Math.hypot(point.x - center.x, point.y - center.y);
+			if (distance > radius + TULIP_BLADE.envelopeAllowance + 1e-6) {
+				issues.push(
+					issue(
+						'tulip-blade',
+						[`tulip-blade-${index}`],
+						{ x: round2(point.x), y: round2(point.y) },
+						`羽根の掃過域が口の半径 ${radius}px + ${TULIP_BLADE.envelopeAllowance}px を越えている（中心から ${round2(distance)}px）`
+					)
+				);
+				break;
+			}
+		}
+
+		for (const element of board.elements) {
+			if (element.shape.type !== 'circle') continue;
+			if (element.kind !== 'peg' && element.kind !== 'pocket') continue;
+
+			const required =
+				element.kind === 'peg' ? CLEARANCE.pegToMovingPart : CLEARANCE.pocketToMovingPart;
+			const gap = fanGap(fan, element.shape.center, element.shape.radius);
+			if (gap < required) {
+				issues.push(
+					issue(
+						'moving-part-clearance',
+						[`tulip-blade-${index}`, element.id],
+						{ x: round2(element.shape.center.x), y: round2(element.shape.center.y) },
+						`チューリップの羽根の掃過域と ${element.id} の間隔が ${round2(gap)}px（必要 ${round2(required)}px）`,
+						{ gap: round2(gap), required: round2(required) }
+					)
+				);
+			}
+		}
+
+		// レーンと盤外。
+		for (const point of fan) {
+			const lane = board.launch.lane;
+			if (
+				point.x > lane.x &&
+				point.x < lane.x + lane.width &&
+				point.y > lane.y &&
+				point.y < lane.y + lane.height
+			) {
+				issues.push(
+					issue(
+						'tulip-blade',
+						[`tulip-blade-${index}`],
+						{ x: round2(point.x), y: round2(point.y) },
+						`チューリップの羽根の掃過域が発射レーンに掛かっている ${describeAt(point)}`
+					)
+				);
+			}
+			if (!pointInPolygon(point, board.bounds)) {
+				issues.push(
+					issue(
+						'out-of-bounds',
+						[`tulip-blade-${index}`],
+						{ x: round2(point.x), y: round2(point.y) },
+						`チューリップの羽根の掃過域が盤の外 ${describeAt(point)} にある`
+					)
+				);
+			}
+		}
+	}
+
+	// 3. 閉じた屋根の形。
+	const closed = tulipClosedBlades(center, radius);
+	const tilt = bladeClosedTiltDeg(radius);
+	if (tilt < TULIP_MIN_ROOF_TILT_DEG) {
+		issues.push(
+			issue(
+				'tulip-blade',
+				['tulip-center'],
+				{ x: round2(center.x), y: round2(center.y) },
+				`閉じた屋根の傾きが ${round2(tilt)}°（必要 ${TULIP_MIN_ROOF_TILT_DEG}° 以上。玉が屋根の上で止まる）`
+			)
+		);
+	}
+	if (pivot.y >= center.y) {
+		issues.push(
+			issue(
+				'tulip-blade',
+				['tulip-center'],
+				{ x: round2(pivot.x), y: round2(pivot.y) },
+				`屋根の頂点 y=${round2(pivot.y)} が口の中心 y=${round2(center.y)} より下にある`
+			)
+		);
+	}
+	for (const [side, bar] of Object.entries(closed)) {
+		const rim = { x: center.x + (side === 'right' ? radius : -radius), y: center.y };
+		const miss = Math.hypot(bar.tip.x - rim.x, bar.tip.y - rim.y);
+		if (miss > 1) {
+			issues.push(
+				issue(
+					'tulip-blade',
+					['tulip-center'],
+					{ x: round2(bar.tip.x), y: round2(bar.tip.y) },
+					`屋根の${side === 'right' ? '右' : '左'}の先端が口の縁から ${round2(miss)}px ずれている（玉が縁をすり抜ける）`
+				)
+			);
+		}
+	}
+	// 口の縁の高さの線と屋根の差は玉の半径未満（すり抜けられない）。
+	for (let x = center.x - radius; x <= center.x + radius; x += 2) {
+		const point = { x, y: center.y };
+		const nearest = Math.min(
+			...Object.values(closed).map((bar) => {
+				const segments: [Vec2, Vec2] = [bar.hinge, bar.tip];
+				return distancePointSegment(point, segments[0], segments[1]);
+			})
+		);
+		if (nearest > board.dimensions.ballRadius) {
+			issues.push(
+				issue(
+					'tulip-blade',
+					['tulip-center'],
+					{ x: round2(x), y: round2(center.y) },
+					`閉じた屋根と口の縁の高さの差が ${round2(nearest)}px（玉の半径 ${board.dimensions.ballRadius}px を超える）`
+				)
+			);
+			break;
+		}
+	}
+
+	// 3b. 釘は羽根の面から「玉がそのまま落ちられる」距離だけ離す（玉が羽根の端に載らない）。
+	const passGap = bladePassGap(ballRadius, board.dimensions.pegRadius);
+	const tulipElement = board.elements.find((item) => item.kind === 'tulip');
+	for (const element of board.elements) {
+		if (element.kind !== 'peg' || element.shape.type !== 'circle' || !tulipElement) continue;
+		for (const bar of Object.values(closed)) {
+			const distance = distancePointSegment(element.shape.center, bar.hinge, bar.tip);
+			if (distance < passGap) {
+				issues.push(
+					gapIssue(
+						'moving-part-clearance',
+						passGap,
+						distance,
+						element,
+						tulipElement,
+						'間隔（玉が羽根の端と釘の間に載る）'
+					)
+				);
+				break;
+			}
+		}
+	}
+
+	// 4. 開いた羽根は口の上半分を空ける。
+	const open = tulipOpenBlades(center, radius);
+	const entryClearance = pivot.y - TULIP_BLADE.thickness / 2 - (center.y - radius);
+	if (entryClearance < board.dimensions.ballRadius * 0.5) {
+		issues.push(
+			issue(
+				'tulip-blade',
+				['tulip-center'],
+				{ x: round2(pivot.x), y: round2(pivot.y) },
+				`開いた羽根が口の入口を塞いでいる（捕捉円の上端との余白 ${round2(entryClearance)}px）`
+			)
+		);
+	}
+	for (const bar of Object.values(open)) {
+		if (bar.tip.y <= bar.hinge.y) {
+			issues.push(
+				issue(
+					'tulip-blade',
+					['tulip-center'],
+					{ x: round2(bar.tip.x), y: round2(bar.tip.y) },
+					`開いた羽根が軸より上にある（口をふさぐ）`
+				)
+			);
 		}
 	}
 
@@ -484,7 +702,8 @@ export function validateStatic(board: Board): ValidationIssue[] {
 		...checkPairs(board),
 		...checkLaunchPoint(board),
 		...checkLaunchPath(board),
-		...checkBarriers(board)
+		...checkBarriers(board),
+		...checkTulipBlades(board)
 	];
 }
 

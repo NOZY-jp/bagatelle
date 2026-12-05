@@ -11,11 +11,27 @@
 import { playerColor, PLAYER_COLORS } from '../../board/colors';
 import { ballNumberText } from '../../board/identity';
 import { BOARD, HOT_POCKET_ORDER } from '../../board/data';
+import {
+	bladeAngleDeg,
+	tulipBlades,
+	tulipSpec,
+	tulipWarningPulse,
+	TULIP_BLADE
+} from '../../board/tulip';
 import type { DebugModel } from '../../board/debug';
 import { toRenderModel, type RenderPrimitive } from '../../board/renderModel';
 import type { Board } from '../../board/types';
 import { DESIGN_HEIGHT, DESIGN_WIDTH } from '../config';
-import type { BallView, BoardView, HotPocketView } from '../physics/world';
+import type { BallView, BoardView, HotPocketView, TulipView } from '../physics/world';
+import {
+	burstConfetti,
+	confettiActive,
+	confettiAlpha,
+	CONFETTI_COLORS,
+	createConfetti,
+	tickConfetti,
+	type ConfettiState
+} from './confetti';
 
 export type Viewport = { width: number; height: number };
 
@@ -71,6 +87,11 @@ const FLY_SECONDS = 0.62;
 
 /** 玉が出たときのリングの寿命（秒）。§5.4「カップに現れた瞬間にリングが光る」。 */
 const SPAWN_RING_SECONDS = 0.5;
+
+/** 大当たりの「+3球」を出す秒数（#17）。 */
+const TULIP_BANNER_SECONDS = 1.6;
+/** チューリップの払い出し（設計書 §3.2）。 */
+const TULIP_PAYOUT = 3;
 
 /**
  * 玉のスプライト（§6.2）。**色のリング + 濃い芯**。
@@ -161,9 +182,19 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 		flashes: [],
 		captures: [],
 		hot: { pocketId: HOT_POCKET_ORDER[0], remaining: 0 },
+		tulip: { phase: 'closed', openness: 0, warningProgress: 0, open: false, hold: 0, elapsed: 0 },
 		chute: [],
 		turnStart: { x: 0, y: 0 }
 	};
+
+	/** 中央チューリップの口（羽根の角度はここから作る）。 */
+	const tulip = tulipSpec(board);
+	const tulipId = board.elements.find((element) => element.kind === 'tulip')?.id ?? '';
+	/** 大当たりの紙吹雪（#17）。 */
+	let confetti: ConfettiState = createConfetti();
+	let burstSeed = 0;
+	let burstCaptureId: number | null = null;
+	let lastFrameAt = 0;
 
 	/** 穴の中心と半径（当たり穴の光と払い出しの飛翔に使う）。 */
 	const pocketShapes = new Map<string, { center: { x: number; y: number }; radius: number }>();
@@ -199,21 +230,18 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 		g.stroke();
 
 		if (isTulip) {
-			// 閉じた屋根の筋（#17 で開閉する）。
+			// チューリップの口（羽根は毎フレーム描く。static には入れない）。
 			g.save();
 			g.beginPath();
-			g.arc(center.x, center.y, radius * 0.72, 0, Math.PI * 2);
-			g.clip();
-			g.strokeStyle = 'rgba(127, 159, 82, 0.5)';
+			g.arc(center.x, center.y, radius * 0.86, 0, Math.PI * 2);
+			g.strokeStyle = 'rgba(127, 159, 82, 0.35)';
 			g.lineWidth = 3;
-			for (let i = -2; i <= 2; i++) {
-				g.beginPath();
-				g.moveTo(center.x - radius, center.y + i * radius * 0.3);
-				g.lineTo(center.x + radius, center.y + i * radius * 0.3);
-				g.stroke();
-			}
+			g.stroke();
 			g.restore();
 		}
+
+		// チューリップの払い出しは羽根より上に出す（開閉で隠れないように drawTulip が描く）。
+		if (isTulip) return;
 
 		const payout = primitive.payout ?? 0;
 		const size = radius >= 62 ? 30 : 28;
@@ -750,6 +778,158 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 		}
 	}
 
+	/**
+	 * チューリップ（#17）。羽根の角度は物理と同じ `tulipBlades()` から取る。
+	 * 閉 = 口の上の屋根、開 = 左右へ退く。予告は縮むリングと光（2Hz、3Hz 以下）。
+	 */
+	function drawTulip(g: CanvasRenderingContext2D, view2: TulipView) {
+		if (!tulip) return;
+		const { center, radius } = tulip;
+		const pulse = tulipWarningPulse(view2.elapsed);
+
+		// 予告: 外から縮むリングと、口の内側の光。開く 1 秒前だけ。
+		if (view2.phase === 'warning') {
+			const t = Math.min(Math.max(view2.warningProgress, 0), 1);
+			const ringRadius = radius * 2.1 - radius * 1.0 * t;
+			g.save();
+			g.beginPath();
+			g.arc(center.x, center.y, ringRadius, 0, Math.PI * 2);
+			g.strokeStyle = `rgba(255, 211, 92, ${0.45 + 0.45 * pulse})`;
+			g.lineWidth = 5;
+			g.shadowColor = HOT_GOLD;
+			g.shadowBlur = 16 + 18 * pulse;
+			g.stroke();
+			g.shadowBlur = 0;
+
+			const glow = g.createRadialGradient(center.x, center.y, radius * 0.2, center.x, center.y, radius);
+			glow.addColorStop(0, `rgba(255, 211, 92, ${0.28 + 0.22 * pulse})`);
+			glow.addColorStop(1, 'rgba(255, 211, 92, 0)');
+			g.beginPath();
+			g.arc(center.x, center.y, radius, 0, Math.PI * 2);
+			g.fillStyle = glow;
+			g.fill();
+			g.restore();
+		}
+
+		// 開いている口の内側の金色の光。
+		if (view2.openness > 0.02) {
+			g.save();
+			const glow = g.createRadialGradient(center.x, center.y, radius * 0.1, center.x, center.y, radius);
+			glow.addColorStop(0, `rgba(255, 211, 92, ${0.3 * view2.openness})`);
+			glow.addColorStop(1, 'rgba(255, 211, 92, 0)');
+			g.beginPath();
+			g.arc(center.x, center.y, radius, 0, Math.PI * 2);
+			g.fillStyle = glow;
+			g.fill();
+			g.restore();
+		}
+
+		// 羽根 2 枚。
+		const bars = tulipBlades(center, radius, view2.openness);
+		for (const bar of [bars.left, bars.right]) {
+			const angle = (bladeAngleDeg(bar) * Math.PI) / 180;
+			const nx = Math.sin(angle) * (TULIP_BLADE.thickness / 2);
+			const ny = -Math.cos(angle) * (TULIP_BLADE.thickness / 2);
+
+			g.save();
+			g.beginPath();
+			g.moveTo(bar.hinge.x, bar.hinge.y);
+			g.lineTo(bar.tip.x + nx, bar.tip.y + ny);
+			g.lineTo(bar.tip.x - nx, bar.tip.y - ny);
+			g.closePath();
+			const fill = g.createLinearGradient(
+				bar.hinge.x - nx,
+				bar.hinge.y - ny,
+				bar.tip.x + nx,
+				bar.tip.y + ny
+			);
+			fill.addColorStop(0, '#b7cf8a');
+			fill.addColorStop(0.45, TULIP);
+			fill.addColorStop(1, '#4f6b32');
+			g.fillStyle = fill;
+			g.fill();
+			g.lineWidth = 3;
+			g.lineJoin = 'round';
+			g.strokeStyle = 'rgba(36, 26, 18, 0.75)';
+			g.stroke();
+
+			// 上面の光。
+			g.beginPath();
+			g.moveTo(bar.hinge.x + nx * 0.4, bar.hinge.y + ny * 0.4);
+			g.lineTo(bar.tip.x + nx * 0.72, bar.tip.y + ny * 0.72);
+			g.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+			g.lineWidth = 2;
+			g.stroke();
+			g.restore();
+		}
+
+		// 回転軸。
+		g.save();
+		g.beginPath();
+		g.arc(bars.left.hinge.x, bars.left.hinge.y, 5, 0, Math.PI * 2);
+		g.fillStyle = BRASS;
+		g.fill();
+		g.strokeStyle = 'rgba(20, 14, 10, 0.7)';
+		g.lineWidth = 1.5;
+		g.stroke();
+		g.restore();
+
+		// 払い出し（羽根の上に出す。開閉で隠れない）。
+		g.save();
+		g.font = `700 30px ${FONT}`;
+		g.textAlign = 'center';
+		g.textBaseline = 'middle';
+		g.lineWidth = 5;
+		g.strokeStyle = 'rgba(20, 13, 8, 0.85)';
+		g.fillStyle = LABEL;
+		const text = `+${TULIP_PAYOUT}`;
+		g.strokeText(text, center.x, center.y + 1);
+		g.fillText(text, center.x, center.y + 1);
+		g.restore();
+	}
+
+	/** 大当たりの「+3球」（点は出さない）。 */
+	function drawTulipBanner(g: CanvasRenderingContext2D) {
+		if (!tulip) return;
+		const win = view.captures.find(
+			(capture) => capture.pocketId === tulipId && capture.payout >= 3
+		);
+		if (!win) return;
+		const t = Math.min(win.age / TULIP_BANNER_SECONDS, 1);
+		if (t >= 1) return;
+		const at = designPoint(win.at);
+		const rise = 34 * t;
+		const alpha = t < 0.7 ? 1 : (1 - t) / 0.3;
+
+		g.save();
+		g.globalAlpha = alpha;
+		g.font = `700 46px ${FONT}`;
+		g.textAlign = 'center';
+		g.textBaseline = 'middle';
+		g.lineWidth = 8;
+		g.strokeStyle = 'rgba(20, 13, 8, 0.85)';
+		g.fillStyle = HOT_GOLD;
+		g.strokeText('+3球', at.x, at.y - 96 - rise);
+		g.fillText('+3球', at.x, at.y - 96 - rise);
+		g.restore();
+	}
+
+	/** 紙吹雪（大当たりのときだけ 100 個・2 秒）。 */
+	function drawConfetti(g: CanvasRenderingContext2D, state: ConfettiState) {
+		if (!confettiActive(state)) return;
+		g.save();
+		g.globalAlpha = confettiAlpha(state);
+		for (const particle of state.particles) {
+			g.save();
+			g.translate(particle.x, particle.y);
+			g.rotate(particle.angle);
+			g.fillStyle = CONFETTI_COLORS[particle.color % CONFETTI_COLORS.length];
+			g.fillRect(-particle.size / 2, -particle.size / 6, particle.size, particle.size / 3);
+			g.restore();
+		}
+		g.restore();
+	}
+
 	/** 放出の閃光（プレイヤーの色）。 */
 	function drawFlashes(g: CanvasRenderingContext2D) {
 		for (const flash of view.flashes) {
@@ -778,15 +958,29 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 		},
 		sync: (next: BoardView) => {
 			view = next;
+
+			// 大当たり（チューリップ +3 球）で紙吹雪をまく（#17）。同じ捕捉で 2 度まかない。
+			for (const capture of next.captures) {
+				if (capture.pocketId !== tulipId || capture.payout < 3) continue;
+				if (capture.ballId === burstCaptureId) continue;
+				burstCaptureId = capture.ballId;
+				confetti = burstConfetti(confetti, designPoint(capture.at), (burstSeed += 1));
+			}
 		},
 		render: () => {
 			const scale = (viewport.width / DESIGN_WIDTH) * pixelRatio;
+			const now = performance.now();
+			const dt = lastFrameAt === 0 ? 1 / 60 : Math.min((now - lastFrameAt) / 1000, 0.1);
+			lastFrameAt = now;
+			confetti = tickConfetti(confetti, dt);
+
 			context.setTransform(1, 0, 0, 1, 0, 0);
 			context.clearRect(0, 0, canvas.width, canvas.height);
 			context.drawImage(layer, 0, 0);
 			context.setTransform(scale, 0, 0, scale, 0, 0);
 
 			drawChute(context);
+			drawTulip(context, view.tulip);
 
 			for (const ball of view.balls) {
 				if (ball.phase !== 'lift') continue;
@@ -798,7 +992,9 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 			}
 
 			drawCaptures(context);
+			drawTulipBanner(context);
 			drawFlashes(context);
+			drawConfetti(context, confetti);
 			drawHotPocket(context, view.hot);
 		},
 		destroy: () => {
@@ -807,9 +1003,12 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 				flashes: [],
 				captures: [],
 				hot: { pocketId: HOT_POCKET_ORDER[0], remaining: 0 },
+				tulip: { phase: 'closed', openness: 0, warningProgress: 0, open: false, hold: 0, elapsed: 0 },
 				chute: [],
 				turnStart: { x: 0, y: 0 }
 			};
+			confetti = createConfetti();
+			burstCaptureId = null;
 			layer.width = 0;
 			layer.height = 0;
 		}
