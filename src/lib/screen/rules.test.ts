@@ -13,6 +13,7 @@ import {
 	releaseCleared,
 	spendBall
 } from './rules';
+import { SHISHI_DEMO_STAGE } from '../lab/shishi/stage';
 import { STAGES, DEFAULT_STAGE_ID, nextStage, stageById } from './stages';
 import { BALL_RADIUS, NAIL_RADIUS } from './stages/types';
 
@@ -91,6 +92,24 @@ describe('ステージ定義', () => {
 				}
 			}
 		}
+	});
+
+	test('鹿威しは軸・ストッパー2本・±45° の設定を持ち、板の内側に収まる', () => {
+		const stage = SHISHI_DEMO_STAGE;
+		expect(stage.shishi).toHaveLength(1);
+		const part = stage.shishi![0];
+		expect(part.limitDeg).toBe(45);
+		expect(part.width).toBeGreaterThan(0.3);
+		// 回転を止める釘が左右 1 本ずつ、羽根の先が振れる弧の上にある。
+		const stoppers = stage.nails.filter((nail) => nail.id?.startsWith(`${part.id}-stop`));
+		expect(stoppers).toHaveLength(2);
+		const [a, b] = stoppers;
+		expect(Math.sign(a.x - part.x)).not.toBe(Math.sign(b.x - part.x));
+		expect(a.x - part.x).toBeCloseTo(-(b.x - part.x), 6);
+		expect(a.z - part.z).toBeCloseTo(b.z - part.z, 6);
+		const reach = Math.hypot(a.x - part.x, a.z - part.z);
+		expect(reach).toBeGreaterThan(part.width / 2);
+		expect(stage.board.innerHalfX).toBeGreaterThan(Math.abs(part.x) + reach);
 	});
 
 	test('輪ゴムの掛かりは実在する釘の上にある', () => {

@@ -10,6 +10,7 @@ import {
 	effectiveHoleRadius,
 	stageLayout
 } from './layout';
+import { SHISHI_DEMO_DROP, SHISHI_DEMO_PIVOT, SHISHI_DEMO_STAGE } from '../../lab/shishi/stage';
 import { STUCK_CENTER_Y, StagePhysics } from './physics';
 
 const STEP = 1 / 60;
@@ -1010,5 +1011,133 @@ describe('右の隠されたレーン（完成形）', () => {
 		}
 		expect(gone).toBe(true);
 		physics.dispose();
+	});
+});
+
+describe('鹿威し（Issue #51・無動力）', () => {
+	const LIMIT = (45 * Math.PI) / 180;
+
+	test('ストッパー釘だけで ±45° 付近に止まる（ジョイントリミット無しでも）', async () => {
+		// リミットを外して、釘だけで止まることを確かめる。
+		const physics = await StagePhysics.create({ stage: SHISHI_DEMO_STAGE, shishiLimits: false });
+		let maxAbs = 0;
+		let reachedStopper = false;
+		try {
+			for (let shot = 0; shot < 4; shot++) {
+				const ball = physics.addBall(SHISHI_DEMO_DROP.x, SHISHI_DEMO_DROP.z, 0, 0.4);
+				for (let frame = 0; frame < 300; frame++) {
+					physics.step(STEP);
+					const abs = Math.abs(physics.shishiStates()[0].angle);
+					maxAbs = Math.max(maxAbs, abs);
+					if (abs >= LIMIT - 0.1) reachedStopper = true;
+					if (!physics.ballById(ball.id)) break;
+				}
+				for (let frame = 0; frame < 90; frame++) physics.step(STEP);
+			}
+		} finally {
+			physics.dispose();
+		}
+		// 釘に当たって 45° 付近で止まる（超えない）。
+		expect(reachedStopper).toBe(true);
+		expect(maxAbs, `羽根が ±45° を超えた（${((maxAbs * 180) / Math.PI).toFixed(1)}°）`).toBeLessThanOrEqual(
+			LIMIT + 0.02
+		);
+	});
+
+	test('左右のストッパー釘が羽根の角の通り道にあり、隙間が無い', () => {
+		const stage = SHISHI_DEMO_STAGE;
+		const part = stage.shishi![0];
+		const limit = (part.limitDeg * Math.PI) / 180;
+		const half = part.width / 2;
+		const cornerRadius = Math.hypot(half, part.thickness / 2);
+		const rot = (x: number, z: number, deg: number) => {
+			const t = (deg * Math.PI) / 180;
+			return { x: x * Math.cos(t) + z * Math.sin(t), z: -x * Math.sin(t) + z * Math.cos(t) };
+		};
+		// ±45° のとき回転方向の先に来る角。
+		const leading = [
+			rot(-half, part.thickness / 2, part.limitDeg),
+			rot(half, part.thickness / 2, -part.limitDeg)
+		];
+		const stoppers = stage.nails.filter((nail) => nail.id?.startsWith(`${part.id}-stop`));
+		expect(stoppers).toHaveLength(2);
+		for (const corner of leading) {
+			const target = { x: part.x + corner.x, z: part.z + corner.z };
+			const nearest = Math.min(
+				...stoppers.map((nail) => Math.hypot(nail.x - target.x, nail.z - target.z))
+			);
+			// 角の位置と釘の中心が、釘の半径以内（＝表面が重なる）。
+			expect(nearest, 'ストッパー釘が羽根の角に届いていない').toBeLessThan(0.0165);
+			expect(nearest).toBeGreaterThan(0.01);
+			expect(Math.hypot(corner.x, corner.z)).toBeCloseTo(cornerRadius, 6);
+		}
+		expect(limit).toBeCloseTo(Math.PI / 4, 6);
+	});
+
+	test('無動力で、上から連続で落とした玉が左右に交互へ振り分けられる', async () => {
+		const physics = await StagePhysics.create({ stage: SHISHI_DEMO_STAGE });
+		const exits: number[] = [];
+		const angles: number[] = [];
+		try {
+			for (let shot = 0; shot < 6; shot++) {
+				const ball = physics.addBall(SHISHI_DEMO_DROP.x, SHISHI_DEMO_DROP.z, 0, 0);
+				let exit: number | null = null;
+				for (let frame = 0; frame < 420 && exit === null; frame++) {
+					physics.step(STEP);
+					const b = physics.ballById(ball.id);
+					if (!b) break;
+					if (b.z > SHISHI_DEMO_PIVOT.z + 0.7) exit = b.x;
+				}
+				expect(exit, `${shot + 1} 球目が羽根の下を通れない（玉詰まり）`).not.toBeNull();
+				exits.push(exit ?? 0);
+				for (let frame = 0; frame < 90; frame++) physics.step(STEP);
+				angles.push(physics.shishiStates()[0].angle);
+			}
+		} finally {
+			physics.dispose();
+		}
+		for (let i = 1; i < exits.length; i++) {
+			expect(
+				Math.sign(exits[i]),
+				`${i + 1} 球目が前の玉と同じ側へ流れた（x=${exits.map((x) => x.toFixed(2)).join(', ')}）`
+			).not.toBe(Math.sign(exits[i - 1]));
+			expect(Math.abs(angles[i])).toBeLessThanOrEqual(LIMIT + 0.02);
+		}
+		expect(Math.min(...exits.map(Math.abs))).toBeGreaterThan(0.3);
+	});
+
+	test('速さと横位置を変えても詰まらず、交互に振り分けられる', async () => {
+		for (const speed of [0, 0.8, 1.6]) {
+			for (const offset of [-0.12, -0.04, 0.08]) {
+				const physics = await StagePhysics.create({ stage: SHISHI_DEMO_STAGE });
+				const exits: number[] = [];
+				try {
+					for (let shot = 0; shot < 4; shot++) {
+						const ball = physics.addBall(SHISHI_DEMO_DROP.x + offset, SHISHI_DEMO_DROP.z, 0, speed);
+						let exit: number | null = null;
+						for (let frame = 0; frame < 420 && exit === null; frame++) {
+							physics.step(STEP);
+							const b = physics.ballById(ball.id);
+							if (!b) break;
+							if (b.z > SHISHI_DEMO_PIVOT.z + 0.7) exit = b.x;
+						}
+						expect(
+							exit,
+							`speed=${speed} offset=${offset}: ${shot + 1} 球目が詰まった`
+						).not.toBeNull();
+						exits.push(exit ?? 0);
+						for (let frame = 0; frame < 90; frame++) physics.step(STEP);
+					}
+				} finally {
+					physics.dispose();
+				}
+				for (let i = 1; i < exits.length; i++) {
+					expect(
+						Math.sign(exits[i]),
+						`speed=${speed} offset=${offset}: 交互にならない（${exits.map((x) => x.toFixed(2)).join(', ')}）`
+					).not.toBe(Math.sign(exits[i - 1]));
+				}
+			}
+		}
 	});
 });
