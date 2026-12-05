@@ -13,6 +13,7 @@ import {
 	holeZone,
 	keepClear,
 	pocketRow,
+	screenBoard,
 	staggerGrid,
 	type Zone
 } from './parts';
@@ -22,8 +23,8 @@ const HOLES = [
 	{ id: 'top-centre', x: 0, z: 0.02, radius: 0.12 },
 	{ id: 'top-right', x: 0.92, z: 0.02, radius: 0.12 },
 	{ id: 'mid-left', x: -0.46, z: 0.86, radius: 0.12 },
-	{ id: 'mid-right', x: 0.46, z: 0.86, radius: 0.12 },
-	{ id: 'bottom', x: 0.08, z: 1.66, radius: 0.125 }
+	{ id: 'mid-right', x: 0.9, z: 0.4, radius: 0.12 },
+	{ id: 'bottom', x: -0.28, z: 1.6, radius: 0.125 }
 ];
 
 const ZONES: Zone[] = [
@@ -31,21 +32,14 @@ const ZONES: Zone[] = [
 	...HOLES.map((hole) => circleZone(hole.x, hole.z - 0.3, 0.32))
 ];
 
+const BOARD = screenBoard();
+
 export const CASCADE_FOREST = defineStage({
 	id: 'cascade-forest',
 	name: '大瀑布の乱釘盤',
 	tagline: '一番濃い乱釘の滝。逆ピラミッドの六つの穴へ落とす。',
 	rules: { initialBalls: 9, likesPerHole: 1 },
-	board: {
-		innerHalfX: 1.6,
-		backZ: -2.5,
-		frontZ: 2.1,
-		wallThickness: 0.16,
-		wallHeight: 0.34,
-		launch: { x: 0.57, z: -2.28 },
-		launchSpeed: { min: 2.6, max: 6.6 },
-		slopeDeg: 17
-	},
+	board: BOARD,
 	holes: HOLES,
 	nails: [
 		...staggerGrid({
@@ -74,7 +68,10 @@ export const CASCADE_FOREST = defineStage({
 			x: hole.x,
 			z: hole.z - 0.28,
 			halfGap: 0.21
-		}))
+		})),
+		// 左の壁ぎわ。玉が左へ流れたときの最後のひと跳ね。
+		{ x: -1.4, z: 0.75, id: 'west-1' },
+		{ x: -1.15, z: 0.72, id: 'west-2' }
 	].filter((nail) => Math.abs(nail.x) < 1.49 && keepClear(nail.x, nail.z, ZONES)),
 	pockets: pocketRow(1.6, [1, 0, 2, 0, 2, 0, 1]),
 	bumpers: [],

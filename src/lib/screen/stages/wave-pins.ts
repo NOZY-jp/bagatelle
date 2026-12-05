@@ -11,6 +11,7 @@ import {
 	holeZone,
 	keepClear,
 	pocketRow,
+	screenBoard,
 	staggerGrid,
 	type Zone
 } from './parts';
@@ -41,21 +42,14 @@ function waveRow(index: number): NailSpec[] {
 	return nails;
 }
 
+const BOARD = screenBoard();
+
 export const WAVE_PINS = defineStage({
 	id: 'wave-pins',
 	name: '波打ち釘のパチンコ盤',
 	tagline: 'うねる釘の波を下り、谷の下の穴を狙う。',
 	rules: { initialBalls: 8, likesPerHole: 1 },
-	board: {
-		innerHalfX: 1.6,
-		backZ: -2.5,
-		frontZ: 2.1,
-		wallThickness: 0.16,
-		wallHeight: 0.34,
-		launch: { x: 0.57, z: -2.28 },
-		launchSpeed: { min: 2.6, max: 6.6 },
-		slopeDeg: 16
-	},
+	board: BOARD,
 	holes: HOLES,
 	nails: [
 		...[0, 1, 2, 3, 4, 5, 6, 7].flatMap(waveRow),

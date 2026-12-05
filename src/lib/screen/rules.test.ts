@@ -15,6 +15,7 @@ import {
 } from './rules';
 import { STAGES, DEFAULT_STAGE_ID, nextStage, stageById } from './stages';
 import { BALL_RADIUS, NAIL_RADIUS } from './stages/types';
+import { archClearance, archLayout, archOuterEdge } from './stage/arch';
 
 describe('ステージ定義', () => {
 	test.each([
@@ -132,6 +133,53 @@ describe('ステージ定義', () => {
 			// 同じ位置に 2 本置いていない（重複 0）。
 			const keys = new Set(stage.nails.map((nail) => `${nail.x.toFixed(4)},${nail.z.toFixed(4)}`));
 			expect(keys.size).toBe(stage.nails.length);
+		}
+	});
+
+	test('釘と穴は発射位置・右のレーン・曲げ木アーチ・アーチの外側に掛かっていない', () => {
+		for (const stage of STAGES) {
+			const layout = archLayout(stage.board);
+			const { lane } = layout;
+			// 発射位置はレーンの中。玉の中心がここから動き出す。
+			const launch = { x: lane.centreX, z: lane.startZ };
+			// レーンの中（仕切りの右・アーチの入口より手前）は玉の通り道。
+			const laneMargin = 0.06;
+			const inLane = (x: number, z: number, radius: number) =>
+				x + radius > lane.wallX - laneMargin && z + radius > lane.z1 - 0.3;
+			// アーチの外側（奥の枠板とのあいだ）は玉が通らないデッドスペース。
+			const outsideArch = (x: number, z: number, radius: number) => {
+				const edge = archOuterEdge(layout, x);
+				if (edge === null) return true;
+				return z - radius < edge + 0.09;
+			};
+			// 発射位置から釘 1 本ぶん以上離す（玉の直径＋釘の直径）。
+			const launchGap = 2 * (BALL_RADIUS + NAIL_RADIUS);
+
+			for (const nail of stage.nails) {
+				expect(inLane(nail.x, nail.z, NAIL_RADIUS), `${stage.id}: 釘 ${nail.id} がレーンの中`).toBe(false);
+				expect(outsideArch(nail.x, nail.z, NAIL_RADIUS), `${stage.id}: 釘 ${nail.id} がアーチの外側`).toBe(false);
+				expect(
+					archClearance(layout, nail.x, nail.z),
+					`${stage.id}: 釘 ${nail.id} がアーチに近すぎる`
+				).toBeGreaterThan(2 * BALL_RADIUS + NAIL_RADIUS + 0.06);
+				expect(
+					Math.hypot(nail.x - launch.x, nail.z - launch.z),
+					`${stage.id}: 釘 ${nail.id} が発射位置に掛かる`
+				).toBeGreaterThan(launchGap);
+			}
+
+			for (const hole of stage.holes) {
+				expect(inLane(hole.x, hole.z, hole.radius), `${stage.id}: 穴 ${hole.id} がレーンの中`).toBe(false);
+				expect(outsideArch(hole.x, hole.z, hole.radius), `${stage.id}: 穴 ${hole.id} がアーチの外側`).toBe(false);
+				expect(
+					archClearance(layout, hole.x, hole.z),
+					`${stage.id}: 穴 ${hole.id} がアーチに近すぎる`
+				).toBeGreaterThan(hole.radius + BALL_RADIUS + 0.06);
+				expect(
+					Math.hypot(hole.x - launch.x, hole.z - launch.z),
+					`${stage.id}: 穴 ${hole.id} が発射位置に掛かる`
+				).toBeGreaterThan(hole.radius + BALL_RADIUS);
+			}
 		}
 	});
 

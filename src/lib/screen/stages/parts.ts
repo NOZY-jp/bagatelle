@@ -250,6 +250,38 @@ export function pocketRow(
 }
 
 /**
+ * `/screen` の盤の寸法。全ステージ共通（右に発射レーンと曲げ木アーチ）。
+ *
+ * ステージごとにここを写すと、発射位置・レーン・アーチの計算が少しずつ
+ * ずれて「アーチの外に釘」「レーンに穴」が生まれる。寸法はこの 1 か所だけに
+ * 置き、ステージは `screenBoard()` を通して受け取る。値は `first-board` の
+ * 完成形（`frontZ: 2.0`, `launch.x: 1.52`）に合わせてある。
+ */
+export const SCREEN_BOARD = {
+	innerHalfX: 1.6,
+	backZ: -2.5,
+	frontZ: 2.0,
+	wallThickness: 0.16,
+	wallHeight: 0.34,
+	slopeDeg: 16,
+	launch: { x: 1.52, z: -2.28 },
+	// アーチを上りきって左まで回るには、レーンを抜けた時点で 3.6 m/s 以上
+	// 要る。`/lab/corinth` の実測値（3.6〜5.55）に合わせる。
+	launchSpeed: { min: 2.6, max: 6.6 }
+} as const;
+
+/**
+ * ステージの盤を共通寸法から作る。ポケットの範囲（レーンとの取り合い）も
+ * ここで決めるので、ステージ側は `pocketSpan` を書かない。
+ */
+export function screenBoard(
+	overrides: Partial<Omit<StageDefinition['board'], 'pocketSpan'>> = {}
+): StageDefinition['board'] {
+	const board = { ...SCREEN_BOARD, ...overrides };
+	return { ...board, pocketSpan: lanePockets(board, archLayout(board)) };
+}
+
+/**
  * 右の発射レーンと曲げ木アーチに掛かる釘を落とす判定を作る。
  *
  * `#39` 以降、玉は右下のレーンを駆け上がり、上のアーチを回って左へ

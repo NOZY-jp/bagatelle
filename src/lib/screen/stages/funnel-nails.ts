@@ -1,4 +1,14 @@
-import { circleZone, defineStage, gatePair, holeZone, keepClear, nailRow, pocketRow, staggerGrid } from './parts';
+import {
+	circleZone,
+	defineStage,
+	gatePair,
+	holeZone,
+	keepClear,
+	nailRow,
+	pocketRow,
+	screenBoard,
+	staggerGrid
+} from './parts';
 
 const holes = [
 	{ id: 'top', x: 0, z: -0.46, radius: 0.13 },
@@ -15,21 +25,14 @@ const gates = [
 ];
 const clearances = [...holes.map(holeZone), ...gates.map((pin) => circleZone(pin.x, pin.z, 0.24))];
 
+const BOARD = screenBoard();
+
 export const FUNNEL_NAILS = defineStage({
 	id: 'funnel-nails',
 	name: 'じょうごの釘盤',
 	tagline: '山形の釘を越え、菱形に並ぶ四つの穴を狙う。',
 	rules: { initialBalls: 7, likesPerHole: 1 },
-	board: {
-		innerHalfX: 1.6,
-		backZ: -2.5,
-		frontZ: 2.1,
-		wallThickness: 0.16,
-		wallHeight: 0.34,
-		launch: { x: 0.57, z: -2.28 },
-		launchSpeed: { min: 2.6, max: 6.6 },
-		slopeDeg: 16
-	},
+	board: BOARD,
 	holes,
 	nails: [
 		...ridge,

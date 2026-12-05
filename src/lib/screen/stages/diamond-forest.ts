@@ -12,6 +12,7 @@ import {
 	holeZone,
 	keepClear,
 	pocketRow,
+	screenBoard,
 	staggerGrid,
 	type Zone
 } from './parts';
@@ -30,21 +31,14 @@ const ZONES: Zone[] = [
 	...HOLES.map((hole) => circleZone(hole.x, hole.z - 0.34, 0.36))
 ];
 
+const BOARD = screenBoard();
+
 export const DIAMOND_FOREST = defineStage({
 	id: 'diamond-forest',
 	name: '千本釘のダイヤ盤',
 	tagline: '細かい千本釘の森。ダイヤに並ぶ五つの穴を縫って狙う。',
 	rules: { initialBalls: 8, likesPerHole: 1 },
-	board: {
-		innerHalfX: 1.6,
-		backZ: -2.5,
-		frontZ: 2.1,
-		wallThickness: 0.16,
-		wallHeight: 0.34,
-		launch: { x: 0.57, z: -2.28 },
-		launchSpeed: { min: 2.6, max: 6.6 },
-		slopeDeg: 16
-	},
+	board: BOARD,
 	holes: HOLES,
 	nails: [
 		...staggerGrid({

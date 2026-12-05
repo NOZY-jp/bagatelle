@@ -13,6 +13,7 @@ import {
 	holeZone,
 	keepClear,
 	pocketRow,
+	screenBoard,
 	staggerGrid,
 	type Zone
 } from './parts';
@@ -32,21 +33,14 @@ const ZONES: Zone[] = [
 	...HOLES.map((hole) => circleZone(hole.x, hole.z, hole.radius + 0.26))
 ];
 
+const BOARD = screenBoard();
+
 export const DOUBLE_FUNNEL_STAR = defineStage({
 	id: 'double-funnel-star',
 	name: '二段じょうごの星盤',
 	tagline: '山形とじょうごの二段構え。星に並ぶ五つの穴へ。',
 	rules: { initialBalls: 8, likesPerHole: 1 },
-	board: {
-		innerHalfX: 1.6,
-		backZ: -2.5,
-		frontZ: 2.1,
-		wallThickness: 0.16,
-		wallHeight: 0.34,
-		launch: { x: 0.57, z: -2.28 },
-		launchSpeed: { min: 2.6, max: 6.6 },
-		slopeDeg: 16
-	},
+	board: BOARD,
 	holes: HOLES,
 	nails: dedupeNails(
 		[
