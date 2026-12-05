@@ -23,6 +23,19 @@ try {
 		hasTouch: true
 	});
 	const page = await context.newPage();
+	await page.addInitScript(() => {
+		window.phoneAudio = [];
+		const Native = window.AudioContext;
+		window.AudioContext = class extends Native {
+			constructor(...args) {
+				super(...args);
+				const gains = [];
+				window.phoneAudio.push({ context: this, gains });
+				const createGain = this.createGain.bind(this);
+				this.createGain = () => { const gain = createGain(); gains.push(gain); return gain; };
+			}
+		};
+	});
 	page.on('pageerror', (e) => failures.push(e.message));
 	const screen = await browser.newPage({
 		viewport: { width: 1000, height: 800 }
@@ -68,6 +81,13 @@ try {
 		await touch('touchStart');
 		for (let y = 690; y <= to; y += 10) await touch('touchMove', 300, y);
 	}
+	assert.equal(await page.locator('main').innerText(), '', 'only the wooden launcher is visible');
+	assert.equal(await page.locator('button').count(), 0);
+	assert.equal(await page.evaluate(() => window.phoneAudio.length), 0, 'audio waits for a gesture');
+	await touch('touchStart', 100, 200);
+	await touch('touchEnd');
+	await page.waitForFunction(() => window.phoneAudio.length === 2 && window.phoneAudio.every(a => a.context.state === 'running'));
+	assert.ok(await page.evaluate(() => window.phoneAudio.every(a => a.gains[0].gain.value > 0)), 'sound starts enabled');
 	await draw(730);
 	await wait('[data-loaded="true"]');
 	assert.ok(Number((await state()).pull) < 65, 'loads with about half of the stroke');
@@ -140,7 +160,8 @@ try {
 	console.log('screen after', after);
 	await page.screenshot({ path: `${shots}/04-empty.png` });
 	await screen.screenshot({ path: `${shots}/05-screen.png` });
-	await page.getByRole('button', { name: '玉を補充する' }).click();
+	// Refill is supplied by pocket events in play; use the runtime hook for this isolated suite.
+	await page.evaluate(() => window.__bagatellePhone.refill());
 	await wait('[data-remaining="8"]');
 	// A failed response after server acceptance must be retryable without creating a second throw.
 	let intercepted = false;
@@ -152,20 +173,13 @@ try {
 	});
 	await draw();
 	await touch('touchEnd');
-	await page.getByRole('button', { name: /再送する/ }).waitFor();
 	await screen.waitForFunction(() => window.phoneThrows.length === 9);
-	await page.getByRole('button', { name: /再送する/ }).click();
+	// With no HUD, a lost response retries automatically using the original request ID.
 	await wait('[data-sent="9"]');
 	await page.waitForTimeout(300);
 	assert.equal(await screen.evaluate(() => window.phoneThrows.length), 9);
 	await page.unroute('**/_app/remote/**');
-	await page.getByRole('button', { name: '音をオフにする' }).click();
-	assert.equal(
-		await page
-			.getByRole('button', { name: '音をオンにする' })
-			.getAttribute('aria-pressed'),
-		'false'
-	);
+	assert.equal(await page.locator('main').innerText(), '', 'no HUD appears after retries or refill');
 	for (const [width, height] of [
 		[360, 640],
 		[430, 932],

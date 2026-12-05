@@ -287,6 +287,8 @@ export function createPhoneRuntime(options: {
 	}
 	function down(event: PointerEvent) {
 		if (!event.isPrimary || event.button !== 0 || pointer !== null) return;
+		// Any first touch unlocks the default-on sound, including touches on the stock.
+		audio.unlock();
 		const p = locate(event);
 		if (
 			Math.abs(p.x - PHONE.laneX) > 0.72 ||
@@ -296,7 +298,6 @@ export function createPhoneRuntime(options: {
 			return;
 		if (!session.begin()) return;
 		event.preventDefault();
-		audio.unlock();
 		pointer = event.pointerId;
 		startZ = p.z;
 		startPull = session.pull;
@@ -364,8 +365,8 @@ export function createPhoneRuntime(options: {
 		camera.top = worldHeight / 2;
 		camera.bottom = -worldHeight / 2;
 		const centerZ = 12.8 - worldHeight / 2;
-		// A gentle view from the near edge reveals the pin shafts and cover lip.
-		camera.position.z = centerZ + 7;
+		// Look along the board from the near edge so the pin shafts show below their heads.
+		camera.position.z = centerZ + 17.5;
 		camera.lookAt(3, 0, centerZ);
 		camera.updateProjectionMatrix();
 		camera.updateMatrixWorld();
