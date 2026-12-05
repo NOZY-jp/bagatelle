@@ -46,11 +46,8 @@ export class CorinthAudio {
 		this.volume = clamp(options.volume ?? 0.85, 0, 1);
 	}
 
-	/**
-	 * Create or resume the audio context. Browsers refuse to start one outside a user
-	 * gesture, so the page calls this from the first pointer or key press.
-	 */
-	unlock(): void {
+	/** Allocate samples during loading without attempting to resume playback. */
+	prepare(): void {
 		if (!this.ctx) {
 			const Ctor =
 				window.AudioContext ??
@@ -90,7 +87,12 @@ export class CorinthAudio {
 				return;
 			}
 		}
-		if (this.ctx.state === 'suspended') void this.ctx.resume();
+	}
+
+	/** Resume playback from a user gesture after the samples have been prepared. */
+	unlock(): void {
+		this.prepare();
+		if (this.ctx?.state === 'suspended') void this.ctx.resume();
 	}
 
 	/** Turn one embedded 16-bit PCM clip into an AudioBuffer. */

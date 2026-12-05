@@ -32,6 +32,8 @@ import { BALL_RADIUS, BOARD_THICKNESS, NAIL_RADIUS, type StageDefinition } from 
 export type Viewport = { width: number; height: number };
 
 export type StageScene = {
+	/** Compile and upload all participant skins before accepting a shot. */
+	prepare(): Promise<void>;
 	resize(viewport: Viewport): void;
 	/** 画面のクリック位置を板面座標にする（Raycaster。板の傾きも込み）。 */
 	boardPointAt(clientX: number, clientY: number): { x: number; z: number } | null;
@@ -935,6 +937,27 @@ export function createStageScene(
 		return entry;
 	}
 
+	async function prepare() {
+		// The first visible transmissive marble otherwise compiles programs and
+		// uploads geometry during play (measured 100–667 ms RAF gaps). Compile all
+		// skin/material combinations while loading, then exercise the real render
+		// passes offscreen so transmission/shadow targets are allocated too.
+		for (let skin = 0; skin < MARBLE_SKINS.length; skin++) {
+			const entry = addBallMesh(-skin - 1, skin);
+			entry.marble.group.position.set(0, BOARD_THICKNESS + BALL_RADIUS, 0);
+		}
+		const target = new THREE.WebGLRenderTarget(64, 64);
+		try {
+			await renderer.compileAsync(scene, camera);
+			renderer.setRenderTarget(target);
+			renderer.render(scene, camera);
+		} finally {
+			renderer.setRenderTarget(null);
+			target.dispose();
+			for (let skin = 0; skin < MARBLE_SKINS.length; skin++) removeBallMesh(-skin - 1);
+		}
+	}
+
 	function removeBallMesh(id: number) {
 		const entry = ballMeshes.get(id);
 		if (!entry) return;
@@ -1036,6 +1059,7 @@ export function createStageScene(
 	}
 
 	return {
+		prepare,
 		resize(next: Viewport) {
 			renderer.setSize(next.width, next.height, false);
 			fitCamera(Math.max(0.1, next.width / Math.max(1, next.height)));

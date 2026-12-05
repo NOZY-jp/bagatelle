@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import type { Throw } from '../../lib/server/throws';
 	import { DEFAULT_STAGE_ID, STAGES, stageById, nextStage } from '../../lib/screen/stages';
 	import type { StageRuntime } from '../../lib/screen/stage/runtime';
 	import type { StageDefinition } from '../../lib/screen/stages/types';
@@ -35,7 +36,8 @@
 	}
 
 	/** SSE の投球を、いまのステージの実行に渡す。 */
-	let deliver: ((power: number, angle: number, randomness: number) => void) | null = null;
+	let deliver: ((event: Throw) => void) | null = null;
+	const pendingThrows: Throw[] = [];
 
 	let runtime: StageRuntime | null = null;
 	let generation = 0;
@@ -58,6 +60,7 @@
 		runtime?.dispose();
 		runtime = null;
 		status = 'loading';
+		deliver = null;
 		const carried = keepLikes ? (likesTotal ?? 0) : 0;
 
 		try {
@@ -71,6 +74,12 @@
 				onState: (state) => {
 					if (mine !== generation) return;
 					likesTotal = state.likes;
+				},
+				onPocket: (event) => {
+					void fetch('/api/pocket', {
+						method: 'POST', headers: { 'content-type': 'application/json' },
+						body: JSON.stringify(event)
+					}).catch(() => {});
 				},
 				onEscape: (event) => {
 					if (mine !== generation) return;
@@ -87,12 +96,14 @@
 			// 動作確認用のフック（Playwright から穴へ落とす・全埋めを進める）。
 			(window as unknown as { __bagatelleScreen?: { runtime: StageRuntime; stageId: string } })
 				.__bagatelleScreen = { runtime: created, stageId: next.id };
-			deliver = (power, angle, randomness) => {
+			deliver = (event) => {
+				const { power, angle, randomness } = event;
 				// 既存の SSE の角度（0 = 真上、右肩上がり）を、盤面の左右の振りへ写す。
 				const maxAngle = Math.PI / 2;
 				const aim = -Math.min(1, Math.max(0, angle / maxAngle)) * (0.4 + randomness * 0.6);
-				created.launch(power, aim);
+				created.launch(power, aim, event);
 			};
+			for (const event of pendingThrows.splice(0)) deliver(event);
 		} catch (error) {
 			status = 'error';
 			failure = error instanceof Error ? error.message : String(error);
@@ -197,15 +208,12 @@
 
 		sourceRef.addEventListener('throw', (event: MessageEvent<string>) => {
 			try {
-				const data = JSON.parse(event.data) as {
-					power?: number;
-					angle?: number;
-					randomness?: number;
-				};
-				const power = Number(data.power ?? 0.8);
-				const angle = Number(data.angle ?? 0);
-				const randomness = Number(data.randomness ?? 0);
-				deliver?.(power, angle, randomness);
+				const data = JSON.parse(event.data) as Throw;
+				if (deliver) deliver(data);
+				else {
+					pendingThrows.push(data);
+					if (pendingThrows.length > 128) pendingThrows.shift();
+				}
 			} catch {
 				// 壊れたイベントは捨てる
 			}
@@ -234,6 +242,7 @@
 			runtime?.dispose();
 			runtime = null;
 			deliver = null;
+			pendingThrows.length = 0;
 			void disposed;
 		};
 	});

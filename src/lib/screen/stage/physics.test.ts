@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { STAGES, stageById } from '../stages';
+import { PhoneSession, PHONE } from '../../phone/session';
 import { BALL_DIAMETER, hangingRing } from '../stages/parts';
 import { BALL_RADIUS, BOARD_THICKNESS, type HangingRingSpec, type StageDefinition } from '../stages/types';
 import { hangingRingLayout } from './hanging-ring';
@@ -18,13 +19,14 @@ import { STUCK_CENTER_Y, StagePhysics, type StageImpact } from './physics';
 
 const STEP = 1 / 60;
 
-/** 釘と穴だけで遊ぶ 5 ステージ（すべてゴム 0 本）。 */
+/** 釘と穴だけで遊ぶ 6 ステージ（すべてゴム 0 本）。 */
 const NAIL_STAGES = [
 	'funnel-nails',
 	'diamond-forest',
 	'wave-pins',
 	'double-funnel-star',
-	'cascade-forest'
+	'cascade-forest',
+	'staggered-holes'
 ];
 
 for (const id of NAIL_STAGES) {
@@ -34,9 +36,10 @@ for (const id of NAIL_STAGES) {
 		const powersForHole: number[][] = stage.holes.map(() => []);
 		let pockets = 0;
 
-		// 1. power 10〜100% を掃引する。どの発射も 10 秒以内に穴かポケットへ決着し、
+		// 1. power 0〜100% を 0.5% 刻みで掃引する。速度の二乗への補間では
+		//    1% 刻みが穴へ届く軌道を飛ばすため、弱打も含めて細かく調べる。
 		//    途中で止まったまま（玉詰まり）にならないこと。
-		for (let percent = 10; percent <= 100; percent++) {
+		for (let percent = 0; percent <= 100; percent += 0.5) {
 			let settled = false;
 			const physics = await StagePhysics.create({
 				stage,
@@ -97,15 +100,15 @@ for (const id of NAIL_STAGES) {
 					const tries = new Set<number>();
 					for (const power of powersForHole[hole]) {
 						for (const d of [0, -0.01, 0.01, -0.02, 0.02]) {
-							const p = Math.round((power + d) * 100) / 100;
-							if (p >= 0.1 && p <= 1) tries.add(p);
+							const p = Math.round((power + d) * 200) / 200;
+							if (p >= 0 && p <= 1) tries.add(p);
 						}
 					}
 					let done = false;
 					for (const power of tries) {
 						if ((done = tryPower(power))) break;
 					}
-					for (let percent = 10; percent <= 100 && !done; percent++) {
+					for (let percent = 0; percent <= 100 && !done; percent += 0.5) {
 						done = tryPower(percent / 100);
 					}
 				}
@@ -938,9 +941,10 @@ describe('穴の接触境界', () => {
 		}
 	});
 
-	test('障害物を残した実ステージの全穴で、8 方向からの偏心投入がすべてクリアランス内に固定される', async () => {
-		const inradiusFactor = Math.cos(Math.PI / HOLE_SEGMENTS);
-		for (const stage of STAGES) {
+	test.each(STAGES.filter((stage) => stage.holes.length > 0).map((stage) => [stage.name, stage] as const))(
+		'%s: 障害物を残した全穴で、8 方向からの偏心投入がすべてクリアランス内に固定される',
+		async (_name, stage) => {
+			const inradiusFactor = Math.cos(Math.PI / HOLE_SEGMENTS);
 			const layout = stageLayout(stage);
 			for (let hi = 0; hi < stage.holes.length; hi++) {
 				const hole = layout.holes[hi];
@@ -963,7 +967,7 @@ describe('穴の接触境界', () => {
 				}
 			}
 		}
-	});
+	);
 
 	test('全ステージで同期縮小後の全埋め落下が木口へ食い込まず 1 秒以内に完了し 2 周目も再捕捉できる', async () => {
 		const inradiusFactor = Math.cos(Math.PI / HOLE_SEGMENTS);
@@ -1062,6 +1066,45 @@ describe('下部ポケット（docs/game-rules.md §4）', () => {
 });
 
 describe('右の隠されたレーン（完成形）', () => {
+	for (const stage of STAGES)
+		for (const pull of [1, 1.2, PHONE.pull])
+			test(`${stage.id}: phone pull ${pull} leaves the arch and rolls down`, async () => {
+				const phone = new PhoneSession();
+				const advance = (seconds: number) => {
+					for (let i = 0; i < seconds * 240; i++) phone.step(1 / 240);
+				};
+				advance(2);
+				phone.begin(); phone.draw(PHONE.pull); phone.end(true); advance(5);
+				let power = -1;
+				phone.onExit = (value) => { power = value; };
+				phone.begin(); phone.draw(pull); advance(1.5); phone.end(); advance(3);
+				expect(power).toBeGreaterThan(0);
+				const physics = await StagePhysics.create({ stage });
+				const ball = physics.launch(power, 0);
+				let entered = false, enteredBoard = false, descended = false, captured = false, returned = false;
+				let highest = 0;
+				let previous = ball;
+				for (let i = 0; i < 12 * 60; i++) {
+					physics.step(STEP);
+					const current = physics.ballById(ball.id);
+					if (!current) {
+						returned ||= enteredBoard && previous.x > physics.arch.lane.wallX - 0.02 && previous.z > physics.arch.lane.z1 - BALL_RADIUS;
+						break;
+					}
+					if (!descended) highest = Math.max(highest, current.y);
+					entered ||= current.z < physics.arch.lane.z1;
+					enteredBoard ||= entered && current.x < physics.arch.lane.wallX - 0.1;
+					descended ||= enteredBoard && current.z > 0;
+					captured ||= enteredBoard && current.stuck;
+					returned ||= enteredBoard && current.x > physics.arch.lane.wallX && current.z >= physics.arch.lane.z1;
+					previous = current;
+				}
+				expect(entered).toBe(true);
+				// A hole above z=0 or a nail returning a cleared shot is normal play.
+				expect(descended || captured || (pull < PHONE.pull && returned)).toBe(true);
+				expect(highest).toBeLessThan(BOARD_THICKNESS + BALL_RADIUS + 0.05);
+				physics.dispose();
+			});
 	test('発射はレーンの下端から奥へ弾き上げ、蓋の下を抜けてアーチへ乗る', async () => {
 		const stage = STAGES[0];
 		const physics = await StagePhysics.create({ stage });
@@ -1102,7 +1145,9 @@ describe('右の隠されたレーン（完成形）', () => {
 	});
 
 	test('力を弱く撃つとレーンの底で静かに回収される（盤面には出ない）', async () => {
-		const stage = STAGES[0];
+		// A deliberately underpowered lane still recovers a returning marble.
+		const original = STAGES[0];
+		const stage = { ...original, board: { ...original.board, launchSpeed: { min: 2.6, max: 6 } } };
 		const physics = await StagePhysics.create({ stage });
 		const ball = physics.launch(0, 0);
 		let gone = false;
