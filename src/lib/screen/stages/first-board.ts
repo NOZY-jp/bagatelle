@@ -6,7 +6,15 @@
  * parts.ts に任せる。
  */
 import type { StageDefinition } from './types';
-import { defineStage, holeZone, keepClear, pocketRow, staggerGrid, zoneDistance } from './parts';
+import {
+	defineStage,
+	holeZone,
+	keepClear,
+	lanePockets,
+	pocketRow,
+	staggerGrid,
+	zoneDistance
+} from './parts';
 import { archClearance, archLayout, archOuterEdge } from '../stage/arch';
 
 const HOLES = [
@@ -17,9 +25,7 @@ const HOLES = [
 
 const ZONES = HOLES.map(holeZone).concat([
 	// 下部ポケットの手前は、玉が落ちる通り道として空ける。
-	{ kind: 'circle' as const, x: 0, z: 1.62, r: 0.5 },
-	// 発射台のまわり。
-	{ kind: 'circle' as const, x: 0.9, z: -2.2, r: 0.55 }
+	{ kind: 'circle' as const, x: 0, z: 1.62, r: 0.5 }
 ]);
 
 /** 盤の寸法。釘を切るのに先に要る（アーチ・レーンの余白計算）。 */
@@ -34,8 +40,12 @@ const BOARD = {
 	// アーチを上りきって左まで回るには、レーンを抜けた時点で 3.6 m/s 以上
 	// 要る（アーチの頂点は板の面から 1.5 上、重力の板面成分 2.7 m/s² で
 	// 登る）。`/lab/corinth` の実測値（3.6〜5.55）に合わせる。
-	launchSpeed: { min: 3.9, max: 6.0 }
+	launchSpeed: { min: 2.6, max: 6.6 }
 } as const;
+
+/** レーンとポケットの取り合いは寸法から決める（ステージごとに手で書かない）。 */
+const ARCH = archLayout(BOARD);
+const POCKETS = lanePockets(BOARD, ARCH);
 
 export const FIRST_BOARD: StageDefinition = defineStage({
 	id: 'first-board',
@@ -45,14 +55,14 @@ export const FIRST_BOARD: StageDefinition = defineStage({
 		initialBalls: 6,
 		likesPerHole: 1
 	},
-	board: BOARD,
+	board: { ...BOARD, pocketSpan: POCKETS },
 	holes: HOLES,
-	pockets: pocketRow(1.6, [0, 2, 0, 1, 0, 0]),
+	pockets: pocketRow(BOARD.innerHalfX, [0, 2, 0, 1, 0, 0], POCKETS),
 	nails: (() => {
 		// 右のレーンと曲げ木アーチには釘を置かない。アーチは玉を運ぶ道で、
 		// 途中に釘が 1 本でも立つと乗り上げて跳ねる（`/lab/corinth` と同じ
 		// 余白の取り方）。
-		const layout = archLayout({ board: BOARD } as StageDefinition);
+		const layout = ARCH;
 		const clearance = 0.08 * 2 + 0.09;
 		// レーンの中と、アーチの**外側**（上枠とのデッドスペース）には
 		// 釘を置かない。アーチは半円なので、その外側は玉が通らない場所で、

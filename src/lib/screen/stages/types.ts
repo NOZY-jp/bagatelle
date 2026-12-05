@@ -33,9 +33,12 @@ export type HoleSpec = {
 	radius: number;
 };
 
-/**
- * 下部ポケット。数字のあるポケットに入るとその数だけ手持ちが増え、
+/** 下部ポケット。数字のあるポケットに入るとその数だけ手持ちが増え、
  * 数字なし（payout 0）はハズレ。並び順は左から右。
+ *
+ * `/screen` のポケットは**右のレーンに載らない位置**までしか届かない。
+ * レーンの仕切り（`stage/arch.ts` の `lane.wallX`）から右は発射レーンなので、
+ * 6 つの枠は盤の中央から左へ寄せて並べる（`parts.pocketRow`）。
  */
 export type PocketSpec = {
 	id: string;
@@ -85,6 +88,12 @@ export type BoardSpec = {
 	launch: Vec2;
 	/** 強さ 0..1 に対応する初速（m/s）。 */
 	launchSpeed: { min: number; max: number };
+	/**
+	 * 下部ポケットの列が占める x の範囲（内法）。右に発射レーンがある盤は
+	 * レーンの仕切りの左で止める（省略時は -innerHalfX..+innerHalfX）。
+	 * 幅の合計はこの範囲に一致させる（`parts.pocketRow` に渡す）。
+	 */
+	pocketSpan?: { from: number; to: number };
 	/**
 	 * 下部ポケットの入口（z）。玉の中心がここを越えたら、x でポケットを決める。
 	 * 省略時は frontZ - wallThickness。

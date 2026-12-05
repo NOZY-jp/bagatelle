@@ -39,6 +39,39 @@ import {
 } from '../stages/types';
 
 const FIXED_STEP = 1 / 60;
+/**
+ * 三角形メッシュ（床・受け皿・アーチ）の内部エッジ処理。
+ *
+ * 既定のままだと、**平らな床の三角形の継ぎ目**で玉が跳ね上げられる
+ * （実測: 面と水平に 6.4 m/s で滑っている玉が、三角形の内部エッジを
+ * 越えた瞬間に鉛直 2.7 m/s で跳んだ。玉は `y = 0.16 + 半径` にいるのに、
+ * 隣の三角形との法線の折れを「段差」と解釈していた）。
+ * `FIX_INTERNAL_EDGES_TWO_SIDED` は隣接する三角形の法線を見て接触点の
+ * 法線を補正するので、継ぎ目が消える。表裏どちらの接触にも効く。
+ */
+const TRIMESH_FLAGS = RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES_TWO_SIDED;
+/**
+ * 当たり判定のグループ（Rapier の `CollisionGroups`）。
+ *
+ * 右のレーンは蓋の下に隠れていて、参加者は各自のスマホから**同時に**弾く。
+ * レーンの中の玉どうしがぶつかると、後から弾いた人の玉が先の玉に
+ * はじかれて弱くなる（マルチプレイの非干渉）。そこでレーンの中にいる
+ * あいだの玉は `LANE` グループにし、**盤面のものとは当たるが、玉同士
+ * では当たらない**ようにする。盤面へ出た瞬間に `BOARD` へ戻す。
+ *
+ * 16 bit のうち上位 16 bit が「属するグループ」、下位 16 bit が
+ * 「当たるグループ」。玉は「自分のグループ」と「盤面」だけに当たる。
+ */
+const GROUP_BOARD = 0x0001;
+const GROUP_LANE = 0x0002;
+/** 盤面に出た玉: 盤面のもの（壁・木・釘・ゴム）と、盤面の玉に当たる。 */
+const BALL_GROUP_BOARD = (GROUP_BOARD << 16) | GROUP_BOARD;
+/** レーンの中の玉: 盤面のものには当たるが、玉（盤面・レーン）には当たらない。 */
+const BALL_GROUP_LANE = (GROUP_LANE << 16) | GROUP_BOARD;
+/** 盤面の静止物: どちらの玉にも当たる。 */
+const STATIC_GROUP = (GROUP_BOARD << 16) | (GROUP_BOARD | GROUP_LANE);
+/** レーンの壁・仕切り・蓋・アーチ: レーンの玉にも当たる。 */
+const LANE_STATIC_GROUP = STATIC_GROUP;
 const MAX_STEPS_PER_FRAME = 5;
 const GRAVITY = 9.81;
 
@@ -91,6 +124,21 @@ export type StagePhysicsOptions = {
 	onTray?: (ball: number, x: number, z: number) => void;
 };
 
+/**
+ * 次の玉とプランジャーの位置。
+ *
+ * 玉はレーンの下端に**出現するのではなく、最初からそこに置いてある**。
+ * `hold` はその 1 個を台の上に固定し（引き絞った位置に滑らせる）、
+ * `launch` はその 1 個に初速を与える。撃ったあとは次の玉が同じ位置に
+ * 現れる（`pending`）。1 投 = 1 球の数え方が物理だけで閉じる。
+ */
+export type LaneBall = {
+	ball: number;
+	x: number;
+	y: number;
+	z: number;
+};
+
 type Tag =
 	| { kind: 'wood' }
 	| { kind: 'nail'; index: number }
@@ -127,6 +175,8 @@ export class StagePhysics {
 	readonly route: ReturnRoute;
 	/** 右のレーンと曲げ木アーチの寸法（scene も同じ数字を読む）。 */
 	readonly arch: ArchLayout;
+	/** レーンの中にいる玉の id（発射ごとに 1 個まで）。 */
+	private readonly inLane = new Set<number>();
 	/** まだ判定していない、穴の中で揺れている玉の静止タイマー。 */
 	private readonly settling = new Map<number, number>();
 	private readonly onImpact?: (impact: StageImpact) => void;
@@ -177,12 +227,13 @@ export class StagePhysics {
 		world.numSolverIterations = 8;
 
 		const events = new RAPIER.EventQueue(true);
+		const arch = archLayout(stage.board);
 		const self = new StagePhysics(
 			world,
 			events,
 			options,
 			returnRoute(stage),
-			archLayout(stage)
+			arch
 		);
 		self.build();
 		return self;
@@ -266,7 +317,7 @@ export class StagePhysics {
 		const floorVertices = new Float32Array(verts);
 		const floorIndices = new Uint32Array(indices);
 		const floor = world.createCollider(
-			RAPIER.ColliderDesc.trimesh(floorVertices, floorIndices)
+			RAPIER.ColliderDesc.trimesh(floorVertices, floorIndices, TRIMESH_FLAGS)
 				.setFriction(0.04)
 				.setRestitution(0.14)
 				.setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
@@ -307,7 +358,11 @@ export class StagePhysics {
 				faces.push(centre, RING + j, RING + i);
 			}
 			const collider = world.createCollider(
-				RAPIER.ColliderDesc.trimesh(new Float32Array(vertices), new Uint32Array(faces))
+				RAPIER.ColliderDesc.trimesh(
+					new Float32Array(vertices),
+					new Uint32Array(faces),
+					TRIMESH_FLAGS
+				)
 					// すり鉢は滑らせる。摩擦があると斜面の途中で止まる。
 					.setFriction(0.04)
 					.setRestitution(0.04)
@@ -334,9 +389,33 @@ export class StagePhysics {
 			this.tag(collider, { kind: 'wood' });
 		};
 		// 奥と左右の枠板。手前は下部ポケットに向かって開いている。
+		// 右の枠板はレーンの外壁でもある（玉はレーンの中でしか走らない）。
 		addRail(wallThickness / 2, halfZ + wallThickness, -innerHalfX - wallThickness / 2, centreZ);
 		addRail(wallThickness / 2, halfZ + wallThickness, innerHalfX + wallThickness / 2, centreZ);
 		addRail(innerHalfX + wallThickness, wallThickness / 2, 0, backZ - wallThickness / 2);
+
+		// 手前の縁のうち、下部ポケットの無いところ（左の端からポケットの桶の
+		// 右端まで）を塞ぐ。ここが開いていると、玉はポケットの外から
+		// 板の外（台の上）へ落ち、ポケットにも入らず消えてしまう。
+		{
+			const { from: pocketLeft } = this.pocketSpan();
+			const pocketRight = this.pocketRightX();
+			const lipZ = frontZ + 0.04;
+			for (const [from, to] of [
+				[-outerHalfX, pocketLeft],
+				[pocketRight, outerHalfX]
+			]) {
+				const span = to - from;
+				if (span < 0.01) continue;
+				const collider = world.createCollider(
+					RAPIER.ColliderDesc.cuboid(span / 2, halfWall, 0.04)
+						.setTranslation((from + to) / 2, wallY, lipZ)
+						.setFriction(0.3)
+						.setRestitution(0.1)
+				);
+				this.tag(collider, { kind: 'wood' });
+			}
+		}
 
 		// 下部ポケットの仕切り。
 		//
@@ -350,8 +429,10 @@ export class StagePhysics {
 		const finHalfZ = (finZ1 - finZ0) / 2;
 		const finZ = (finZ0 + finZ1) / 2;
 		const finY = BOARD_THICKNESS + 0.09;
-		const totalWidth = stage.pockets.reduce((sum, pocket) => sum + pocket.width, 0);
-		let left = -totalWidth / 2;
+		const { from: pocketLeft, to: pocketRight } = this.pocketSpan();
+		const totalWidth = pocketRight - pocketLeft;
+		const pocketCentreX = (pocketLeft + pocketRight) / 2;
+		let left = pocketLeft;
 		for (let i = 0; i < stage.pockets.length - 1; i++) {
 			left += stage.pockets[i].width;
 			const divider = world.createCollider(
@@ -366,7 +447,7 @@ export class StagePhysics {
 		// ポケットの桶と屋根。
 		//
 		// 玉は板の手前の縁から桶に落ち、屋根の下へ転がり込んでから回収される。
-		// 屋根があるので「玉がプツッと消える」瞬間が画面に出ない。
+		// 屋根があるので「玉がプッと消える」瞬間が画面に出ない。
 		{
 			const pocket = route.pocket;
 			const spanZ = pocket.backZ - pocket.frontZ;
@@ -374,7 +455,7 @@ export class StagePhysics {
 
 			const pocketFloor = world.createCollider(
 				RAPIER.ColliderDesc.cuboid(halfXp, 0.05, spanZ / 2)
-					.setTranslation(0, pocket.floorY - 0.05, pocket.frontZ + spanZ / 2)
+					.setTranslation(pocketCentreX, pocket.floorY - 0.05, pocket.frontZ + spanZ / 2)
 					.setFriction(0.36)
 					.setRestitution(0.06)
 			);
@@ -382,13 +463,9 @@ export class StagePhysics {
 
 			const roofDepth = pocket.roofZ1 - pocket.roofZ0;
 			const cover = world.createCollider(
-				RAPIER.ColliderDesc.cuboid(
-					halfXp,
-					pocket.roofThickness / 2,
-					roofDepth / 2
-				)
+				RAPIER.ColliderDesc.cuboid(halfXp, pocket.roofThickness / 2, roofDepth / 2)
 					.setTranslation(
-						0,
+						pocketCentreX,
 						pocket.roofY + pocket.roofThickness / 2,
 						(pocket.roofZ0 + pocket.roofZ1) / 2
 					)
@@ -400,7 +477,7 @@ export class StagePhysics {
 			// 桶の奥の壁。屋根の下で玉を受け止める。
 			const back = world.createCollider(
 				RAPIER.ColliderDesc.cuboid(halfXp, 0.16, 0.03)
-					.setTranslation(0, pocket.floorY + 0.16, pocket.backZ)
+					.setTranslation(pocketCentreX, pocket.floorY + 0.16, pocket.backZ)
 					.setFriction(0.4)
 					.setRestitution(0.05)
 			);
@@ -455,9 +532,17 @@ export class StagePhysics {
 				const dz = b.z - a.z;
 				const length = Math.hypot(dx, dz);
 				if (length < 1e-6) continue;
+				// 輪ゴムの帯は**玉の中心の高さ**に張る。板のすぐ上に寝かせると、
+				// 転がってきた玉が帯の上に乗ってしまい（実測: 玉の下端が帯の
+				// 上面より下に食い込む）、弾かれずに帯を伝ってゆっくり滑る。
+				// 玉の中心と同じ高さの薄い帯なら、玉は必ず帯の「側面」に当たる。
 				const collider = world.createCollider(
-					RAPIER.ColliderDesc.cuboid(length / 2, 0.016, 0.01)
-						.setTranslation((a.x + b.x) / 2, BOARD_THICKNESS + 0.018, (a.z + b.z) / 2)
+					RAPIER.ColliderDesc.cuboid(length / 2, 0.018, 0.01)
+						.setTranslation(
+							(a.x + b.x) / 2,
+							BOARD_THICKNESS + BALL_RADIUS,
+							(a.z + b.z) / 2
+						)
 						.setRotation(quatFromYAngle(-Math.atan2(dz, dx)))
 						// 輪ゴムは玉を弾き返す（受け止めない）。
 						.setFriction(0.1)
@@ -467,6 +552,28 @@ export class StagePhysics {
 				this.tag(collider, { kind: 'rubber', index: i });
 			}
 		}
+	}
+
+	// -----------------------------------------------------------------------
+	// 下部ポケットの範囲とプランジャー
+	// -----------------------------------------------------------------------
+
+	/**
+	 * 下部ポケットの列が占める x の範囲。
+	 *
+	 * 右に発射レーンがある盤（`/screen` の全ステージ）では、ポケットを
+	 * レーンの仕切りの左で止める。ポケットを板の幅いっぱいに取ると、
+	 * レーンに落ちた玉まで「ポケットに入った」ことになり、またレーンの
+	 * 外壁が桶の右の壁も兼ねてしまう（発射した玉が桶へ落ちる）。
+	 */
+	private pocketSpan(): { from: number; to: number } {
+		const { pocketSpan, innerHalfX } = this.stage.board;
+		return pocketSpan ?? { from: -innerHalfX, to: innerHalfX };
+	}
+
+	/** ポケットの桶の右端（手前の縁をここまで塞ぐ）。 */
+	private pocketRightX(): number {
+		return this.pocketSpan().to + 0.07;
 	}
 
 	// -----------------------------------------------------------------------
@@ -488,7 +595,11 @@ export class StagePhysics {
 		const boardTop = BOARD_THICKNESS;
 
 		// レーンの仕切り。玉が当たる内側の面を `lane.wallX` に置く。
-		const laneLength = lane.z1 - lane.z0;
+		//
+		// `z0` は板の手前（大きい z）、`z1` は奥（小さい z）なので、長さは
+		// 差の絶対値で取る。符号のまま長さにすると負になり、仕切りが
+		// 1 枚も建たない（実測: レーンの玉が仕切りをすり抜けて盤面へ出た）。
+		const laneLength = Math.abs(lane.z1 - lane.z0);
 		if (laneLength > 0.05) {
 			const divider = world.createCollider(
 				RAPIER.ColliderDesc.cuboid(
@@ -507,13 +618,43 @@ export class StagePhysics {
 			this.tag(divider, { kind: 'wood' });
 		}
 
-		// 曲げ木アーチ。点列に沿って「2 点 × 高さ」の帯を作る。
+		// レーンの蓋。玉はこの下を通って上へ抜ける。当たりとしても置くので、
+		// 強い一投で玉が跳ねてもレーンから飛び出さない（見えない壁を作らず、
+		// 見えている木がそのまま当たる）。
+		{
+			const coverLeft = lane.wallX - lane.coverOverhang;
+			const coverRight = this.stage.board.innerHalfX + 0.02;
+			const coverLength = Math.abs(lane.z1 - lane.coverZ0);
+			const cover = world.createCollider(
+				RAPIER.ColliderDesc.cuboid(
+					(coverRight - coverLeft) / 2,
+					lane.coverThickness / 2,
+					coverLength / 2
+				)
+					.setTranslation(
+						(coverLeft + coverRight) / 2,
+						boardTop + lane.coverY + lane.coverThickness / 2,
+						(lane.coverZ0 + lane.z1) / 2
+					)
+					.setFriction(0.2)
+					.setRestitution(0.1)
+			);
+			this.tag(cover, { kind: 'wood' });
+		}
+
+		// 曲げ木アーチ。**1 枚の trimesh の帯**。
+		//
+		// `/lab/corinth` と同じ作り。箱や球を並べると継ぎ目で玉が弾かれ、
+		// 共有頂点の trimesh なら接触の法線が弧に沿って滑らかに回るので、
+		// かすめた玉は「当たって跳ねる」ではなく「沿って曲がる」。
+		// 摩擦はほぼ 0（玉は転がりながら壁をこするので、少しの摩擦でも
+		// アーチの途中で失速する）。反発も 0（`Min` で玉の 0.7 を消す）。
+		//
+		// 帯の下端は板の下面まで埋める。板の面と同じ高さにすると、玉が
+		// 帯の**下端の面**に乗って上へ跳ね上げられる（実測: 4.4 m/s の球が
+		// 鉛直 2.6 m/s で跳ねた）。
 		const path = archPath(layout);
 		const halfT = arch.thickness * 0.5;
-		// 帯の下端は板の下面まで埋める。板の面と水平に合わせると、玉が帯の
-		// **下端の面**に乗って上へ跳ね上げられる（実測: 4.4 m/s の球が
-		// 鉛直 2.6 m/s で跳ねた）。コリント盤と同じく、当たるのは垂直の内側面
-		// だけにする。
 		const bottom = boardTop - 0.06;
 		const top = boardTop + arch.height;
 		const columns = path.length;
@@ -521,7 +662,7 @@ export class StagePhysics {
 		const indices = new Uint32Array((columns - 1) * 6);
 		for (let i = 0; i < columns; i++) {
 			const p = path[i];
-			// 内側の面を path に置き、板厚は外側へ。
+			// 内側の面を path に置き、板厚は外側へ（枠板の中に埋まる）。
 			const x = p.x + p.nx * halfT;
 			const z = p.z + p.nz * halfT;
 			vertices[i * 6 + 0] = x;
@@ -545,9 +686,8 @@ export class StagePhysics {
 			indices[k + 5] = d;
 		}
 		const strip = world.createCollider(
-			RAPIER.ColliderDesc.trimesh(vertices, indices)
-				// 玉は転がりながら壁に触る。摩擦があるとアーチの途中で失速する。
-				.setFriction(0.004)
+			RAPIER.ColliderDesc.trimesh(vertices, indices, TRIMESH_FLAGS)
+				.setFriction(0.002)
 				.setRestitution(0)
 				.setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
 				.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
@@ -687,25 +827,102 @@ export class StagePhysics {
 	// -----------------------------------------------------------------------
 
 	/**
-	 * 右のレーン下端から撃つ。power は 0..1、aim は左右の振り（-1..1）。
+	 * 右の隠されたレーンの**下から弾き上げる**。power は 0..1、aim は左右の
+	 * 振り（-1..1）。
 	 *
-	 * 玉はレーンを**奥へ**（-z）上がり、右のレールに沿って曲げ木アーチへ
-	 * 乗り、上をぐるっと回って左へ振り出される。`/lab/corinth` と同じ
-	 * 発射の向き。
+	 * 玉はレーンの下端（板の手前）に置かれ、そこから真上（板の奥、-z）へ
+	 * 打ち出される。蓋をしたレーンの中を右の内壁に沿って上がり、上端で
+	 * 蓋が切れると曲げ木アーチに乗り、盤の上を回って左へ振り出される。
+	 * 見えるのは「下から弾かれて、上から出てくる」ところだけ。
+	 *
+	 * レーンの中にいるあいだ、玉は `BALL_GROUP_LANE`（他の玉と当たらない）。
+	 * 盤面へ出た瞬間に `BALL_GROUP_BOARD` へ戻す（`updateLaneGroups`）。
 	 */
 	launch(power: number, aim = 0): StageBall {
 		const { lane } = this.arch;
 		const { launchSpeed } = this.stage.board;
 		const clamped = Math.min(1, Math.max(0, power));
-		const speed = launchSpeed.min + (launchSpeed.max - launchSpeed.min) * clamped;
-		const spread = Math.min(1, Math.max(-1, aim)) * (Math.PI / 10);
-		// 玉はレーンの中心線の上。奥へ向かって撃ち出す。
-		return this.addBall(
-			lane.centreX,
-			lane.restZ - BALL_RADIUS,
-			Math.sin(spread) * speed,
-			-Math.cos(spread) * speed
+		const laneSpeed = Math.sqrt(
+			launchSpeed.min * launchSpeed.min +
+				(launchSpeed.max * launchSpeed.max - launchSpeed.min * launchSpeed.min) * clamped
 		);
+		const spread = Math.min(1, Math.max(-1, aim)) * (Math.PI / 12);
+
+		const ball = this.addBall(
+			lane.centreX,
+			lane.startZ,
+			Math.sin(spread) * laneSpeed,
+			-Math.cos(spread) * laneSpeed
+		);
+		// レーンの中の玉として登録する。
+		this.inLane.add(ball.id);
+		const entry = this.entries.find((candidate) => candidate.id === ball.id);
+		if (entry) entry.collider.setCollisionGroups(BALL_GROUP_LANE);
+		return ball;
+	}
+
+	/**
+	 * 蓋の下（レーン）にいる玉の扱い。
+	 *
+	 * レーンの中にいるあいだの玉は `BALL_GROUP_LANE`：盤面のものには当たるが、
+	 * **他の玉とは当たらない**。参加者が同時に弾いても、先に撃った人の玉に
+	 * はじかれて弱くなることはない。アーチの入口を越えて盤面へ出たら
+	 * `BALL_GROUP_BOARD` に戻す。
+	 *
+	 * 力を弱く撃ってアーチに届かず、蓋の下へ落ちて戻ってきた玉は、
+	 * **黙って回収する**。蓋の下なので消えるところは画面に出ないし、
+	 * レーンの底に溜まると次の人の通り道を塞ぐ。
+	 */
+	private updateLaneGroups(): void {
+		const { lane } = this.arch;
+		// 蓋の下（レーン）の領域: 仕切りの右、アーチの入口より手前。
+		const inLaneRegion = (x: number, z: number) => x > lane.wallX - 0.02 && z > lane.z1 - 0.02;
+		for (const entry of this.entries) {
+			if (entry.gone || entry.stuck) continue;
+			const p = entry.body.translation();
+			const inside = inLaneRegion(p.x, p.z);
+			const tracked = this.inLane.has(entry.id);
+			if (!tracked && !inside) continue;
+
+			if (!inside) {
+				// 盤面へ出た（アーチに乗った）。もう普通の玉。
+				if (tracked) {
+					this.inLane.delete(entry.id);
+					entry.collider.setCollisionGroups(BALL_GROUP_BOARD);
+				}
+				continue;
+			}
+			if (!tracked) {
+				// 盤面からレーンへ落ちて戻ってきた玉も、ここからは玉と当たらない。
+				this.inLane.add(entry.id);
+				entry.collider.setCollisionGroups(BALL_GROUP_LANE);
+			}
+			const v = entry.body.linvel();
+			const speed = Math.hypot(v.x, v.z);
+			// 下向きに戻ってきた、または底で止まった: 静かに回収する。
+			if (v.z > 0.15 || (p.z > lane.startZ + 0.02 && speed < 0.4)) {
+				this.inLane.delete(entry.id);
+				entry.gone = true;
+				entry.captured = true;
+				this.tags.delete(entry.collider.handle);
+				this.world.removeRigidBody(entry.body);
+			}
+		}
+	}
+
+	/** いまレーンの中にいる玉（描画と検証用）。 */
+	laneBalls(): LaneBall[] {
+		const out: LaneBall[] = [];
+		for (const id of this.inLane) {
+			const ball = this.ballById(id);
+			if (ball) out.push({ ball: id, x: ball.x, y: ball.y, z: ball.z });
+		}
+		return out;
+	}
+
+	/** レーンの中に玉がいるか。 */
+	laneBusy(): boolean {
+		return this.inLane.size > 0;
 	}
 
 	addBall(x: number, z: number, vx = 0, vz = 0): StageBall {
@@ -817,6 +1034,7 @@ export class StagePhysics {
 			this.world.step(this.events);
 			this.drainImpacts();
 			this.capture(FIXED_STEP);
+			this.updateLaneGroups();
 			this.settlePockets();
 			this.watchReturn(FIXED_STEP);
 			this.accumulator -= FIXED_STEP;
@@ -992,8 +1210,15 @@ export class StagePhysics {
 		};
 	}
 
+	/** 盤面・レーン・裏の帰り道にいる、消えていない玉。 */
 	balls(): StageBall[] {
 		return this.entries.filter((entry) => !entry.gone).map((entry) => this.snapshot(entry));
+	}
+
+	/** 1 個の玉の位置（検証用）。 */
+	ballById(id: number): StageBall | null {
+		const entry = this.entries.find((candidate) => candidate.id === id);
+		return entry && !entry.gone ? this.snapshot(entry) : null;
 	}
 
 	/** 盤面に残っている玉の数（ハマった玉を含む）。 */
@@ -1056,6 +1281,7 @@ export class StagePhysics {
 		}
 		this.entries.length = 0;
 		this.filled.fill(false);
+		this.inLane.clear();
 	}
 
 	dispose(): void {

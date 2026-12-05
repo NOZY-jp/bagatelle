@@ -15,7 +15,6 @@ import { createBumperField, type BumperDefinition } from '../../lab/corinth/bump
 import { MarbleKit, MARBLE_SKINS, type ClearMarble } from '../../lab/corinth/glass';
 import { buildStripGeometry, createBentWoodMaterial } from '../../lab/corinth/bendwood';
 import { createPinField } from '../../lab/corinth/pins';
-import { createPlunger } from '../../lab/corinth/plunger';
 import { makeCausticTexture, makePaperTexture } from '../../lab/marble/textures';
 import { createCraftWoodMaterial } from '../../lab/wood/material';
 import { type StageBall } from './physics';
@@ -31,8 +30,8 @@ export type StageScene = {
 	boardPointAt(clientX: number, clientY: number): { x: number; z: number } | null;
 	/** 物理の玉を描く。 */
 	sync(balls: StageBall[]): void;
-	/** プランジャーの引き絞り（0..1）。 */
-	setPlungerPull(value: number): void;
+	/** 発射の溜め（0..1）。レーンの中の玉のあたりが光る。 */
+	setCharge(value: number): void;
 	/** 切り替え時のリセット（描いている玉を消す）。 */
 	reset(): void;
 	render(dt: number): void;
@@ -169,6 +168,32 @@ function makeNumberTexture(payout: number): THREE.CanvasTexture {
 	const tex = new THREE.CanvasTexture(canvas);
 	tex.colorSpace = THREE.SRGBColorSpace;
 	tex.anisotropy = 4;
+	return tex;
+}
+
+/**
+ * 溜めの光（柔らかい楕円）。蓋の板の上に加算で重ねる。
+ *
+ * 四角い面を光らせると「板が白く塗られた」に見える。中央が明るく
+ * 縁が transparent に落ちるテクスチャを敷くと、下から光が漏れている
+ * ように読める。
+ */
+function makeChargeGlowTexture(size = 128): THREE.CanvasTexture {
+	const canvas = document.createElement('canvas');
+	canvas.width = size;
+	canvas.height = size;
+	const ctx = canvas.getContext('2d');
+	if (!ctx) throw new Error('Could not create charge glow texture');
+	const half = size / 2;
+	const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+	grad.addColorStop(0, 'rgba(255,255,255,0.7)');
+	grad.addColorStop(0.45, 'rgba(255,255,255,0.32)');
+	grad.addColorStop(0.82, 'rgba(255,255,255,0.08)');
+	grad.addColorStop(1, 'rgba(255,255,255,0)');
+	ctx.fillStyle = grad;
+	ctx.fillRect(0, 0, size, size);
+	const tex = new THREE.CanvasTexture(canvas);
+	tex.colorSpace = THREE.SRGBColorSpace;
 	return tex;
 }
 
@@ -374,7 +399,8 @@ export function createStageScene(
 
 	// 下部ポケット。板の手前に張り出した浅い桶で、仕切りと数字が付く。
 	const pocketTotal = stage.pockets.reduce((sum, pocket) => sum + pocket.width, 0);
-	const pocketStart = -pocketTotal / 2;
+	// ポケットの列は `board.pocketSpan` の範囲に並ぶ（右のレーンを避ける）。
+	const pocketStart = stage.board.pocketSpan?.from ?? -pocketTotal / 2;
 	const pocketTroughZ = frontZ + 0.2;
 	const pocketFloorY = BOARD_THICKNESS - 0.13;
 	let cursor = pocketStart;
@@ -409,11 +435,36 @@ export function createStageScene(
 		}
 	}
 
-	// 桶の底、左右の壁、手前の縁。
-	addBoard(pocketTotal + 0.07, 0.06, 0.5, 0, pocketFloorY - 0.03, pocketTroughZ, [0.4, 0.2, 1.5]);
+	// 桶の底、左右の壁、手前の縁。桶は `pocketSpan` の範囲に置く。
+	const pocketCentre = pocketStart + pocketTotal / 2;
+	addBoard(
+		pocketTotal + 0.07,
+		0.06,
+		0.5,
+		pocketCentre,
+		pocketFloorY - 0.03,
+		pocketTroughZ,
+		[0.4, 0.2, 1.5]
+	);
 	addBoard(0.06, 0.26, 0.5, pocketStart - 0.03, pocketFloorY + 0.13, pocketTroughZ, [0.8, 0.2, 0.5]);
-	addBoard(0.06, 0.26, 0.5, pocketStart + pocketTotal + 0.03, pocketFloorY + 0.13, pocketTroughZ, [0.5, 0.3, 0.9]);
-	addBoard(pocketTotal + 0.12, 0.14, 0.05, 0, pocketFloorY + 0.2, pocketTroughZ + 0.26, [1.1, 0.2, 0.3]);
+	addBoard(
+		0.06,
+		0.26,
+		0.5,
+		pocketStart + pocketTotal + 0.03,
+		pocketFloorY + 0.13,
+		pocketTroughZ,
+		[0.5, 0.3, 0.9]
+	);
+	addBoard(
+		pocketTotal + 0.12,
+		0.14,
+		0.05,
+		pocketCentre,
+		pocketFloorY + 0.2,
+		pocketTroughZ + 0.26,
+		[1.1, 0.2, 0.3]
+	);
 
 	// 屋根の見える面（板の上から見える、木の被せ板）。
 	// 桶に入った玉はこの下へ転がり込んで隠れる。
@@ -536,7 +587,7 @@ export function createStageScene(
 	}
 
 	// ---- 右のレーンと曲げ木アーチ ------------------------------------------
-	const archSpec = archLayout(stage);
+	const archSpec = archLayout(stage.board);
 	const arch = archSpec.arch;
 	const lane = archSpec.lane;
 
@@ -559,7 +610,7 @@ export function createStageScene(
 
 	// レーンの仕切り。玉が当たる面をレーンの内側に合わせる。
 	{
-		const laneLength = lane.z1 - lane.z0;
+		const laneLength = Math.abs(lane.z1 - lane.z0);
 		if (laneLength > 0.05) {
 			addBoardTo(
 				boardGroup,
@@ -575,19 +626,61 @@ export function createStageScene(
 		}
 	}
 
-	// プランジャー。`/lab/corinth` の真鍮の押し棒をそのまま使う。
-	const plunger = createPlunger();
-	plunger.group.position.set(
-		lane.centreX,
-		BOARD_THICKNESS + BALL_RADIUS,
-		// `createPlunger` はコリント盤の z を基準に組んであるので、
-		// この盤のレーン下端へ寄せる。
-		lane.restZ - (stage.board.frontZ - 0.42)
+	// ---- レーンの蓋（上から被せて隠す） ------------------------------------
+	//
+	// 右のレーンは盤の下から玉が上がってくる通り道で、上から工作木材の
+	// 板を乗せて隠す。見えるのは「板の下に玉が入って、上から出てくる」
+	// ところだけ。蓋は仕切りの上端に載せ、レーンの幅（仕切り〜右の枠板）
+	// いっぱいに張る。手前の端は桟で塞ぎ、奥はアーチの入口で切る。
+	{
+		const coverLength = Math.abs(lane.z1 - lane.coverZ0);
+		if (coverLength > 0.05) {
+			// 仕切りの左の面から右の枠板の内側まで。
+			const coverLeft = lane.wallX - lane.coverOverhang;
+			const coverRight = stage.board.innerHalfX + 0.02;
+			const coverWidth = coverRight - coverLeft;
+			addBoardTo(
+				boardGroup,
+				coverWidth,
+				lane.coverThickness,
+				coverLength,
+				(coverLeft + coverRight) / 2,
+				BOARD_THICKNESS + lane.coverY + lane.coverThickness / 2,
+				(lane.coverZ0 + lane.z1) / 2,
+				[2.6, 1.4, 0.6],
+				true
+			);
+		}
+	}
+
+	// 溜めの見え方。玉は蓋の下に隠れているので、押しているあいだ
+	// **蓋の板の上がほんのり明るく**なる（下で玉が弾んで光が漏れる、と
+	// いう読み方）。プランジャーは無いので、これが溜めの唯一の合図。
+	// 面の光（加算）で描く。点光源では白い木の上で見えなかった。
+	const glowWidth = stage.board.innerHalfX - lane.wallX + 0.1;
+	const glowGeo = new THREE.PlaneGeometry(
+		glowWidth,
+		glowWidth * 1.5
 	);
-	boardGroup.add(plunger.group);
-	disposables.push(plunger);
-	let plungerTarget = 0;
-	let plungerPull = 0;
+	glowGeo.rotateX(-Math.PI / 2);
+	const glowMat = new THREE.MeshBasicMaterial({
+		map: makeChargeGlowTexture(),
+		color: '#ffb85c',
+		transparent: true,
+		opacity: 0,
+		depthWrite: false,
+		blending: THREE.AdditiveBlending
+	});
+	disposables.push(glowGeo, glowMat);
+	const chargeGlow = new THREE.Mesh(glowGeo, glowMat);
+	chargeGlow.position.set(
+		(lane.wallX + stage.board.innerHalfX) / 2,
+		BOARD_THICKNESS + lane.coverY + lane.coverThickness + 0.002,
+		(lane.coverZ0 + lane.z1) / 2
+	);
+	boardGroup.add(chargeGlow);
+	let chargeTarget = 0;
+	let chargeLevel = 0;
 
 	// ---- いいね！枠（画面左） ---------------------------------------------
 	//
@@ -716,13 +809,13 @@ export function createStageScene(
 	// 数字は屋根の手前に焼き付けて、当たりのポケットだけ見せる。
 	{
 		const pocket = route.pocket;
-		const pocketTotal = stage.pockets.reduce((sum, p) => sum + p.width, 0);
+		const roofWidth = stage.pockets.reduce((sum, p) => sum + p.width, 0);
 		addBoardTo(
 			boardGroup,
-			pocketTotal + 0.14,
+			roofWidth + 0.14,
 			pocket.roofThickness,
 			pocket.roofZ1 - pocket.roofZ0,
-			0,
+			pocketStart + roofWidth / 2,
 			pocket.roofY + pocket.roofThickness / 2,
 			(pocket.roofZ0 + pocket.roofZ1) / 2,
 			[1.3, 0.8, 2.1]
@@ -948,13 +1041,13 @@ export function createStageScene(
 		boardPointAt,
 		reset,
 		render(dt: number) {
-			// プランジャーは引き絞った位置へ滑らかに寄る。
-			plungerPull += (plungerTarget - plungerPull) * Math.min(1, dt * 14);
-			plunger.setPull(plungerPull);
+			// 溜めの光は、引きに合わせて滑らかに明るくなる。
+			chargeLevel += (chargeTarget - chargeLevel) * Math.min(1, dt * 14);
+			glowMat.opacity = chargeLevel * 0.42;
 			renderer.render(scene, camera);
 		},
-		setPlungerPull(value: number) {
-			plungerTarget = Math.min(1, Math.max(0, value));
+		setCharge(value: number) {
+			chargeTarget = Math.min(1, Math.max(0, value));
 		},
 		dispose() {
 			ballMeshes.clear();

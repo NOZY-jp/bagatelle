@@ -5,6 +5,7 @@
  * 宣言するだけで、置けるかどうかの余白はここが面倒を見る。座標は板面座標
  * （x は幅、z は板を下る向き、1 単位 = 100 mm）。
  */
+import type { ArchLayout } from '../stage/arch';
 import {
 	BALL_RADIUS,
 	NAIL_RADIUS,
@@ -198,8 +199,14 @@ export function bumper3(options: {
  * 下部ポケットの列。板の内法の幅を等分し、`payouts` を左から順に割り当てる。
  * 数字のないポケットは 0（ハズレ）。
  */
-export function pocketRow(innerHalfX: number, payouts: number[]): PocketSpec[] {
-	const width = (innerHalfX * 2) / payouts.length;
+export function pocketRow(
+	innerHalfX: number,
+	payouts: number[],
+	span?: { from: number; to: number }
+): PocketSpec[] {
+	const from = span?.from ?? -innerHalfX;
+	const to = span?.to ?? innerHalfX;
+	const width = (to - from) / payouts.length;
 	return payouts.map((payout, index) => ({
 		id: `pocket-${index + 1}`,
 		payout,
@@ -217,16 +224,25 @@ export function defineStage(stage: StageDefinition): StageDefinition {
 		board: {
 			...stage.board,
 			slopeDeg: stage.board.slopeDeg ?? 16,
-			pocketZ: stage.board.pocketZ ?? stage.board.frontZ
+			pocketZ: stage.board.pocketZ ?? stage.board.frontZ,
+			pocketSpan: stage.board.pocketSpan ?? {
+				from: -stage.board.innerHalfX,
+				to: stage.board.innerHalfX
+			}
 		},
 		nails: stage.nails.map((nail, index) => ({ ...nail, id: nail.id ?? `nail-${index}` })),
 		bumpers: stage.bumpers.map((bumper) => ({ ...bumper, points: bumper.points.map((p) => ({ ...p })) })),
 		guides: stage.guides ?? []
 	};
 
-	// ポケットの合計幅が板の幅と食い違っていたら、幅を比例させて合わせる。
+	// ポケットの合計幅が「ポケットの列が占める幅」と食い違っていたら、
+	// 幅を比例させて合わせる。右にレーンがある盤では板の幅より狭い。
 	const total = normalized.pockets.reduce((sum, pocket) => sum + pocket.width, 0);
-	const target = normalized.board.innerHalfX * 2;
+	const span = normalized.board.pocketSpan ?? {
+		from: -normalized.board.innerHalfX,
+		to: normalized.board.innerHalfX
+	};
+	const target = span.to - span.from;
 	if (total > 0 && Math.abs(total - target) > 1e-6) {
 		normalized.pockets = normalized.pockets.map((pocket) => ({
 			...pocket,
@@ -235,4 +251,22 @@ export function defineStage(stage: StageDefinition): StageDefinition {
 	}
 
 	return normalized;
+}
+
+/**
+ * 右のレーンと下部ポケットの取り合いを、盤の寸法から 1 か所で決める。
+ *
+ * `/screen` の盤はどれも右に発射レーンを持つ（`stage/arch.ts`）。レーンの
+ * 仕切りは玉 1 個ぶんの幅を空けて板の内側に立つので、ポケットの列は
+ * その左で終わらせる。ここをステージごとに手で書くと、レーンを広げた
+ * ときにポケットがレーンへ食い込む（実測: 玉がポケットではなくレーンへ
+ * 落ちた）。寸法から決めれば、その食い違いが起きない。
+ *
+ * 戻り値はそのまま `board.pocketSpan` と `pocketRow()` に渡す。
+ */
+export function lanePockets(
+	board: Pick<StageDefinition['board'], 'innerHalfX'>,
+	arch: Pick<ArchLayout, 'lane'>
+): { from: number; to: number } {
+	return { from: -board.innerHalfX, to: arch.lane.wallX - 0.03 };
 }

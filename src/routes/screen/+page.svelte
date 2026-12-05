@@ -16,8 +16,6 @@
 	let stageId = $state(DEFAULT_STAGE_ID);
 	/** 盤面全体のいいね！総数。ステージを切り替えても持ち越す。 */
 	let likesTotal = 0;
-	let charging = false;
-	let charge = 0;
 
 	/** SSE の投球を、いまのステージの実行に渡す。 */
 	let deliver: ((power: number, angle: number, randomness: number) => void) | null = null;
@@ -31,6 +29,12 @@
 			height: Math.max(host?.clientHeight ?? window.innerHeight, 1)
 		};
 	}
+
+	/**
+	 * 押し続けて満タンになるまでの秒数。`/lab/corinth` の 1.2 秒に合わせる。
+	 * 短いと「押した瞬間に最強」になり、長いと溜めている実感が出ない。
+	 */
+	const CHARGE_SECONDS = 1.2;
 
 	async function startStage(next: StageDefinition, keepLikes = true) {
 		const mine = ++generation;
@@ -105,29 +109,58 @@
 		stageId = initial.id;
 		void startStage(initial);
 
-		// 画面単体で試せる操作: クリックで玉を落とす、Space 長押しで引き絞って発射。
-		const onPointerDown = (event: PointerEvent) => {
+		// 画面単体で試せる操作。
+		//
+		// **クリックで玉を落とす操作は無い**。盤のどこを押しても、押して
+		// いる長さがそのまま発射の強さになり、離すと右の隠されたレーンの
+		// 下から弾き上げられる（Space 長押しも同じ）。`/lab/corinth` と
+		// 同じ操作に揃えてある。
+		let charging = false;
+		let chargeAt = 0;
+
+		const beginCharge = () => {
 			if (!runtime) return;
-			const point = runtime.boardPointAt(event.clientX, event.clientY);
-			if (!point) return;
-			runtime.drop(point.x, point.z, 0, 0);
+			charging = true;
+			chargeAt = performance.now();
 		};
+		const endCharge = (fire: boolean) => {
+			if (!charging) return;
+			charging = false;
+			const held = (performance.now() - chargeAt) / 1000;
+			// 押した瞬間に離しただけでも、弱い一投にはなる（0 にはしない）。
+			const power = fire ? Math.min(1, 0.08 + held / CHARGE_SECONDS) : 0;
+			runtime?.setPull(0);
+			if (fire) runtime?.launch(power, 0);
+		};
+
+		const onPointerDown = (event: PointerEvent) => {
+			if (event.button !== 0) return;
+			event.preventDefault();
+			event.currentTarget instanceof Element &&
+				(event.currentTarget as Element).setPointerCapture?.(event.pointerId);
+			beginCharge();
+		};
+		const onPointerUp = (event: PointerEvent) => {
+			if (event.button !== 0) return;
+			endCharge(event.type === 'pointerup');
+		};
+		const onPointerCancel = () => endCharge(false);
+
 		element.addEventListener('pointerdown', onPointerDown);
+		element.addEventListener('pointerup', onPointerUp);
+		element.addEventListener('pointercancel', onPointerCancel);
 
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.code === 'Space' && !event.repeat) {
+			if (event.code === 'Space') {
 				event.preventDefault();
-				charging = true;
+				if (!event.repeat && !charging) beginCharge();
 			}
 			if (event.key === 's' || event.key === 'S') cycleStage();
 		};
 		const onKeyUp = (event: KeyboardEvent) => {
 			if (event.code !== 'Space') return;
 			event.preventDefault();
-			charging = false;
-			const power = 0.3 + charge * 0.7;
-			charge = 0;
-			runtime?.launch(power, 0);
+			endCharge(true);
 		};
 		window.addEventListener('keydown', onKeyDown);
 		window.addEventListener('keyup', onKeyUp);
@@ -158,9 +191,11 @@
 		});
 
 		const tick = () => {
-			if (charging) charge = Math.min(1, charge + 1 / 60);
-			// 引き絞りをプランジャーに見せる（Space を押している間だけ後ろへ）。
-			runtime?.setPull(charging ? charge : 0);
+			if (charging) {
+				const held = (performance.now() - chargeAt) / 1000;
+				// 溜めは蓋の板が明るくなることで見せる（プランジャーは無い）。
+				runtime?.setPull(Math.min(1, 0.08 + held / CHARGE_SECONDS));
+			}
 			frame = requestAnimationFrame(tick);
 		};
 		frame = requestAnimationFrame(tick);
@@ -171,6 +206,8 @@
 			observer.disconnect();
 			sourceRef.close();
 			element.removeEventListener('pointerdown', onPointerDown);
+			element.removeEventListener('pointerup', onPointerUp);
+			element.removeEventListener('pointercancel', onPointerCancel);
 			window.removeEventListener('keydown', onKeyDown);
 			window.removeEventListener('keyup', onKeyUp);
 			runtime?.dispose();

@@ -38,7 +38,13 @@ describe('ステージ定義', () => {
 	test('下部ポケットの幅の合計は板の内法の幅と一致する', () => {
 		for (const stage of STAGES) {
 			const total = stage.pockets.reduce((sum, pocket) => sum + pocket.width, 0);
-			expect(total).toBeCloseTo(stage.board.innerHalfX * 2, 6);
+			const span = stage.board.pocketSpan ?? {
+				from: -stage.board.innerHalfX,
+				to: stage.board.innerHalfX
+			};
+			expect(total).toBeCloseTo(span.to - span.from, 6);
+			// 右のレーンがある盤では、ポケットはレーンの左で止まる。
+			expect(span.to).toBeLessThanOrEqual(stage.board.innerHalfX);
 			// 当たりが少数、ハズレが多め（docs/game-rules.md §7）。
 			const wins = stage.pockets.filter((pocket) => pocket.payout > 0).length;
 			expect(wins).toBeGreaterThan(0);
@@ -206,7 +212,7 @@ describe('下部ポケットと手持ち', () => {
 
 	test('ポケットの番号は左から右へ、幅で決まる', () => {
 		const total = stage.pockets.reduce((sum, pocket) => sum + pocket.width, 0);
-		let cursor = -total / 2;
+		let cursor = stage.board.pocketSpan?.from ?? -total / 2;
 		for (let i = 0; i < stage.pockets.length; i++) {
 			const centre = cursor + stage.pockets[i].width / 2;
 			expect(pocketIndexOf(stage, centre)).toBe(i);

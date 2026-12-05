@@ -19,6 +19,7 @@ import {
 	type RoundState
 } from '../rules';
 import type { StageDefinition } from '../stages/types';
+import type { LaneSpec } from './arch';
 import { STUCK_CENTER_Y, StagePhysics } from './physics';
 import { createStageScene, type StageScene } from './scene';
 
@@ -49,12 +50,18 @@ export type StageRuntime = {
 	dropIntoHole(index: number): void;
 	/** 全埋めの演出が終わるのを待たずに加算まで進める（検証用）。 */
 	finishClear(): void;
-	/** 発射の引き絞り（0..1、プランジャーの見た目）。 */
+	/** 発射の溜め（0..1）。レーンの下の玉が光って溜まりを示す。 */
 	setPull(value: number): void;
 	/** 画面の大きさが変わったとき（カメラを寄せ直す）。 */
 	resize(viewport: { width: number; height: number }): void;
 	setMuted(muted: boolean): void;
 	state(): ScreenState;
+	/** 検証用: 盤の玉（レーンの中の玉を含む）とレーンの寸法。 */
+	debugBalls(): {
+		balls: Array<{ id: number; x: number; y: number; z: number; stuck: boolean }>;
+		lane: LaneSpec;
+		queuedInLane: number;
+	};
 	dispose(): void;
 };
 
@@ -74,7 +81,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 	let round = createRound(stage);
 	if (options.initialLikes) round = { ...round, likes: options.initialLikes };
 	const stock = createStock(stage.rules);
-	let message = 'クリックで玉を落とす / Space 長押しで発射';
+	let message = '長押しで溜めて離す / Space 長押しで発射';
 	let lastPayout: number | null = null;
 
 	const scene: StageScene = createStageScene(canvas, stage, viewport);
@@ -220,7 +227,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		dropIntoHole,
 		finishClear,
 		setPull(value) {
-			scene.setPlungerPull(value);
+			scene.setCharge(value);
 		},
 		resize(next) {
 			scene.resize(next);
@@ -230,6 +237,19 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 			boardAudio.setMuted(muted);
 		},
 		state: snapshot,
+		debugBalls() {
+			return {
+				balls: physics.balls().map((ball) => ({
+					id: ball.id,
+					x: ball.x,
+					y: ball.y,
+					z: ball.z,
+					stuck: ball.stuck
+				})),
+				lane: physics.arch.lane,
+				queuedInLane: physics.laneBalls().length
+			};
+		},
 		dispose() {
 			cancelAnimationFrame(frame);
 			physics.dispose();

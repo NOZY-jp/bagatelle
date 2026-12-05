@@ -140,7 +140,7 @@ export function pocketIndexOf(
 	if (pockets.length === 0) return -1;
 
 	const total = pockets.reduce((sum, pocket) => sum + pocket.width, 0);
-	let left = -total / 2;
+	let left = stage.board.pocketSpan?.from ?? -total / 2;
 	for (let i = 0; i < pockets.length; i++) {
 		const right = left + pockets[i].width;
 		if (x < right) return i;
