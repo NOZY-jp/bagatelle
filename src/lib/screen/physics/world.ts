@@ -18,10 +18,17 @@ import {
 	type Vec2
 } from '../config';
 
+/**
+ * 接触の予測距離（lengthUnit = 100 に対する比。0.25 で 25px）。
+ * 1 ステップで進む最大距離（2600px/s ÷ 120Hz ≒ 21.7px）より広く取る。
+ */
+const PREDICTION_DISTANCE = 0.25;
+
 export type BallState = { id: number; x: number; y: number };
 
 export type BoardWorld = {
-	spawn(x: number, y: number): BallState | null;
+	/** 玉を置く。velocity を渡すとその初速で飛ばす（テスト用）。 */
+	spawn(x: number, y: number, velocity?: Vec2): BallState | null;
 	/**
 	 * 画面右の外から真上に投球する。power は 0..1 で速度に線形対応する。
 	 * 向きは config の LAUNCH_DIRECTION（真上）で決まり、angle は使わない（Issue #30 の追加指示）。
@@ -47,6 +54,9 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 	// 1 単位 = 100 と宣言して上限を 40000 px/s に上げる。
 	// 既定（1）のままだと速度が 400 px/s で頭打ちになり、重力が効かず慣性も出ない。
 	world.integrationParameters.lengthUnit = 100;
+	// 1 ステップで進む距離（最大 2600px/s ÷ 120Hz ≒ 21.7px）より広く接触を予測して、
+	// 壁に深くめり込んでから押し戻される（反発して見える）のを防ぐ（Issue #32）。
+	world.integrationParameters.normalizedPredictionDistance = PREDICTION_DISTANCE;
 
 	/** 2 点間を細い直方体でつないで固定の壁にする。 */
 	function addSegment(from: Vec2, to: Vec2) {
@@ -71,6 +81,25 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		);
 	}
 
+	/**
+	 * 折れ線の頂点を丸める（Issue #32）。
+	 * 直方体の端は直角なので、玉が壁の端や折れの角に当たると面の法線ではなく角の法線で
+	 * 押し返され、弾かれたように見える。半径を壁の半厚にした球を頂点に重ねると、
+	 * 壁の内側の面は変わらないまま角だけが丸くなり、玉は面に沿って滑る。
+	 */
+	function addCap(point: Vec2) {
+		const body = world.createRigidBody(
+			RAPIER.RigidBodyDesc.fixed().setTranslation(point.x, point.y, 0)
+		);
+		world.createCollider(
+			RAPIER.ColliderDesc.ball(wallThickness / 2)
+				.setRestitution(RESTITUTION_WALL)
+				.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
+				.setFriction(0.05),
+			body
+		);
+	}
+
 	for (const peg of pegs) {
 		const body = world.createRigidBody(
 			RAPIER.RigidBodyDesc.fixed().setTranslation(peg.x, peg.y, 0)
@@ -86,6 +115,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 	// 外周・天井のアーチ・縦レールはすべて同じ壁として扱う
 	for (const line of walls) {
 		for (let i = 0; i < line.length - 1; i++) addSegment(line[i], line[i + 1]);
+		for (const point of line) addCap(point);
 	}
 
 	const bodies = new Map<number, RAPIER.RigidBody>();
@@ -117,7 +147,8 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		return { id, x, y };
 	}
 
-	function spawn(x: number, y: number): BallState | null {
+	function spawn(x: number, y: number, velocity?: Vec2): BallState | null {
+		if (velocity) return addBall(x, y, velocity.x, velocity.y);
 		return addBall(x, y, (Math.random() - 0.5) * SPAWN_SPREAD, 0);
 	}
 

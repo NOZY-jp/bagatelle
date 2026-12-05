@@ -187,7 +187,7 @@ export function createBoardLayout(width: number, height: number): BoardLayout {
 		pegs: PEGS_DESIGN.map(toWorld),
 		walls: [
 			...WALLS_DESIGN.map(([from, to]) => [toWorld(from), toWorld(to)]),
-			sampleCubics(ARCH, 24).map(toWorld)
+			sampleCubics(ARCH, 48).map(toWorld)
 		],
 		track: { start: toWorld(TRACK_DESIGN) }
 	};
