@@ -123,9 +123,10 @@ try {
  await screen.waitForFunction(() => window.__bagatelleScreen.runtime.state().phase === 'clearing');
  await screen.screenshot({ path: `${output}/clearing.png` });
  // Holding a local charge must not carry it into the new cabinet.
- await screen.keyboard.down('Space');
+ await screen.mouse.move(640, 450);
+ await screen.mouse.down();
  await waitStage(stages[1]);
- await screen.keyboard.up('Space');
+ await screen.mouse.up();
  assert.equal((await fresh()).likes, holes);
  assert.equal(reports.length, beforeReports + 1);
  assert.deepEqual(reports.at(-1), { count: holes, likes: holes });

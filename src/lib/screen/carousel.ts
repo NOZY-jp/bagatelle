@@ -1,5 +1,6 @@
 import { STAGES } from './stages';
 import { createStageScene, type StageScene, type Viewport } from './stage/scene';
+import { createConfetti } from './stage/confetti';
 
 /** Circular distance keeps only the nearby cabinets in the camera's frustum. */
 export function circularOffset(index: number, position: number, count: number): number {
@@ -39,6 +40,8 @@ export async function createCarousel(canvas: HTMLCanvasElement, viewport: Viewpo
 		throw error;
 	}
 	const main = scenes[0];
+	// Screen-space celebration survives the outgoing cabinet's reset/disposal.
+	const confetti = createConfetti(viewport);
 	for (const scene of scenes.slice(1)) main.view.world.add(scene.view.boardGroup);
 
 	function layout() {
@@ -51,6 +54,7 @@ export async function createCarousel(canvas: HTMLCanvasElement, viewport: Viewpo
 	}
 
 	function resize(next: Viewport) {
+		confetti.resize(next);
 		for (const scene of scenes) scene.resize(next);
 		const { camera, framePoints } = main.view;
 		camera.updateMatrixWorld();
@@ -80,12 +84,14 @@ export async function createCarousel(canvas: HTMLCanvasElement, viewport: Viewpo
 		}
 		if (selected !== 0) scenes[selected].render(dt, false);
 		main.render(dt);
+		confetti.render(main.view.renderer, dt);
 		frame = requestAnimationFrame(loop);
 	}
 	frame = requestAnimationFrame(loop);
 
 	return {
 		stageIds: STAGES.map(stage => stage.id),
+		celebrate: () => confetti.burst(),
 		scene(index: number) { return scenes[stageIndex(index)]; },
 		resize,
 		async slide(direction: -1 | 1) {
@@ -102,6 +108,7 @@ export async function createCarousel(canvas: HTMLCanvasElement, viewport: Viewpo
 			cancelAnimationFrame(frame);
 			motion?.done();
 			motion = null;
+			confetti.dispose();
 			for (const scene of [...scenes].reverse()) scene.dispose();
 		}
 	};

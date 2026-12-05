@@ -3,6 +3,7 @@
 	import type { Throw } from '../../lib/server/throws';
 	import { DEFAULT_STAGE_ID, STAGES, stageById } from '../../lib/screen/stages';
 	import type { Carousel } from '../../lib/screen/carousel';
+	import type { CelebrationAudio } from '../../lib/screen/stage/celebration-audio';
 	import type { StageRuntime } from '../../lib/screen/stage/runtime';
 	import type { StageDefinition } from '../../lib/screen/stages/types';
 
@@ -44,6 +45,7 @@
 	let runtime: StageRuntime | null = null;
 	let generation = 0;
 	let carousel: Carousel | null = null;
+	let celebrationAudio: CelebrationAudio | null = null;
 	let changing = false;
 	let destroyed = false;
 	let escapeReport: Promise<void> = Promise.resolve();
@@ -79,6 +81,8 @@
 				stage: next,
 				viewport: viewport(),
 				initialLikes: carried,
+				celebrationAudio: celebrationAudio ?? undefined,
+				onCelebrate: () => carousel?.celebrate(),
 				scene: carousel?.scene(STAGES.findIndex(stage => stage.id === next.id)),
 				onClearComplete: () => {
 					queueMicrotask(() => {
@@ -166,10 +170,14 @@
 		stageId = initial.id;
 		void (async () => {
 			try {
-				const { createCarousel } = await import('../../lib/screen/carousel');
+				const [{ createCarousel }, { CelebrationAudio }] = await Promise.all([
+					import('../../lib/screen/carousel'),
+					import('../../lib/screen/stage/celebration-audio')
+				]);
 				const created = await createCarousel(canvas!, viewport(), STAGES.indexOf(initial));
 				if (destroyed) { created.dispose(); return; }
 				carousel = created;
+				celebrationAudio = new CelebrationAudio();
 				carousel.resize(viewport());
 				await startStage(initial);
 			} catch (error) {
@@ -182,13 +190,13 @@
 		//
 		// **クリックで玉を落とす操作は無い**。盤のどこを押しても、押して
 		// いる長さがそのまま発射の強さになり、離すと右の隠されたレーンの
-		// 下から弾き上げられる（Space 長押しも同じ）。`/lab/corinth` と
-		// 同じ操作に揃えてある。
+		// 下から弾き上げられる。Space は紙吹雪のデバッグ用。
 		let charging = false;
 		let chargeAt = 0;
 
 		const beginCharge = () => {
 			if (!runtime || changing) return;
+			runtime.unlockAudio();
 			charging = true;
 			chargeAt = performance.now();
 		};
@@ -222,9 +230,13 @@
 		element.addEventListener('pointercancel', onPointerCancel);
 
 		const onKeyDown = (event: KeyboardEvent) => {
+			if (
+				event.target instanceof Element &&
+				event.target.closest('input, textarea, select, [contenteditable="true"]')
+			) return;
 			if (event.code === 'Space') {
 				event.preventDefault();
-				if (!event.repeat && !charging) beginCharge();
+				if (!event.repeat) runtime?.celebrate();
 			}
 			if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key.toLowerCase() === 's') {
 				event.preventDefault();
@@ -233,13 +245,7 @@
 				void cycleStage(event.key === 'ArrowLeft' ? -1 : 1);
 			}
 		};
-		const onKeyUp = (event: KeyboardEvent) => {
-			if (event.code !== 'Space') return;
-			event.preventDefault();
-			endCharge(true);
-		};
 		window.addEventListener('keydown', onKeyDown);
-		window.addEventListener('keyup', onKeyUp);
 
 		const observer = new ResizeObserver(() => {
 			const size = viewport();
@@ -282,11 +288,12 @@
 			element.removeEventListener('pointerup', onPointerUp);
 			element.removeEventListener('pointercancel', onPointerCancel);
 			window.removeEventListener('keydown', onKeyDown);
-			window.removeEventListener('keyup', onKeyUp);
 			runtime?.dispose();
 			runtime = null;
 			carousel?.dispose();
 			carousel = null;
+			celebrationAudio?.dispose();
+			celebrationAudio = null;
 			deliver = null;
 			cancelCharge = null;
 			pendingThrows.length = 0;
