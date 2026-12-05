@@ -1,12 +1,11 @@
 import { archClearance, archLayout, archOuterEdge, laneCoverEdge } from '../stage/arch';
-import { FIRST_BOARD } from './first-board';
-import { BALL_DIAMETER, defineStage, lanePockets, pocketRow, staggerGrid } from './parts';
+import { BALL_DIAMETER, defineStage, pocketRow, screenBoard, staggerGrid } from './parts';
 import { BALL_RADIUS, NAIL_RADIUS, type HoleSpec, type NailSpec } from './types';
 
-const arch = archLayout(FIRST_BOARD.board);
-const pocketSpan = lanePockets(FIRST_BOARD.board, arch);
+const board = screenBoard({ launchSpeed: { min: 4.04, max: 5.9 } });
+const arch = archLayout(board);
+const pocketSpan = board.pocketSpan!;
 const centre = (pocketSpan.from + pocketSpan.to) / 2;
-const board = { ...FIRST_BOARD.board, pocketSpan, launchSpeed: { min: 4.04, max: 5.9 } };
 const passage = BALL_DIAMETER + NAIL_RADIUS;
 // 埋まった球の半径 + 釘の半径 + 後続球の直径。沈み込みに頼らず通れる余白。
 const occupiedHoleClearance = BALL_RADIUS + NAIL_RADIUS + BALL_DIAMETER + 0.015;
