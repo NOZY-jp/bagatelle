@@ -24,7 +24,8 @@ describe('ステージ定義', () => {
 		{ id: 'diamond-forest', name: '千本釘のダイヤ盤', holes: 5, stock: 8, payouts: [0, 1, 0, 2, 0, 1, 0] },
 		{ id: 'wave-pins', name: '波打ち釘のパチンコ盤', holes: 5, stock: 8, payouts: [0, 2, 0, 1, 0, 2, 0] },
 		{ id: 'double-funnel-star', name: '二段じょうごの星盤', holes: 5, stock: 8, payouts: [0, 1, 0, 2, 0, 1, 0] },
-		{ id: 'cascade-forest', name: '大瀑布の乱釘盤', holes: 6, stock: 9, payouts: [1, 0, 2, 0, 2, 0, 1] }
+		{ id: 'cascade-forest', name: '大瀑布の乱釘盤', holes: 6, stock: 9, payouts: [1, 0, 2, 0, 2, 0, 1] },
+		{ id: 'staggered-holes', name: '千鳥十穴の釘盤', holes: 10, stock: 8, payouts: [1, 2, 0, 2, 0, 2, 1] }
 	])('$name は釘と穴だけで遊べる', ({ id, name, holes, stock, payouts }) => {
 		const stage = stageById(id)!;
 		expect(stage).toBeDefined();
@@ -47,8 +48,8 @@ describe('ステージ定義', () => {
 		}
 	});
 
-	test('ステージは 5 面（じょうごの釘盤＋新 4 面）', () => {
-		expect(STAGES).toHaveLength(5);
+	test('ステージは 6 面（既存 5 面＋千鳥十穴の釘盤）', () => {
+		expect(STAGES).toHaveLength(6);
 		expect(DEFAULT_STAGE_ID).toBe('funnel-nails');
 		expect(STAGES[0].id).toBe('funnel-nails');
 	});
@@ -85,6 +86,19 @@ describe('ステージ定義', () => {
 			const wins = stage.pockets.filter((pocket) => pocket.payout > 0).length;
 			expect(wins).toBeGreaterThan(0);
 			expect(wins).toBeLessThanOrEqual(stage.pockets.length);
+		}
+	});
+
+	test('千鳥十穴盤では埋まった玉と釘の間に後続の玉が通る余白がある', () => {
+		const stage = stageById('staggered-holes')!;
+		for (const hole of stage.holes) {
+			for (const nail of stage.nails) {
+				// 埋まった球の半径 + 釘の半径 + 通過する球の直径。
+				// 固定球の沈み込みに頼らず、板面上でも通れる間隔を保つ。
+				expect(Math.hypot(nail.x - hole.x, nail.z - hole.z)).toBeGreaterThan(
+					BALL_RADIUS * 3 + NAIL_RADIUS
+				);
+			}
 		}
 	});
 
