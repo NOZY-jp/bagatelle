@@ -25,6 +25,8 @@ import {
 	CUP_RIM_DROP,
 	CUP_TOP_Y,
 	FALL_KILL_Y,
+	HOLE_LINER_INSET,
+	HOLE_SEGMENTS,
 	STUCK_CENTER_Y,
 	stageLayout,
 	type StageLayout
@@ -85,17 +87,20 @@ export { STUCK_CENTER_Y };
 /** 「落ちて止まった」と見なすまでに必要な静止時間（秒）。 */
 const SETTLE_TIME = 0.12;
 /** これより遅ければ静止と見なす（m/s）。 */
-const SETTLE_SPEED = 0.4;
-/** 床の穴の多角形の分割数。見た目の `curveSegments: 40` と揃える。 */
-const HOLE_SEGMENTS = 40;
+const SETTLE_SPEED = 0.36;
 /** 受け皿の円周分割数（床の穴と 40 分割で揃え、進入方向差をなくす）。 */
 const CUP_SEGMENTS = HOLE_SEGMENTS;
-/** 受け皿の底の小さな平ら部（球が中心で落ち着く座面）。 */
-const CUP_BOTTOM_FLAT_RADIUS = 0.015;
-/** 受け皿の底皿の傾き（22° > 最大盤面傾き 18° で、必ず中心へ寄る）。 */
-const CUP_DISH_TAN = Math.tan((22 * Math.PI) / 180);
+/** 正 40 角形の内接円係数（捕捉偏心の上限でライナー内壁とのクリアランスを保証する）。 */
+const HOLE_INRADIUS_FACTOR = Math.cos(Math.PI / HOLE_SEGMENTS);
+/** 固定球の球面と描画ライナー内接円の間に必ず残す最小クリアランス。 */
+const CAPTURE_LINER_MARGIN = 0.001;
+/** 受け皿の底皿の傾き（26° > 最大盤面傾き 18° で、傾斜盤でも必ず中心へ寄る）。 */
+const CUP_DISH_ANGLE = (26 * Math.PI) / 180;
+const CUP_DISH_TAN = Math.tan(CUP_DISH_ANGLE);
+/** 受け皿の底の小さな平ら部（26° 皿が中心の玉にちょうど接して STUCK_CENTER_Y に収まる半径）。 */
+const CUP_BOTTOM_FLAT_RADIUS = BALL_RADIUS * Math.tan(CUP_DISH_ANGLE / 2);
 /** 受け皿の摩擦と反発（反発は Min 合成で玉の 0.7 に引き上げられないようにする）。 */
-const CUP_FRICTION = 0.28;
+const CUP_FRICTION = 0.22;
 const CUP_RESTITUTION = 0.02;
 /** 埋まった穴を塞ぐ透明蓋コライダー（板面と面一の円盤 trimesh）の開口への重なり。 */
 const LID_OVERLAP = 0.004;
@@ -109,29 +114,29 @@ const LID_OVERLAP = 0.004;
 const ASSIST_HEIGHT_MARGIN = 0.002;
 const ASSIST_MAX_RISE_SPEED = 0.05;
 /** 板面では減衰と下向き加速を弱め、沈み始めたところで滑らかに戻す。 */
-const ASSIST_SURFACE_WEIGHT = 0.78;
-const ASSIST_SURFACE_DROP_WEIGHT = 0.62;
+const ASSIST_SURFACE_WEIGHT = 0.85;
+const ASSIST_SURFACE_DROP_WEIGHT = 0.8;
 const ASSIST_SINK_DEPTH = 0.006;
 /** 中心向きの速度依存粘性減衰（1/s, (1/s)/(m/s)）。 */
-const ASSIST_IN_DAMP_BASE = 2.6;
-const ASSIST_IN_DAMP_VEL = 4.6;
+const ASSIST_IN_DAMP_BASE = 3.2;
+const ASSIST_IN_DAMP_VEL = 5.8;
 /** 外向き（縁を登り返す方向）の速度依存粘性減衰。リップアウトを抑える。 */
-const ASSIST_OUT_DAMP_BASE = 7.0;
-const ASSIST_OUT_DAMP_VEL = 8.0;
+const ASSIST_OUT_DAMP_BASE = 9.0;
+const ASSIST_OUT_DAMP_VEL = 10.5;
 /** 周回（接線方向）の速度依存粘性減衰。スイングバイ旋回を抑える。 */
-const ASSIST_TAN_DAMP_BASE = 6.5;
-const ASSIST_TAN_DAMP_VEL = 7.5;
+const ASSIST_TAN_DAMP_BASE = 8.0;
+const ASSIST_TAN_DAMP_VEL = 9.5;
 /** 回転（スピン）の減衰。高回転の玉が受け皿壁を蹴り返すのを防ぐ。 */
-const ASSIST_ANG_DAMP_BASE = 4.5;
-const ASSIST_ANG_DAMP_VEL = 5.8;
+const ASSIST_ANG_DAMP_BASE = 5.5;
+const ASSIST_ANG_DAMP_VEL = 7.0;
 /** 中心へ寄せる緩やかなアシスト加速度（m/s²）。 */
-const ASSIST_CENTER_ACCEL = 7.0;
+const ASSIST_CENTER_ACCEL = 9.5;
 /** 開口内での自然な落ち込みアシスト加速度（m/s²）。 */
-const ASSIST_DROP_ACCEL = 17.0;
+const ASSIST_DROP_ACCEL = 26.0;
 /** 受け皿に近づいた玉は、下向きアシストを切って揺れを収める。 */
 const ASSIST_DROP_DISTANCE = 0.04;
 /** 穴の中で上向きに跳ねる速度の減衰（1/s）。 */
-const ASSIST_UP_DAMP = 18.0;
+const ASSIST_UP_DAMP = 26.0;
 
 export type ImpactSurface = 'glass' | 'nail' | 'wood' | 'rubber';
 
@@ -339,7 +344,7 @@ export class StagePhysics {
 			new THREE.Vector2(shapeX1, shapeZ1),
 			new THREE.Vector2(shapeX0, shapeZ1)
 		];
-		const holeRings = stage.holes.map((hole) => {
+		const holeRings = route.holes.map((hole) => {
 			const points: THREE.Vector2[] = [];
 			for (let i = 0; i < HOLE_SEGMENTS; i++) {
 				const angle = (i / HOLE_SEGMENTS) * Math.PI * 2;
@@ -387,7 +392,7 @@ export class StagePhysics {
 		// 受け皿の上端を板の上面より CUP_RIM_DROP だけ下げ、半径も穴の口より
 		// わずかに内側に収めることで、床コライダーの開口縁との干渉を完全になくす。
 		// 上部を垂直壁にすることで、勢いのある玉が奥の壁に当たっても上向きに
-		// 跳ね上げられにくくし、底の 22° 皿で中心へ収めて上半分を板の上に出す。
+		// 跳ね上げられにくくし、底の傾斜皿（CUP_DISH_ANGLE = 26°）で中心へ収めて上半分を板の上に出す。
 		this.buildCups();
 
 		// 右のレーンと曲げ木アーチ。`/screen` の玉はここから盤面へ出る。
@@ -858,7 +863,7 @@ export class StagePhysics {
 	 *
 	 * 上部（topY → kneeY）を垂直円筒壁にして、勢いのある玉が奥側の壁に
 	 * 当たっても上方向へ跳ね上げられないようにし、下部（kneeY → bottomY）を
-	 * 22° の緩やかな皿にして中心へ自然と落ち着かせる。上端は板面より
+	 * 傾斜皿（CUP_DISH_ANGLE = 26°）にして中心へ自然と落ち着かせる。上端は板面より
 	 * CUP_RIM_DROP 下げ、半径も開口より内側なので床コライダーと干渉しない。
 	 */
 	private buildCups(): void {
@@ -939,7 +944,7 @@ export class StagePhysics {
 	 */
 	private installLid(holeIndex: number): void {
 		if (this.lids[holeIndex]) return;
-		const hole = this.stage.holes[holeIndex];
+		const hole = this.route.holes[holeIndex];
 		if (!hole) return;
 		const radius = hole.radius + LID_OVERLAP;
 		const vertices = new Float32Array((HOLE_SEGMENTS + 1) * 3);
@@ -986,7 +991,7 @@ export class StagePhysics {
 
 	private isBallOverlappingLid(entry: Entry, holeIndex: number): boolean {
 		if (entry.gone || entry.stuck || entry.returning || this.inLane.has(entry.id)) return false;
-		const hole = this.stage.holes[holeIndex];
+		const hole = this.route.holes[holeIndex];
 		if (!hole) return false;
 		const lidRadius = hole.radius + LID_OVERLAP;
 		const p = entry.body.translation();
@@ -1042,7 +1047,7 @@ export class StagePhysics {
 			if (entry.gone || !entry.returning) continue;
 			const p = entry.body.translation();
 			if (p.y > BOARD_THICKNESS + BALL_RADIUS || p.y < CUP_TOP_Y - BALL_RADIUS) continue;
-			for (const hole of this.stage.holes) {
+			for (const hole of this.route.holes) {
 				if (Math.hypot(p.x - hole.x, p.z - hole.z) < hole.radius + BALL_RADIUS) return true;
 			}
 		}
@@ -1107,6 +1112,8 @@ export class StagePhysics {
 			this.activeReturnIds.add(entry.id);
 			// 動体に戻して、重力に落とす。位置は触らない。
 			entry.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+			// 板面法線に沿って抜く。傾斜方向の重力で板厚の木口へ横ずれ食い込みするのを防ぐ。
+			entry.body.setEnabledTranslations(false, true, false, true);
 			entry.body.setGravityScale(1, true);
 			entry.collider.setFriction(BALL_DEFAULT_FRICTION);
 			entry.collider.setFrictionCombineRule(RAPIER.CoefficientCombineRule.Average);
@@ -1217,16 +1224,17 @@ export class StagePhysics {
 			const v = entry.body.linvel();
 			if (v.y > ASSIST_MAX_RISE_SPEED) continue;
 
-			for (let i = 0; i < this.stage.holes.length; i++) {
+			for (let i = 0; i < this.route.holes.length; i++) {
 				if (this.filled[i]) continue;
-				const hole = this.stage.holes[i];
+				const hole = this.route.holes[i];
 				const dx = p.x - hole.x;
 				const dz = p.z - hole.z;
 				const r = Math.hypot(dx, dz);
 				if (r >= hole.radius) continue;
 
 				const radialIn = 1 - r / hole.radius;
-				const wRadial = radialIn * radialIn * (3 - 2 * radialIn);
+				const tRadial = Math.min(1, radialIn * 1.45);
+				const wRadial = tRadial * tRadial * (3 - 2 * tRadial);
 				const drop = Math.max(0, flatY - p.y);
 				const wSink = Math.min(1, drop / ASSIST_SINK_DEPTH);
 				const sinkRamp = wSink * wSink * (3 - 2 * wSink);
@@ -1257,8 +1265,9 @@ export class StagePhysics {
 						vRad *= Math.exp(-inRate * dt);
 					}
 
-					const centerRamp = Math.min(1, r / (hole.radius * 0.35));
-					const aCenter = ASSIST_CENTER_ACCEL * engage * centerRamp * (0.35 + 0.65 * wSink);
+					const centerRadius = hole.radius * (0.35 - 0.27 * sinkRamp);
+					const centerRamp = Math.min(1, r / centerRadius);
+					const aCenter = ASSIST_CENTER_ACCEL * engage * centerRamp * (0.32 + 0.88 * wSink);
 					vRad -= aCenter * dt;
 
 					vx = vRad * ux - vTan * uz;
@@ -1276,7 +1285,7 @@ export class StagePhysics {
 						ASSIST_SURFACE_DROP_WEIGHT + (1 - ASSIST_SURFACE_DROP_WEIGHT) * sinkRamp;
 					vy -= ASSIST_DROP_ACCEL * wRadial * dropWeight * dt;
 				}
-				if (vy > 0 && (wSink > 0.1 || wRadial > 0.4)) {
+				if (vy > 0 && (wSink > 0.05 || wRadial > 0.35)) {
 					vy *= Math.exp(-ASSIST_UP_DAMP * engage * dt);
 				}
 
@@ -1337,13 +1346,19 @@ export class StagePhysics {
 
 	/**
 	 * その座標の下にある、まだ埋まっていない穴。
-	 * 玉の半径ぶん内側で判定するので、縁に乗っている玉は入らない。
+	 *
+	 * 40 角形ライナー内接円から玉半径と安全余白を引いた範囲に収まる玉だけを
+	 * 捕捉対象にし、木口・ライナーへのめり込み固定を幾何的に防ぐ。
 	 */
 	private holeIndexUnder(x: number, z: number): number {
-		for (let i = 0; i < this.stage.holes.length; i++) {
+		for (let i = 0; i < this.route.holes.length; i++) {
 			if (this.filled[i]) continue;
-			const hole = this.stage.holes[i];
-			if (Math.hypot(x - hole.x, z - hole.z) <= hole.radius * 0.82) return i;
+			const hole = this.route.holes[i];
+			const linerInradius = (hole.radius - HOLE_LINER_INSET) * HOLE_INRADIUS_FACTOR;
+			const clearanceCap = Math.max(0.008, linerInradius - BALL_RADIUS - CAPTURE_LINER_MARGIN);
+			const centerCap = Math.max(0.008, (hole.radius - BALL_RADIUS) * 0.58);
+			const maxCaptureR = Math.min(hole.radius * 0.82, clearanceCap, centerCap);
+			if (Math.hypot(x - hole.x, z - hole.z) <= maxCaptureR) return i;
 		}
 		return -1;
 	}
