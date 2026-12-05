@@ -19,7 +19,10 @@ import { BALL_RADIUS, NAIL_RADIUS } from './stages/types';
 describe('ステージ定義', () => {
 	test.each([
 		{ id: 'funnel-nails', name: 'じょうごの釘盤', holes: 4, stock: 7, payouts: [0, 1, 0, 2, 0, 1, 0] },
-		{ id: 'gate-corridor', name: '命釘の回廊', holes: 5, stock: 8, payouts: [1, 0, 0, 2, 0, 0, 1] }
+		{ id: 'diamond-forest', name: '千本釘のダイヤ盤', holes: 5, stock: 8, payouts: [0, 1, 0, 2, 0, 1, 0] },
+		{ id: 'wave-pins', name: '波打ち釘のパチンコ盤', holes: 5, stock: 8, payouts: [0, 2, 0, 1, 0, 2, 0] },
+		{ id: 'double-funnel-star', name: '二段じょうごの星盤', holes: 5, stock: 8, payouts: [0, 1, 0, 2, 0, 1, 0] },
+		{ id: 'cascade-forest', name: '大瀑布の乱釘盤', holes: 6, stock: 9, payouts: [1, 0, 2, 0, 2, 0, 1] }
 	])('$name は釘と穴だけで遊べる', ({ id, name, holes, stock, payouts }) => {
 		const stage = stageById(id)!;
 		expect(stage).toBeDefined();
@@ -30,6 +33,22 @@ describe('ステージ定義', () => {
 		expect(stage.nails.length).toBeGreaterThan(0);
 		expect(stage.bumpers).toEqual([]);
 		expect(stage.guides).toEqual([]);
+	});
+
+	test('新しい 4 面はピンを 50 本以上打ち、ゴム 0 本で遊ぶ', () => {
+		for (const id of ['diamond-forest', 'wave-pins', 'double-funnel-star', 'cascade-forest']) {
+			const stage = stageById(id)!;
+			expect(stage.nails.length).toBeGreaterThanOrEqual(50);
+			expect(stage.nails.length).toBeLessThanOrEqual(80);
+			expect(stage.bumpers).toEqual([]);
+			expect(stage.guides).toEqual([]);
+		}
+	});
+
+	test('ステージは 5 面（じょうごの釘盤＋新 4 面）', () => {
+		expect(STAGES).toHaveLength(5);
+		expect(DEFAULT_STAGE_ID).toBe('funnel-nails');
+		expect(STAGES[0].id).toBe('funnel-nails');
 	});
 
 	test('2 つの性格の違うステージが登録されている', () => {

@@ -184,6 +184,15 @@ export class StagePhysics {
 					.setRestitution(0.1)
 			);
 			this.tag(divider, { kind: 'wood' });
+			// 仕切りの上流側の端は丸い。平らな面だと、正面から来た玉が
+			// 縁で止まったまま動かなくなる（玉詰まり）。
+			const nose = world.createCollider(
+				RAPIER.ColliderDesc.cylinder(0.09, 0.035)
+					.setTranslation(left, finY, finZ - finHalfZ)
+					.setFriction(0.34)
+					.setRestitution(0.1)
+			);
+			this.tag(nose, { kind: 'wood' });
 		}
 
 		// ガイド木片・仕切り。板に立てた帯。

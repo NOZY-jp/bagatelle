@@ -153,6 +153,26 @@ export function nailRow(options: {
 	return nails;
 }
 
+/** 2 点を結ぶ斜めの釘の列（両端を含む）。じょうごの壁や八の字の受け釘に使う。 */
+export function diagonalRow(options: {
+	idPrefix: string;
+	from: Vec2;
+	to: Vec2;
+	count: number;
+}): NailSpec[] {
+	const { idPrefix, from, to, count } = options;
+	const nails: NailSpec[] = [];
+	for (let i = 0; i < count; i++) {
+		const t = count === 1 ? 0 : i / (count - 1);
+		nails.push({
+			x: from.x + (to.x - from.x) * t,
+			z: from.z + (to.z - from.z) * t,
+			id: `${idPrefix}-${i}`
+		});
+	}
+	return nails;
+}
+
 /** 穴の口を挟む 2 本の釘（ゲート）。 */
 export function gatePair(options: {
 	idPrefix: string;
