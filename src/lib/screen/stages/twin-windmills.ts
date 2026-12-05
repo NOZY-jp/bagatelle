@@ -10,9 +10,9 @@ const board = { ...FIRST_BOARD.board, pocketSpan, launchSpeed: { min: 4.04, max:
 const marbleClearance = BALL_DIAMETER + NAIL_RADIUS;
 
 const holes: HoleSpec[] = [
-	{ id: 'left-target', x: centre - 0.93, z: 0.38, radius: 0.13 },
+	{ id: 'left-target', x: centre - 0.93, z: 0.43, radius: 0.13 },
 	{ id: 'centre-target', x: centre, z: 0.668, radius: 0.13 },
-	{ id: 'right-target', x: centre + 0.93, z: 0.38, radius: 0.13 }
+	{ id: 'right-target', x: centre + 0.93, z: 0.43, radius: 0.13 }
 ];
 
 function spinnerPair(spinner: SpinnerSpec & { angle: number }): SpinnerSpec[] {
@@ -31,10 +31,12 @@ const spinners: SpinnerSpec[] = [
 // 穴の真上を受け釘で切って、斜めに入ってくる玉を拾う。
 const guards = holes.flatMap(({ id, x, z }) => {
 	if (x === centre) return [{ id: `guard-${id}`, x, z: z - 0.235 }];
-	// 外側にも釘を置いて、壁に沿ってくる玉を穴の手前でそらす。
+	const outward = Math.sign(x - centre);
+	// 手前の内側で玉を散らし、穴の近くでは壁沿いの経路もそらす。
 	return [
 		{ id: `guard-${id}-0`, x, z: z - 0.235 },
-		{ id: `guard-${id}-1`, x: x + Math.sign(x - centre) * 0.18, z: z - 0.145 }
+		{ id: `guard-${id}-1`, x: x + outward * 0.18, z: z - 0.145 },
+		{ id: `guard-${id}-2`, x: x - outward * 0.165, z: z - 0.36 }
 	];
 });
 const clearance = [
