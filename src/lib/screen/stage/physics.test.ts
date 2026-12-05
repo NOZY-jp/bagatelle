@@ -280,10 +280,7 @@ describe('盤面途中の穴（docs/game-rules.md §2）', () => {
 					physics.step(STEP);
 					physics.prune();
 					const cur = physics.ballById(b.id);
-					if (!cur) {
-						passedDownstream = true;
-						break;
-					}
+					if (!cur) break;
 					if (cur.z > hole.z + effR * 1.5) passedDownstream = true;
 				}
 			} finally {
