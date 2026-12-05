@@ -16,6 +16,7 @@ import {
 	SPAWN_SPREAD,
 	wallEdges,
 	type BoardLayout,
+	type BoardSide,
 	type Vec2
 } from '../config';
 
@@ -28,11 +29,12 @@ export type BoardWorld = {
 	/** 玉を置く。velocity を渡すとその初速で飛ばす（テスト用）。 */
 	spawn(x: number, y: number, velocity?: Vec2): BallState | null;
 	/**
-	 * 画面右の外から真上に投球する。power は 0..1 で速度に線形対応する。
-	 * 向きは config の LAUNCH_DIRECTION（真上）で決まり、angle は使わない（Issue #30 の追加指示）。
+	 * 左右の通路から真上に投球する。power は 0..1 で速度に線形対応する。
+	 * 向きは config の LAUNCH_DIRECTION（真上）で決まり、angle は使わない。
+	 * side で左右の通路を選ぶ（Issue #34 の左右分割）。既定は右。
 	 * randomness は 0..1 で、1 のとき強さ ±15%・角度 ±14° のぶれを加える。
 	 */
-	launch(power: number, angle: number, randomness?: number): BallState | null;
+	launch(power: number, angle: number, randomness?: number, side?: BoardSide): BallState | null;
 	step(dt: number): void;
 	cull(width: number, height: number): void;
 	balls(): BallState[];
@@ -75,6 +77,17 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 				.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
 				.setFriction(0.05)
 		);
+
+		// 端を丸める（描画の丸い端と当たり面を一致させる）
+		for (const point of [line[0], line[line.length - 1]]) {
+			world.createCollider(
+				RAPIER.ColliderDesc.ball(wallThickness / 2)
+					.setTranslation(point.x, point.y, 0)
+					.setRestitution(RESTITUTION_WALL)
+					.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
+					.setFriction(0.05)
+			);
+		}
 	}
 
 	const bodies = new Map<number, RAPIER.RigidBody>();
@@ -112,15 +125,16 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		return addBall(x, y, (Math.random() - 0.5) * SPAWN_SPREAD, 0);
 	}
 
-	function launch(power: number, angle: number, randomness = 0): BallState | null {
-		const x = layout.track.start.x;
-		const y = layout.track.start.y;
+	function launch(power: number, angle: number, randomness = 0, side: BoardSide = 'right'): BallState | null {
+		const track = layout.tracks[side] ?? layout.tracks.right;
+		const x = track.x;
+		const y = track.y;
 
 		// ぶれ幅は randomness に比例させる（0 なら今までどおり一定）
 		const jittered = applyThrowSpread(power, angle, randomness);
 		const speed = layout.launchSpeed * jittered.power;
 
-		// 画面右の外から真上に打ち出す（Issue #30 の追加指示）。
+		// 左右の通路から真上に打ち出す（Issue #34 の左右分割）。
 		return addBall(x, y, LAUNCH_DIRECTION.x * speed, LAUNCH_DIRECTION.y * speed);
 	}
 

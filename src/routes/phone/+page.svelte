@@ -4,6 +4,7 @@
 	let angleDeg = $state(10);
 	let powerPct = $state(70);
 	let randomPct = $state(0);
+	let side = $state<'left' | 'right'>('right');
 	let status = $state('向きと強さを決めて、下の面をタップしてください');
 	let busy = $state(false);
 	let sent = $state(0);
@@ -15,7 +16,8 @@
 			const result = await fire({
 				angle: (angleDeg * Math.PI) / 180,
 				power: powerPct / 100,
-				randomness: randomPct / 100
+				randomness: randomPct / 100,
+				side
 			});
 			sent += 1;
 			status = `送信しました（#${result.id}）`;
@@ -36,6 +38,28 @@
 	<h1>発射台</h1>
 
 	<div class="controls">
+		<div class="row side">
+			<span>入れる側</span>
+			<div class="sides">
+				<button
+					type="button"
+					class:active={side === 'left'}
+					onclick={() => (side = 'left')}
+					data-testid="side-left"
+				>
+					左
+				</button>
+				<button
+					type="button"
+					class:active={side === 'right'}
+					onclick={() => (side = 'right')}
+					data-testid="side-right"
+				>
+					右
+				</button>
+			</div>
+		</div>
+
 		<label class="row">
 			<span>向き</span>
 			<input
@@ -133,6 +157,27 @@
 	.row output {
 		text-align: right;
 		font-variant-numeric: tabular-nums;
+	}
+
+	.sides {
+		display: flex;
+		grid-column: 2 / -1;
+		gap: 8px;
+	}
+
+	.sides button {
+		flex: 1;
+		min-height: 44px;
+		border: 1px solid #2b3a54;
+		border-radius: 12px;
+		background: #121a27;
+		color: #e6ebf5;
+		font: inherit;
+	}
+
+	.sides button.active {
+		border-color: #4cc9f0;
+		background: #1a2536;
 	}
 
 	.note {

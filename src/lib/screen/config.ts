@@ -85,20 +85,104 @@ export function applyThrowSpread(
 /** クリックで落とすときの横方向の初期速度の幅（px/s）。 */
 export const SPAWN_SPREAD = 40;
 
-/** 3 次ベジェ（図面座標）。 */
-type Cubic = { from: Vec2; c1: Vec2; c2: Vec2; to: Vec2 };
+/** 図面上の寸法（Issue #34 の中央分割と放物線天井）。 */
+/** 中央の仕切り線。画面のちょうど中央（1920 / 2）。 */
+export const DIVIDER_X_DESIGN = DESIGN_WIDTH / 2;
+
+/** 左右の盤面の内側の端（内壁の中心線）。盤面は 8..1912 で、中央 960 で左右に分かれる。 */
+export const PLAYFIELD_LEFT_DESIGN = 8;
+export const PLAYFIELD_RIGHT_DESIGN = 1912;
+
+/** 玉を入れる通路（内壁と外壁の間）の外側の壁の中心線。 */
+export const OUTER_WALL_LEFT_DESIGN = -102;
+export const OUTER_WALL_RIGHT_DESIGN = 2022;
+
+/** 通路に玉を置く高さ。 */
+export const TRACK_Y_DESIGN = 470;
 
 /**
- * 外周のアーチ（Figma の Vector 1, 30:825）。線幅 16。
- * `M8 387 C8 8 667.522 8 968.458 8 C1269.39 8 2022 7.99985 2022 379` を
- * 2 本の 3 次ベジェとして持つ。
- * 右端 (2022, 379) は外側の壁（x=2022）の上端と接し、右の壁の上端 (1912, 379) との間が玉の入口になる。
- * 右の曲がりは (968.458, 8) から始まる長い 1 本で、終端の接線が鉛直になる。
+ * 盤面の内側の壁の上端。天井は通路の真上では低い（x=1957 で 335）ため、
+ * 壁の上端が 379 のままだと玉が壁を越えられない（天井と壁の隙間が 65px で玉の直径 74.8 未満）。
+ * 玉が天井に当たってから盤面へ入れる高さまで下げる（x=1957 の天井 335 + 玉半径 37.4 + 壁の半厚 8 = 380.4 より
+ * 45.4px 以上下なら越えられるので 440）。
  */
-const ARCH: Cubic[] = [
-	{ from: { x: 8, y: 387 }, c1: { x: 8, y: 8 }, c2: { x: 667.522, y: 8 }, to: { x: 968.458, y: 8 } },
-	{ from: { x: 968.458, y: 8 }, c1: { x: 1269.39, y: 8 }, c2: { x: 2022, y: 8 }, to: { x: 2022, y: 379 } }
-];
+export const PLAYFIELD_TOP_Y_DESIGN = 440;
+
+/**
+ * 天井の放物線。フィールドごとに 1 本ずつ、左右は鏡像（Issue #34）。
+ * 頂点は各フィールドの中央（左 429, 右 1491）で y=8、両端は外壁側と仕切り側で y=379。
+ * `y = 8 + a (x - apex)^2`, `a = (379 - 8) / 531^2`。
+ * 2 本は仕切りの上端 (960, 379) で合わさり、中央は谷になる（天井は共有しない）。
+ */
+export const CEILING_APEX_Y_DESIGN = 8;
+export const CEILING_END_Y_DESIGN = 379;
+export const CEILING_APEXES_DESIGN: Record<BoardSide, number> = {
+	left: (OUTER_WALL_LEFT_DESIGN + DIVIDER_X_DESIGN) / 2,
+	right: (DIVIDER_X_DESIGN + OUTER_WALL_RIGHT_DESIGN) / 2
+};
+/** 頂点から端までの水平距離。 */
+export const CEILING_HALF_SPAN_DESIGN = (DIVIDER_X_DESIGN - OUTER_WALL_LEFT_DESIGN) / 2;
+
+/** 放物線の曲率（図面座標 1/px）。 */
+export const CEILING_CURVATURE =
+	(CEILING_END_Y_DESIGN - CEILING_APEX_Y_DESIGN) / CEILING_HALF_SPAN_DESIGN ** 2;
+
+/**
+ * 天井が表す玉の水平速度（図面座標 px/s）。
+ * 放物線 `y = y0 + (g / (2u^2)) x^2` の曲率から `u = sqrt(g / (2a))`。
+ * 天井は、現在の重力加速度 GRAVITY_Y の下でこの速さで水平に飛ぶ玉が描く軌道そのもの。
+ */
+export const CEILING_SPEED = Math.sqrt(Math.abs(GRAVITY_Y) / (2 * CEILING_CURVATURE));
+
+/** 天井の放物線の y（図面座標）。side のフィールドの天井。 */
+export function ceilingY(x: number, side: BoardSide): number {
+	const apex = CEILING_APEXES_DESIGN[side];
+	return CEILING_APEX_Y_DESIGN + CEILING_CURVATURE * (x - apex) ** 2;
+}
+
+/** 中央で天井を鉛直に落とす曲線の水平距離（図面座標）。2 本の天井が仕切りへ滑らかに合わさる。 */
+export const CEILING_FILLET_DESIGN = 140;
+
+/**
+ * フィールド side の天井を点列にする（図面座標）。
+ * 外壁側から仕切り側へ向かう。中央に近い CEILING_FILLET_DESIGN の区間だけ、放物線から
+ * 鉛直へ滑らかに曲げる（仕切りの上端へ接線で入る）。それ以外は重力の放物線そのもの。
+ */
+function sampleCeiling(side: BoardSide, step = 16): Vec2[] {
+	const outer = side === 'left' ? OUTER_WALL_LEFT_DESIGN : OUTER_WALL_RIGHT_DESIGN;
+	const direction = side === 'left' ? 1 : -1;
+	const joinX = DIVIDER_X_DESIGN - direction * CEILING_FILLET_DESIGN;
+	const points: Vec2[] = [];
+
+	// 放物線の区間
+	for (let x = outer; direction > 0 ? x < joinX - 1e-9 : x > joinX + 1e-9; x += direction * step) {
+		points.push({ x, y: ceilingY(x, side) });
+	}
+	const from = { x: joinX, y: ceilingY(joinX, side) };
+	points.push(from);
+
+	// フィレット（3 次ベジェ）: 始点は放物線の接線、終点は鉛直
+	const slope = 2 * CEILING_CURVATURE * (joinX - CEILING_APEXES_DESIGN[side]);
+	const length = Math.hypot(1, slope);
+	const handle = 70;
+	const c1 = {
+		x: from.x + (direction * handle) / length,
+		y: from.y + (direction * handle * slope) / length
+	};
+	const to = { x: DIVIDER_X_DESIGN, y: CEILING_END_Y_DESIGN };
+	const c2 = { x: to.x, y: to.y - handle };
+
+	const FILLET_STEPS = 12;
+	for (let i = 1; i <= FILLET_STEPS; i++) {
+		const t = i / FILLET_STEPS;
+		const u = 1 - t;
+		points.push({
+			x: u * u * u * from.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * to.x,
+			y: u * u * u * from.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * to.y
+		});
+	}
+	return points;
+}
 
 /** Figma の円（釘）。Group 1 (6:271) の 148 本をそのまま写す（重複は 1 つにまとめた）。 */
 const PEGS_DESIGN: Vec2[] = [
@@ -114,50 +198,33 @@ const PEGS_DESIGN: Vec2[] = [
 ];
 
 /**
- * 直線の壁（図面座標、中心線）。
- * Figma の Line 1（x=0）、Line 3（x=1912）、Line 2（x=2022）。
- * 左の壁だけはアーチの左端 (8, 387) に合わせて x=8 に置く。Figma の Line 1 は x=0 だが、
- * そのままだと帯の内側の縁がアーチと 8px ずれて段差が見えるため。
- * 右の壁は 2 本あり、外側（x=2022）はアーチの右端 (2022,379) とつながって、
- * 玉が上昇する細い通路（x=1912..2022）を閉じる。内側の壁の上端 (379) より上が盤面の入口。
+ * 直線の壁（図面座標、中心線）。左右対称。
+ * 盤面は 8..1912。その外側に玉を入れる通路（幅 110）があり、外壁が -102 と 2022。
+ * 中央 x=960 の仕切りで盤面を左右に分ける。仕切りの上端は 2 本の天井が合わさる谷 (960, 379)。
  * 床は無い。下へ落ちた玉は盤面の外へ抜け、画面側の範囲外回収（bounce なし）で消える。
  */
 const WALLS_DESIGN: [Vec2, Vec2][] = [
-	[{ x: 8, y: 387 }, { x: 8, y: 1080 }],
-	[{ x: 1912, y: 379 }, { x: 1912, y: 1080 }],
-	[{ x: 2022, y: 379 }, { x: 2022, y: 1080 }]
+	[{ x: OUTER_WALL_LEFT_DESIGN, y: CEILING_END_Y_DESIGN }, { x: OUTER_WALL_LEFT_DESIGN, y: 1080 }],
+	[{ x: PLAYFIELD_LEFT_DESIGN, y: PLAYFIELD_TOP_Y_DESIGN }, { x: PLAYFIELD_LEFT_DESIGN, y: 1080 }],
+	[{ x: PLAYFIELD_RIGHT_DESIGN, y: PLAYFIELD_TOP_Y_DESIGN }, { x: PLAYFIELD_RIGHT_DESIGN, y: 1080 }],
+	[{ x: OUTER_WALL_RIGHT_DESIGN, y: CEILING_END_Y_DESIGN }, { x: OUTER_WALL_RIGHT_DESIGN, y: 1080 }],
+	[{ x: DIVIDER_X_DESIGN, y: CEILING_END_Y_DESIGN }, { x: DIVIDER_X_DESIGN, y: 1080 }]
 ];
 
 /**
- * 玉を置く点（図面座標）。内側の壁（x=1912）の内側の面に玉の左端が接する位置（1912 + 8 + 37.4 = 1957.4）。
- * 真上に打ち上げた玉が壁に沿って上り、アーチの下面に当たって右上の入口から盤面へ入る（Issue #30 の追加指示）。
+ * 玉を置く点（図面座標）。左右の通路の中央寄りで、内壁の内側の面に玉の端が接する位置。
+ * 右は 1912 + 8 + 37.4 = 1957.4、左は中央 960 について対称（-37.4）。
  */
-const TRACK_DESIGN: Vec2 = { x: 1957.4, y: 470 };
+const TRACKS_DESIGN: Record<BoardSide, Vec2> = {
+	right: { x: PLAYFIELD_RIGHT_DESIGN + WALL_THICKNESS_DESIGN / 2 + BALL_RADIUS_DESIGN, y: TRACK_Y_DESIGN },
+	left: {
+		x: 2 * DIVIDER_X_DESIGN - (PLAYFIELD_RIGHT_DESIGN + WALL_THICKNESS_DESIGN / 2 + BALL_RADIUS_DESIGN),
+		y: TRACK_Y_DESIGN
+	}
+};
 
 /** 打ち出す向き（ワールド座標、y 上向き）。真上（Issue #30 の追加指示）。 */
 export const LAUNCH_DIRECTION = { x: 0, y: 1 };
-
-/** 3 次ベジェを等間隔の点列にする。 */
-function sampleCubics(cubics: Cubic[], stepsPerCurve = 12): Vec2[] {
-	const points: Vec2[] = [{ ...cubics[0].from }];
-	for (const { from, c1, c2, to } of cubics) {
-		// Figma の中央の水平区間には継ぎ目を作らない。
-		if (from.y === c1.y && from.y === c2.y && from.y === to.y &&
-			from.x <= c1.x && c1.x <= c2.x && c2.x <= to.x) {
-			points.push({ ...to });
-			continue;
-		}
-		for (let i = 1; i <= stepsPerCurve; i++) {
-			const t = i / stepsPerCurve;
-			const u = 1 - t;
-			points.push({
-				x: u * u * u * from.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * to.x,
-				y: u * u * u * from.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * to.y
-			});
-		}
-	}
-	return points;
-}
 
 /** 中心線を線幅のある帯にし、描画と衝突に同じ左右の輪郭を使う。 */
 export function wallEdges(line: Vec2[], thickness: number): { left: Vec2[]; right: Vec2[] } {
@@ -179,14 +246,30 @@ export function wallEdges(line: Vec2[], thickness: number): { left: Vec2[]; righ
 		const miter = half / (1 + prev.x * next.x + prev.y * next.y);
 		const dx = (prev.x + next.x) * miter;
 		const dy = (prev.y + next.y) * miter;
-		// 既存の角形の線端は、中心線の両端から半幅だけ伸びる。
-		const cap = i === 0 ? -half : i === line.length - 1 ? half : 0;
-		const x = line[i].x + next.y * cap;
-		const y = line[i].y - next.x * cap;
-		left.push({ x: x + dx, y: y + dy });
-		right.push({ x: x - dx, y: y - dy });
+		// 両端は丸い端（半幅の円）で閉じるので、平らな端の張り出しは作らない。
+		left.push({ x: line[i].x + dx, y: line[i].y + dy });
+		right.push({ x: line[i].x - dx, y: line[i].y - dy });
 	}
 	return { left, right };
+}
+
+/**
+ * 玉の入口の通り道にある釘か（図面座標）。
+ * 天井の放物線は入口で玉を内側へ強く押し返すため、外壁から 200px 以内の上 2 列の釘があると
+ * 玉がその釘で跳ね返されて通路へ戻ってしまう。入口のクリアランスとして外す。
+ */
+function isEntryLane(peg: Vec2): boolean {
+	const fromEdge = Math.min(
+		Math.abs(peg.x - PLAYFIELD_LEFT_DESIGN),
+		Math.abs(peg.x - PLAYFIELD_RIGHT_DESIGN)
+	);
+	return fromEdge < 200 && peg.y < 400;
+}
+
+/** 釘が天井の内側（盤面側）にあるか（図面座標）。天井より上に出る釘は盤面の外なので置かない。 */
+function isInsideCeiling(peg: Vec2): boolean {
+	const side: BoardSide = peg.x < DIVIDER_X_DESIGN ? 'left' : 'right';
+	return peg.y - PEG_RADIUS_DESIGN > ceilingY(peg.x, side) + WALL_THICKNESS_DESIGN / 2;
 }
 
 /** 画面サイズに合わせた盤面一式（ワールド座標）。 */
@@ -201,8 +284,12 @@ export type BoardLayout = {
 	pegs: Vec2[];
 	/** 壁の中心線。描画も当たり判定もこの線を基準にする。 */
 	walls: Vec2[][];
-	track: { start: Vec2 };
+	/** 左右それぞれの玉を置く点。 */
+	tracks: Record<BoardSide, Vec2>;
 };
+
+/** 盤面の左右。 */
+export type BoardSide = 'left' | 'right';
 
 /**
  * 画面サイズに合わせて盤面を作る。図面全体が入るように縮尺を決める（はみ出さない）。
@@ -225,11 +312,20 @@ export function createBoardLayout(width: number, height: number): BoardLayout {
 		wallThickness: WALL_THICKNESS_DESIGN * scale,
 		gravityY: GRAVITY_Y * scale,
 		launchSpeed: LAUNCH_SPEED * scale,
-		pegs: PEGS_DESIGN.map(toWorld),
+		pegs: PEGS_DESIGN.filter(
+			(peg) =>
+				Math.abs(peg.x - DIVIDER_X_DESIGN) > WALL_THICKNESS_DESIGN / 2 + PEG_RADIUS_DESIGN &&
+				!isEntryLane(peg) &&
+				isInsideCeiling(peg)
+		).map(toWorld),
 		walls: [
 			...WALLS_DESIGN.map(([from, to]) => [toWorld(from), toWorld(to)]),
-			sampleCubics(ARCH, 48).map(toWorld)
+			sampleCeiling('left').map(toWorld),
+			sampleCeiling('right').map(toWorld)
 		],
-		track: { start: toWorld(TRACK_DESIGN) }
+		tracks: {
+			left: toWorld(TRACKS_DESIGN.left),
+			right: toWorld(TRACKS_DESIGN.right)
+		}
 	};
 }

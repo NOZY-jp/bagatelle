@@ -66,8 +66,9 @@
 							power: number;
 							angle: number;
 							randomness?: number;
+							side?: 'left' | 'right';
 						};
-						world.launch(data.power, data.angle, data.randomness ?? 0);
+						world.launch(data.power, data.angle, data.randomness ?? 0, data.side ?? 'right');
 						received += 1;
 						count = world.ballCount();
 					} catch {

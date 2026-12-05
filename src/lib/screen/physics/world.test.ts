@@ -1,11 +1,25 @@
 import { describe, expect, test } from 'bun:test';
 import {
 	BALL_RADIUS_DESIGN,
+	CEILING_APEXES_DESIGN,
+	CEILING_APEX_Y_DESIGN,
+	CEILING_CURVATURE,
+	CEILING_END_Y_DESIGN,
+	CEILING_FILLET_DESIGN,
+	CEILING_SPEED,
+	DIVIDER_X_DESIGN,
 	DESIGN_HEIGHT,
 	DESIGN_WIDTH,
 	FIXED_DT,
+	GRAVITY_Y,
+	LAUNCH_SPEED,
+	OUTER_WALL_LEFT_DESIGN,
+	OUTER_WALL_RIGHT_DESIGN,
+	PLAYFIELD_LEFT_DESIGN,
+	PLAYFIELD_RIGHT_DESIGN,
 	RESTITUTION_BALL,
 	RESTITUTION_WALL,
+	ceilingY,
 	createBoardLayout
 } from '../config';
 import { createBoardWorld } from './world';
@@ -51,11 +65,11 @@ describe('盤面（Issue #30 の追加指示）', () => {
 
 		// 列をずらした斜めの隣も含めた最小間隔（玉直径 74.8 より広い）
 		expect(surfaceGap(minCenter)).toBeGreaterThan(ballDiameter);
-		expect(surfaceGap(minCenter) - ballDiameter).toBeCloseTo(13.44, 1);
+		expect(surfaceGap(minCenter) - ballDiameter).toBeCloseTo(13.68, 1);
 
 		// 最も近い 2 本の中点を玉の中心が通れる（中心間隔の半分 > 釘半径 + 玉半径）
 		expect(minCenter / 2).toBeGreaterThan(layout.pegRadius + layout.ballRadius);
-		expect(minCenter / 2 - (layout.pegRadius + layout.ballRadius)).toBeCloseTo(6.72, 1);
+		expect(minCenter / 2 - (layout.pegRadius + layout.ballRadius)).toBeCloseTo(6.84, 1);
 	});
 
 	test('最も近い釘の間を実際に落下して通り抜ける（詰まらない）', async () => {
@@ -109,8 +123,8 @@ describe('盤面（Issue #30 の追加指示）', () => {
 	test('床は無く、下へ落ちた玉は範囲外回収で消える', async () => {
 		const layout = createBoardLayout(WIDTH, HEIGHT);
 		const bottom = -HEIGHT / 2;
-		// 左右の縦の壁（右は内側と外側の 2 本）とアーチだけ（底辺をふさぐ水平の線分が無い）
-		expect(layout.walls).toHaveLength(4);
+		// 左右の縦の壁（それぞれ内側と外側の 2 本）と中央の仕切り、フィールドごとの天井 2 本
+		expect(layout.walls).toHaveLength(7);
 		const hasFloor = layout.walls.some((line) =>
 			line.some((point, index) => {
 				const next = line[index + 1];
@@ -120,7 +134,8 @@ describe('盤面（Issue #30 の追加指示）', () => {
 		expect(hasFloor).toBe(false);
 
 		const world = await createBoardWorld(layout);
-		expect(world.spawn(0, -200)).not.toBeNull();
+		// 中央の仕切りを避けて、左のフィールドへ落とす
+		expect(world.spawn(-300, -200)).not.toBeNull();
 
 		let removed = false;
 		for (let step = 0; step < 720; step++) {
@@ -138,7 +153,7 @@ describe('盤面（Issue #30 の追加指示）', () => {
 	test('玉は画面右の外から真上に打ち出され、アーチに沿って盤面へ入る', async () => {
 		const layout = createBoardLayout(WIDTH, HEIGHT);
 		// 画面（1920）の右外、右の壁（x=1912）の上端（379）より下
-		const track = { x: layout.track.start.x + WIDTH / 2, y: HEIGHT / 2 - layout.track.start.y };
+		const track = { x: layout.tracks.right.x + WIDTH / 2, y: HEIGHT / 2 - layout.tracks.right.y };
 		expect(track.x).toBeGreaterThan(WIDTH);
 		expect(track.x).toBeGreaterThan(1912);
 		expect(track.y).toBeGreaterThan(379);
@@ -220,9 +235,10 @@ describe('壁の当たり（Issue #32）', () => {
 		'縦の壁へ %i° で当てても跳ね返らず、壁に沿って滑る',
 		async (degrees) => {
 			const layout = createBoardLayout(WIDTH, HEIGHT);
-			const wall = layout.walls[0];
+			// 盤面の左端（内側の壁）。玉は盤面側から左へ当てる
+			const wall = layout.walls[1];
 			const contactDistance = layout.ballRadius + layout.wallThickness / 2;
-			// 左の壁（Figma の Line 1）の中心線から、内側の面までの距離
+			// 内側の壁の中心線から、盤面側の面までの距離
 			const surface = wall[0].x + layout.wallThickness / 2;
 
 			const world = await createBoardWorld(layout);
@@ -275,17 +291,18 @@ describe('壁の当たり（Issue #32）', () => {
 
 	test('高速でアーチに当たっても、壁に深くめり込んで押し戻されない', async () => {
 		const layout = createBoardLayout(WIDTH, HEIGHT);
-		const arch = layout.walls.find((line) => line.length > 2)!;
+		// 右のフィールドの天井（壁の並びの最後）
+		const arch = layout.walls[layout.walls.length - 1];
 		const contactDistance = layout.ballRadius + layout.wallThickness / 2;
 
 		const world = await createBoardWorld(layout);
-		const handle = world.launch(1, 0, 0);
+		const handle = world.launch(1, 0, 0, 'right');
 		expect(handle).not.toBeNull();
 
 		let minGap = Infinity;
 		let entered = false;
-		let fellAwayBeforePegs = false;
-		let previousY = layout.track.start.y;
+		let touched = false;
+		let separated = false;
 		for (let step = 0; step < 240; step++) {
 			world.step(FIXED_DT);
 			const ball = world.balls().find((candidate) => candidate.id === handle?.id);
@@ -293,19 +310,208 @@ describe('壁の当たり（Issue #32）', () => {
 			const nearest = nearestWall(ball.x, ball.y, arch);
 			const gap = nearest.d - contactDistance;
 			minGap = Math.min(minGap, gap);
-			const abovePegs = ball.y > layout.pegs[0].y + layout.ballRadius + layout.pegRadius;
-			if (minGap < 1 && gap > layout.ballRadius && ball.y < previousY && abovePegs) {
-				fellAwayBeforePegs = true;
-			}
-			previousY = ball.y;
-			if (ball.x < WIDTH / 2 - 100) entered = true;
+			if (gap < 1) touched = true;
+			// 接触したあと、天井から離れて落ちる（吸い付かない）
+			if (touched && gap > layout.ballRadius) separated = true;
+			if (ball.x < WIDTH / 2 - 400) entered = true;
 		}
 		world.destroy();
 
-		// 2600px/s でもめり込みは 2px 未満で、釘に触れる前にアーチを離れて落ちる。
+		// 2600px/s でもめり込みは 2px 未満で、天井に当たったあとは離れて落ちる。
 		expect(minGap).toBeGreaterThan(-2);
-		expect(fellAwayBeforePegs).toBe(true);
-		// アーチに当たっても盤面へ入る（#30 の回帰）
+		expect(touched).toBe(true);
+		expect(separated).toBe(true);
+		// 天井に当たっても盤面へ入る
 		expect(entered).toBe(true);
+	});
+});
+
+describe('盤面（Issue #34 の中央分割と放物線天井）', () => {
+	/** ワールド座標 → 図面座標。 */
+	const toDesign = (point: { x: number; y: number }) => ({
+		x: point.x + WIDTH / 2,
+		y: HEIGHT / 2 - point.y
+	});
+
+	/** 天井の折れ線（点が 2 つより多い壁）を左右で取り出す。 */
+	function ceilings(layout: ReturnType<typeof createBoardLayout>) {
+		const lines = layout.walls.filter((line) => line.length > 2).map((line) => line.map(toDesign));
+		expect(lines).toHaveLength(2);
+		const left = lines.find((line) => line[line.length - 1].x <= DIVIDER_X_DESIGN + 0.01)!;
+		const right = lines.find((line) => line[0].x >= DIVIDER_X_DESIGN - 0.01)!;
+		return { left, right };
+	}
+
+	test('中央 x=960 の仕切りで盤面が左右に分かれている', () => {
+		const layout = createBoardLayout(WIDTH, HEIGHT);
+		const divider = layout.walls.find((line) =>
+			line.every((point) => Math.abs(toDesign(point).x - DIVIDER_X_DESIGN) < 0.01)
+		);
+		expect(divider).toBeDefined();
+
+		const ys = divider!.map((point) => toDesign(point).y).sort((a, b) => a - b);
+		// 上端は 2 本の天井が合わさる谷、下端は画面の下端（床は無い）
+		expect(ys[0]).toBeCloseTo(CEILING_END_Y_DESIGN, 6);
+		expect(ys[ys.length - 1]).toBeCloseTo(HEIGHT, 6);
+
+		// 盤面（8..1912）のちょうど中央が 960
+		expect((PLAYFIELD_LEFT_DESIGN + PLAYFIELD_RIGHT_DESIGN) / 2).toBe(DIVIDER_X_DESIGN);
+	});
+
+	test('天井はフィールドごとに 1 本ずつあり、中央では共有しない', () => {
+		const layout = createBoardLayout(WIDTH, HEIGHT);
+		const { left, right } = ceilings(layout);
+
+		// 左の天井は左のフィールド（外壁 -102 〜 仕切り 960）、右は 960 〜 2022 だけを通る
+		expect(left[0].x).toBeCloseTo(OUTER_WALL_LEFT_DESIGN, 6);
+		expect(left[left.length - 1].x).toBeCloseTo(DIVIDER_X_DESIGN, 6);
+		expect(right[right.length - 1].x).toBeCloseTo(DIVIDER_X_DESIGN, 6);
+		expect(right[0].x).toBeCloseTo(OUTER_WALL_RIGHT_DESIGN, 6);
+		expect(Math.max(...left.map((point) => point.x))).toBeLessThanOrEqual(DIVIDER_X_DESIGN + 0.01);
+		expect(Math.min(...right.map((point) => point.x))).toBeGreaterThanOrEqual(DIVIDER_X_DESIGN - 0.01);
+
+		// 頂点は各フィールドの中央で、中央（960）は谷になる
+		for (const [side, line] of [['left', left], ['right', right]] as const) {
+			const apexX = CEILING_APEXES_DESIGN[side];
+			const highest = line.reduce((best, point) => (point.y < best.y ? point : best));
+			// 点列は 16px 刻みなので、頂点は最も近い点で見る（式そのものは ceilingY で確かめる）
+			expect(Math.abs(highest.x - apexX)).toBeLessThan(16);
+			expect(highest.y).toBeLessThan(CEILING_APEX_Y_DESIGN + 0.1);
+			expect(ceilingY(apexX, side)).toBeCloseTo(CEILING_APEX_Y_DESIGN, 6);
+		}
+		expect(ceilingY(DIVIDER_X_DESIGN, 'left')).toBeCloseTo(CEILING_END_Y_DESIGN, 6);
+		expect(ceilingY(DIVIDER_X_DESIGN, 'right')).toBeCloseTo(CEILING_END_Y_DESIGN, 6);
+		// 左右は中央 x=960 について鏡像（同じ式で x を反転した点は同じ高さ）
+		for (const x of [OUTER_WALL_LEFT_DESIGN, 0, 300, DIVIDER_X_DESIGN]) {
+			expect(ceilingY(x, 'left')).toBeCloseTo(ceilingY(2 * DIVIDER_X_DESIGN - x, 'right'), 9);
+		}
+	});
+
+	test('天井は GRAVITY_Y の放物線（a = g / 2u^2）', () => {
+		const layout = createBoardLayout(WIDTH, HEIGHT);
+		const { left, right } = ceilings(layout);
+
+		for (const [side, line] of [['left', left], ['right', right]] as const) {
+			// 中央のフィレット区間を除いた放物線の部分
+			for (const point of line.filter(
+				(point) => Math.abs(point.x - DIVIDER_X_DESIGN) > CEILING_FILLET_DESIGN + 15
+			)) {
+				expect(Math.abs(point.y - ceilingY(point.x, side))).toBeLessThan(0.01);
+			}
+			// 両端は同じ高さ（外壁の上端と仕切りの谷）
+			expect(line[0].y).toBeCloseTo(CEILING_END_Y_DESIGN, 6);
+			expect(line[line.length - 1].y).toBeCloseTo(CEILING_END_Y_DESIGN, 6);
+		}
+
+		// 曲率は a = g / (2u^2)。天井は現在の重力で水平速度 u の玉が描く軌道と同じ形
+		expect(CEILING_CURVATURE).toBeCloseTo(
+			Math.abs(GRAVITY_Y) / (2 * CEILING_SPEED ** 2),
+			12
+		);
+		// その速さは発射速度の範囲内（0 < u < LAUNCH_SPEED）
+		expect(CEILING_SPEED).toBeGreaterThan(0);
+		expect(CEILING_SPEED).toBeLessThan(LAUNCH_SPEED);
+	});
+
+	test.each(['right', 'left'] as const)(
+		'%s の通路から玉を入れられ、その側の盤面へ落ちる',
+		async (side) => {
+			const layout = createBoardLayout(WIDTH, HEIGHT);
+			const world = await createBoardWorld(layout);
+			const handle = world.launch(0.8, 0, 0, side);
+			expect(handle).not.toBeNull();
+
+			const sign = side === 'right' ? 1 : -1;
+			// 盤面の内側へ 300px 以上入り、その側にとどまる
+			let deepest = 0;
+			let lowest = 0;
+			let crossed = false;
+			for (let step = 0; step < 900; step++) {
+				world.step(FIXED_DT);
+				const ball = world.balls().find((candidate) => candidate.id === handle?.id);
+				if (!ball) break;
+				const design = toDesign(ball);
+				// 外側の壁からどれだけ盤面の内側へ入ったか
+				deepest = Math.max(
+					deepest,
+					sign > 0 ? PLAYFIELD_RIGHT_DESIGN - design.x : design.x - PLAYFIELD_LEFT_DESIGN
+				);
+				lowest = Math.max(lowest, design.y);
+				if (sign * (design.x - DIVIDER_X_DESIGN) < 0) crossed = true;
+				world.cull(WIDTH, HEIGHT);
+			}
+			world.destroy();
+
+			expect(deepest).toBeGreaterThan(300);
+			expect(lowest).toBeGreaterThan(600);
+			expect(crossed).toBe(false);
+		}
+	);
+
+	test('左右同時に投げても、玉は中央の仕切りを越えない', async () => {
+		const layout = createBoardLayout(WIDTH, HEIGHT);
+		const world = await createBoardWorld(layout);
+		const right = world.launch(0.9, 0, 0, 'right')!;
+		const left = world.launch(0.9, 0, 0, 'left')!;
+		const minGap = layout.wallThickness / 2 + layout.ballRadius;
+		let closest = Infinity;
+
+		for (let step = 0; step < 900; step++) {
+			world.step(FIXED_DT);
+			for (const ball of world.balls()) {
+				const design = toDesign(ball);
+				closest = Math.min(closest, Math.abs(design.x - DIVIDER_X_DESIGN));
+				if (ball.id === right.id && design.x < DIVIDER_X_DESIGN) {
+					throw new Error('右の玉が仕切りを越えた');
+				}
+				if (ball.id === left.id && design.x > DIVIDER_X_DESIGN) {
+					throw new Error('左の玉が仕切りを越えた');
+				}
+			}
+			world.cull(WIDTH, HEIGHT);
+		}
+		world.destroy();
+
+		// 玉の中心は仕切りの面から半径 + 半厚より内側へは入れない
+		expect(closest).toBeGreaterThanOrEqual(minGap - 1);
+	});
+
+	test('天井は放物線の当たり面で、2600px/s でもめり込まない', async () => {
+		const layout = createBoardLayout(WIDTH, HEIGHT);
+		const { right } = ceilings(layout);
+		const contactDistance = layout.ballRadius + layout.wallThickness / 2;
+		const world = await createBoardWorld(layout);
+		const handle = world.launch(1, 0, 0, 'right')!;
+
+		let minGap = Infinity;
+		let touched = false;
+		for (let step = 0; step < 240; step++) {
+			world.step(FIXED_DT);
+			const ball = world.balls().find((candidate) => candidate.id === handle.id);
+			if (!ball) break;
+			const design = toDesign(ball);
+			let nearest = Infinity;
+			for (let i = 0; i < right.length - 1; i++) {
+				const a = right[i];
+				const b = right[i + 1];
+				const dx = b.x - a.x;
+				const dy = b.y - a.y;
+				const t = Math.max(
+					0,
+					Math.min(1, ((design.x - a.x) * dx + (design.y - a.y) * dy) / (dx * dx + dy * dy || 1))
+				);
+				nearest = Math.min(
+					nearest,
+					Math.hypot(design.x - (a.x + t * dx), design.y - (a.y + t * dy))
+				);
+			}
+			const gap = nearest - contactDistance;
+			minGap = Math.min(minGap, gap);
+			if (gap < 1) touched = true;
+		}
+		world.destroy();
+
+		expect(touched).toBe(true);
+		expect(minGap).toBeGreaterThan(-2);
 	});
 });

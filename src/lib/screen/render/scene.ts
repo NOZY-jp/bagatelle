@@ -64,6 +64,15 @@ export function createBoardScene(
 		geometries.push(geometry);
 		materials.push(material);
 		scene.add(new THREE.Mesh(geometry, material));
+
+		// 両端を半幅の円で丸める（当たり面の球と同じ形）
+		const capGeometry = new THREE.CircleGeometry(thickness / 2, 16);
+		geometries.push(capGeometry);
+		for (const point of [points[0], points[points.length - 1]]) {
+			const cap = new THREE.Mesh(capGeometry, material);
+			cap.position.set(point.x, point.y, z);
+			scene.add(cap);
+		}
 	}
 
 	for (const wall of layout.walls) addWall(wall, layout.wallThickness, WALL_COLOR, 0.4);
@@ -93,9 +102,13 @@ export function createBoardScene(
 	const launcherMaterial = new THREE.MeshBasicMaterial({ color: TRACK_COLOR });
 	geometries.push(launcherGeometry);
 	materials.push(launcherMaterial);
-	const launcherMesh = new THREE.Mesh(launcherGeometry, launcherMaterial);
-	launcherMesh.position.set(layout.track.start.x, layout.track.start.y, 0.2);
-	scene.add(launcherMesh);
+	// 左右の通路それぞれに、発射位置の目印を置く
+	for (const side of ['left', 'right'] as const) {
+		const track = layout.tracks[side];
+		const launcherMesh = new THREE.Mesh(launcherGeometry, launcherMaterial);
+		launcherMesh.position.set(track.x, track.y, 0.2);
+		scene.add(launcherMesh);
+	}
 
 	const ballGeometry = new THREE.CircleGeometry(layout.ballRadius, 28);
 	const ballMaterial = new THREE.MeshBasicMaterial({ color: BALL_COLOR });

@@ -11,6 +11,8 @@ export type Throw = {
 	angle: number;
 	/** 0..1 のぶれ幅。0 なら一定、1 で角度 ±14°・強さ ±15%。 */
 	randomness: number;
+	/** どちら側の通路から入れるか（Issue #34 の左右分割）。 */
+	side: 'left' | 'right';
 	/** 受付時刻（epoch ms）。 */
 	at: number;
 };
@@ -29,12 +31,18 @@ export function subscribeToThrows(listener: ThrowListener): () => void {
 }
 
 /** 投球を受け付けて購読者に配る。 */
-export function publishThrow(input: { power: number; angle: number; randomness: number }): Throw {
+export function publishThrow(input: {
+	power: number;
+	angle: number;
+	randomness: number;
+	side: 'left' | 'right';
+}): Throw {
 	const event: Throw = {
 		id: nextId++,
 		power: input.power,
 		angle: input.angle,
 		randomness: input.randomness,
+		side: input.side,
 		at: Date.now()
 	};
 
