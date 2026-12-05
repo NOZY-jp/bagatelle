@@ -109,8 +109,8 @@ describe('盤面（Issue #30 の追加指示）', () => {
 	test('床は無く、下へ落ちた玉は範囲外回収で消える', async () => {
 		const layout = createBoardLayout(WIDTH, HEIGHT);
 		const bottom = -HEIGHT / 2;
-		// 左右の縦の壁とアーチだけ（底辺をふさぐ水平の線分が無い）
-		expect(layout.walls).toHaveLength(3);
+		// 左右の縦の壁（右は内側と外側の 2 本）とアーチだけ（底辺をふさぐ水平の線分が無い）
+		expect(layout.walls).toHaveLength(4);
 		const hasFloor = layout.walls.some((line) =>
 			line.some((point, index) => {
 				const next = line[index + 1];
