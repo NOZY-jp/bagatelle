@@ -153,6 +153,20 @@ export function nailRow(options: {
 	return nails;
 }
 
+/**
+ * 近すぎる釘を落とす。玉が通れない間隔（中心距離が玉の直径＋釘の直径未満）の
+ * 釘は盤面として成立しないため、先に置いた釘を優先して後から来たものを捨てる。
+ */
+export function dedupeNails(nails: NailSpec[], minGap = 0.24): NailSpec[] {
+	const kept: NailSpec[] = [];
+	for (const nail of nails) {
+		if (kept.every((other) => Math.hypot(other.x - nail.x, other.z - nail.z) >= minGap)) {
+			kept.push(nail);
+		}
+	}
+	return kept;
+}
+
 /** 2 点を結ぶ斜めの釘の列（両端を含む）。じょうごの壁や八の字の受け釘に使う。 */
 export function diagonalRow(options: {
 	idPrefix: string;

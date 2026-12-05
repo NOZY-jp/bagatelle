@@ -112,6 +112,23 @@ describe('ステージ定義', () => {
 		}
 	});
 
+	test('釘は重ならず、玉が通れる間隔（中心距離 0.193 以上）で打たれている', () => {
+		const limit = 2 * (BALL_RADIUS + NAIL_RADIUS);
+		for (const stage of STAGES) {
+			for (let i = 0; i < stage.nails.length; i++) {
+				for (let j = i + 1; j < stage.nails.length; j++) {
+					const a = stage.nails[i];
+					const b = stage.nails[j];
+					const distance = Math.hypot(a.x - b.x, a.z - b.z);
+					expect(distance, `${stage.id}: ${a.id} と ${b.id} が近すぎる`).toBeGreaterThanOrEqual(limit);
+				}
+			}
+			// 同じ位置に 2 本置いていない（重複 0）。
+			const keys = new Set(stage.nails.map((nail) => `${nail.x.toFixed(4)},${nail.z.toFixed(4)}`));
+			expect(keys.size).toBe(stage.nails.length);
+		}
+	});
+
 	test('輪ゴムの掛かりは実在する釘の上にある', () => {
 		for (const stage of STAGES) {
 			for (const bumper of stage.bumpers) {

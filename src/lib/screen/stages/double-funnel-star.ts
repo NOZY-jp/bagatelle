@@ -6,6 +6,7 @@
  */
 import {
 	circleZone,
+	dedupeNails,
 	defineStage,
 	diagonalRow,
 	gatePair,
@@ -26,7 +27,9 @@ const HOLES = [
 
 const ZONES: Zone[] = [
 	...HOLES.map(holeZone),
-	...HOLES.map((hole) => circleZone(hole.x, hole.z - 0.32, 0.34))
+	...HOLES.map((hole) => circleZone(hole.x, hole.z - 0.32, 0.34)),
+	// 穴の口そのものも広く開ける（近くの釘が玉の進入を妨げないように）。
+	...HOLES.map((hole) => circleZone(hole.x, hole.z, hole.radius + 0.26))
 ];
 
 export const DOUBLE_FUNNEL_STAR = defineStage({
@@ -45,49 +48,60 @@ export const DOUBLE_FUNNEL_STAR = defineStage({
 		slopeDeg: 16
 	},
 	holes: HOLES,
-	nails: [
-		// 上段: 逆 V 字の山形。強さで左右へ振り分ける。
-		...diagonalRow({
-			idPrefix: 'peak-left',
-			from: { x: 0.14, z: -1.92 },
-			to: { x: -1.12, z: -0.92 },
-			count: 6
-		}).map((nail, i) => ({ ...nail, z: nail.z + (i % 2 === 0 ? 0.045 : -0.045) })),
-		...diagonalRow({
-			idPrefix: 'peak-right',
-			from: { x: -0.14, z: -1.92 },
-			to: { x: 1.12, z: -0.92 },
-			count: 6
-		}).map((nail, i) => ({ ...nail, z: nail.z + (i % 2 === 0 ? -0.045 : 0.045) })),
-		// 中段: V 字のじょうご。
-		...diagonalRow({
-			idPrefix: 'funnel-left',
-			from: { x: -1.28, z: -0.28 },
-			to: { x: -0.34, z: 0.6 },
-			count: 6
-		}),
-		...diagonalRow({
-			idPrefix: 'funnel-right',
-			from: { x: 1.28, z: -0.28 },
-			to: { x: 0.34, z: 0.6 },
-			count: 6
-		}),
-		// 周囲を埋める千鳥釘。
-		...staggerGrid({
-			columns: 4,
-			rows: 6,
-			spacingX: 0.36,
-			spacingZ: 0.34,
-			z0: -1.55,
-			keep: (x, z) => Math.abs(x) < 1.46 && keepClear(x, z, ZONES)
-		}),
-		...HOLES.flatMap((hole) => gatePair({
-			idPrefix: `${hole.id}-mouth`,
-			x: hole.x,
-			z: hole.z - 0.3,
-			halfGap: 0.22
-		}))
-	].filter((nail) => Math.abs(nail.x) < 1.48 && keepClear(nail.x, nail.z, ZONES)),
+	nails: dedupeNails(
+		[
+			// 上段: 逆 V 字の山形。強さで左右へ振り分ける。
+			...diagonalRow({
+				idPrefix: 'peak-left',
+				from: { x: 0.14, z: -1.92 },
+				to: { x: -1.12, z: -0.92 },
+				count: 6
+			}),
+			...diagonalRow({
+				idPrefix: 'peak-right',
+				from: { x: -0.14, z: -1.92 },
+				to: { x: 1.12, z: -0.92 },
+				count: 6
+			}),
+			// 中段: V 字のじょうご。
+			...diagonalRow({
+				idPrefix: 'funnel-left',
+				from: { x: -1.28, z: -0.28 },
+				to: { x: -0.34, z: 0.6 },
+				count: 6
+			}),
+			...diagonalRow({
+				idPrefix: 'funnel-right',
+				from: { x: 1.28, z: -0.28 },
+				to: { x: 0.34, z: 0.6 },
+				count: 6
+			}),
+			// 周囲を埋める千鳥釘。
+			...staggerGrid({
+				columns: 5,
+				rows: 7,
+				spacingX: 0.36,
+				spacingZ: 0.32,
+				z0: -1.55,
+				keep: (x, z) => Math.abs(x) < 1.4 && keepClear(x, z, ZONES)
+			}),
+			// 下段（じょうごの下）も千鳥で埋め、最後まで玉が跳ねるようにする。
+			...staggerGrid({
+				columns: 4,
+				rows: 4,
+				spacingX: 0.42,
+				spacingZ: 0.36,
+				z0: 0.78,
+				keep: (x, z) => Math.abs(x) < 1.4 && keepClear(x, z, ZONES)
+			}),
+			...HOLES.flatMap((hole) => gatePair({
+				idPrefix: `${hole.id}-mouth`,
+				x: hole.x,
+				z: hole.z - 0.3,
+				halfGap: 0.22
+			}))
+		].filter((nail) => Math.abs(nail.x) < 1.48 && keepClear(nail.x, nail.z, ZONES))
+	),
 	pockets: pocketRow(1.6, [0, 1, 0, 2, 0, 1, 0]),
 	bumpers: [],
 	guides: []
