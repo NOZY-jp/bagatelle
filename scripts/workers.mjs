@@ -20,7 +20,7 @@ async function verifyGenerated() {
  assert.ok(['bagatelle-web','bagatelle-web-staging','bagatelle-web-production'].includes(config.name),'Unknown generated Worker');
  const suffix=config.name.slice('bagatelle-web'.length);
  assert.equal(config.durable_objects.bindings[0].script_name,`bagatelle-realtime${suffix}`);
- assert.deepEqual(config.routes??[],suffix==='-production'?[{pattern:'bagatelle.crcr.works',custom_domain:true}]:[]);
+ assert.deepEqual(config.routes??[],suffix==='-production'?[{pattern:'bagatelle.nozyjp.com',custom_domain:true}]:[]);
  return {path,config};
 }
 export async function verifyEnvironments() {
@@ -30,7 +30,7 @@ export async function verifyEnvironments() {
  assert.ok(!web.main&&!web.pages_build_output_dir&&!web.site);
  assert.ok(!web.exports&&!web.migrations);
  assert.ok(!web.routes && !web.env.staging.routes);
- assert.deepEqual(web.env.production.routes,[{pattern:'bagatelle.crcr.works',custom_domain:true}]);
+ assert.deepEqual(web.env.production.routes,[{pattern:'bagatelle.nozyjp.com',custom_domain:true}]);
  const scripts=new Set();
  for(const name of [undefined,'staging','production']) {
   const w=name?web.env[name]:web;const r=name?room.env[name]:room;
