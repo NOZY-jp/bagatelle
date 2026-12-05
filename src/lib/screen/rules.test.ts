@@ -61,6 +61,19 @@ describe('ステージ定義', () => {
 		}
 	});
 
+	test('千鳥十穴盤では埋まった玉と釘の間に後続の玉が通る余白がある', () => {
+		const stage = stageById('staggered-holes')!;
+		for (const hole of stage.holes) {
+			for (const nail of stage.nails) {
+				// 埋まった球の半径 + 釘の半径 + 通過する球の直径。
+				// 固定球の沈み込みに頼らず、板面上でも通れる間隔を保つ。
+				expect(Math.hypot(nail.x - hole.x, nail.z - hole.z)).toBeGreaterThan(
+					BALL_RADIUS * 3 + NAIL_RADIUS
+				);
+			}
+		}
+	});
+
 	test('穴は口が重ならず、玉 1 個ぶん以上離れている', () => {
 		for (const stage of STAGES) {
 			for (let i = 0; i < stage.holes.length; i++) {

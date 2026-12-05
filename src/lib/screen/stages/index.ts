@@ -14,9 +14,16 @@ import { FIRST_BOARD } from './first-board';
 import { NAILS_ONLY } from './nails-only';
 import { RUBBER_BOARD } from './rubber-board';
 import { TWIN_WINDMILLS } from './twin-windmills';
+import { STAGGERED_HOLES } from './staggered-holes';
 import type { StageDefinition } from './types';
 
-export const STAGES: readonly StageDefinition[] = [FIRST_BOARD, RUBBER_BOARD, NAILS_ONLY, TWIN_WINDMILLS];
+export const STAGES: readonly StageDefinition[] = [
+	FIRST_BOARD,
+	RUBBER_BOARD,
+	NAILS_ONLY,
+	TWIN_WINDMILLS,
+	STAGGERED_HOLES
+];
 
 export const DEFAULT_STAGE_ID = FIRST_BOARD.id;
 
