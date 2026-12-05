@@ -1,0 +1,20 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "bagatelle-web",
+  "compatibility_date": "2026-12-05",
+  "vars": { "ROOM_ID": "main" },
+  "durable_objects": { "bindings": [{ "name": "GAME_ROOM", "class_name": "GameRoom", "script_name": "bagatelle-realtime" }] },
+  "env": {
+    "staging": {
+      "name": "bagatelle-web-staging",
+      "vars": { "ROOM_ID": "main" },
+      "durable_objects": { "bindings": [{ "name": "GAME_ROOM", "class_name": "GameRoom", "script_name": "bagatelle-realtime-staging" }] }
+    },
+    "production": {
+      "name": "bagatelle-web-production",
+      "routes": [{ "pattern": "bagatelle.crcr.works", "custom_domain": true }],
+      "vars": { "ROOM_ID": "main" },
+      "durable_objects": { "bindings": [{ "name": "GAME_ROOM", "class_name": "GameRoom", "script_name": "bagatelle-realtime-production" }] }
+    }
+  }
+}

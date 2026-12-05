@@ -1,6 +1,7 @@
 <script lang="ts">
  import { onMount } from 'svelte';
  import { fire } from './board.remote';
+ import { trackConnection } from '../../lib/realtime/connection';
  import type { PhoneRuntime } from '../../lib/phone/runtime';
  let canvas: HTMLCanvasElement;
  let host: HTMLElement;
@@ -25,17 +26,24 @@
    while (queue.length && alive) {
     const shot = queue[0];
     await fire({ angle: 0, power: shot.power, randomness: 0, requestId: shot.requestId, sessionId, variant });
-    queue.shift(); sent++;
+    queue.shift(); sent++; failure = '';
    }
-  } catch { /* Keep the same request ID for the next automatic retry. */ }
+  } catch (error) {
+   const status = (error as { status?: number }).status;
+   if (status === 410 || status === 409) {
+    queue.shift(); failure = '投球の期限が切れました。次の玉を発射できます。';
+   } else failure = '盤面への接続を待っています';
+   // Unknown outcomes retain the same request ID on automatic retry.
+  }
   finally { sending = false; }
  }
  onMount(() => {
   let disposed = false;
-  sessionId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  let source: EventSource | null = null;
+  let releaseStream = () => {};
   let avoid = -1;
   try { avoid = Number(sessionStorage.getItem('bagatelle-variant') ?? -1); } catch { /* private storage */ }
-  const source = new EventSource(`/api/phone-stream?sessionId=${sessionId}&avoid=${avoid}`);
+  const joined = fetch('/api/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ role: 'phone' }) });
   const seenRefills = new Set<number>();
   let earlyRefills = 0;
   let starting = false;
@@ -46,6 +54,13 @@
   const retryTimer = setInterval(() => { if (queue.length) void flush(); }, 2_000);
   const visibility = () => { if (document.visibilityState === 'visible') heartbeat(); };
   document.addEventListener('visibilitychange', visibility);
+  void joined.then(async response => {
+  if (!response.ok) throw new Error('参加セッションを作成できませんでした');
+  const identity = await response.json() as { sessionId: string };
+  if (disposed) return;
+  sessionId = identity.sessionId;
+  source = new EventSource(`/api/phone-stream?avoid=${avoid}`);
+  releaseStream = trackConnection(source, 'phone');
   source.onerror = () => { connected = false; };
   source.addEventListener('refill', (event) => {
    const refill = JSON.parse((event as MessageEvent).data) as { id: number; count: number };
@@ -73,7 +88,8 @@
    if (earlyRefills) { runtime.addStock(earlyRefills); earlyRefills = 0; }
    }).catch(error => failure = error instanceof Error ? error.message : String(error));
   });
-  return () => { disposed = true; alive = false; source.close(); clearInterval(timer); clearInterval(retryTimer); document.removeEventListener('visibilitychange', visibility); runtime?.dispose(); runtime = null; };
+  }).catch(error => failure = error instanceof Error ? error.message : String(error));
+  return () => { disposed = true; alive = false; releaseStream(); clearInterval(timer); clearInterval(retryTimer); document.removeEventListener('visibilitychange', visibility); runtime?.dispose(); runtime = null; };
  });
 </script>
 
@@ -85,12 +101,12 @@
 
 <main class="phone" bind:this={host} data-ready={ready} data-phase={phase} data-loaded={loaded} data-pull={pull} data-remaining={remaining} data-sent={sent} data-session-id={sessionId} data-variant={variant} data-connected={connected}>
  <canvas bind:this={canvas} tabindex="0" aria-label="木製の発射台。右の四角い棒を下へ引くと玉が入り、素早く押し上げるか、さらに引いて離すと発射します。キーボードではスペースキーを押して離します。"></canvas>
- {#if failure}<p class="sr-only" role="alert">読み込めませんでした: {failure}</p>{/if}
+ {#if failure}<p class="connection-status" role="status">{failure}</p>{/if}
 </main>
 
 <style>
  :global(html, body) { margin: 0; height: 100%; background: #d9d2c6; }
  .phone { position: fixed; inset: 0; width: min(100%, 520px); margin: auto; overflow: hidden; background: #e6dfd3; }
  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; outline-offset: -4px; }
- .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+ .connection-status { position: absolute; bottom: 12px; left: 16px; right: 16px; color: #513e2d; font: 14px sans-serif; }
 </style>

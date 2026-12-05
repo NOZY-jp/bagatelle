@@ -1,4 +1,4 @@
-import adapter from '@sveltejs/adapter-bun';
+import adapter from '@sveltejs/adapter-cloudflare';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
 
@@ -18,8 +18,7 @@ export default defineConfig({
 					filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 			},
 
-			// 常駐する Bun サーバーを生成する。起動は `bun ./build`。
-			// 配備は自宅サーバーの Bun 1 プロセスを第一候補とする（docs/infra.md）。
+			// Worker entry と Static Assets は adapter が生成する。
 			adapter: adapter()
 		})
 	]
