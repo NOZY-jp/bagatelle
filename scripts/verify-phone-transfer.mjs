@@ -33,7 +33,7 @@ try {
 		type, touchPoints: type === 'touchEnd' || type === 'touchCancel' ? [] : [{ x: 300, y }]
 	});
 	const results = [];
-	for (const stage of ['funnel-nails', 'diamond-forest', 'wave-pins', 'double-funnel-star', 'cascade-forest']) {
+	for (const stage of ['funnel-nails', 'diamond-forest', 'wave-pins', 'double-funnel-star', 'cascade-forest', 'staggered-holes']) {
 		await screen.goto(`${base}/screen?stage=${stage}`);
 		await screen.waitForFunction(() => window.__bagatelleScreen?.runtime);
 		for (const [label, target] of [['weak', 61], ['medium', 73], ['strong', 100]]) {

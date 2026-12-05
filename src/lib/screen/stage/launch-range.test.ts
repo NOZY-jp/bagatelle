@@ -43,9 +43,9 @@ for (const stage of STAGES) for (const hz of [30, 60, 120]) {
      minX = Math.min(minX, b.x); previous = b;
     }
     expect(entered, `power ${power} reaches arch`).toBe(true);
-    // New nail boards may capture a shot above z=0 or deflect it back into
-    // the lane after it clears the arch. Endpoint shots must still descend.
-    expect(descended || (power > 0 && power < 1 && enteredBoard && (spinnerHit || returned || captured)), `power ${power} clears arch`).toBe(true);
+    // A hole above z=0 also completes a cleared shot, including at minimum
+    // power. Only intermediate shots may be deflected back into the lane.
+    expect(descended || captured || (power > 0 && power < 1 && enteredBoard && (spinnerHit || returned)), `power ${power} clears arch`).toBe(true);
     expect(high).toBeLessThan(BOARD_THICKNESS + BALL_RADIUS + 0.05);
     if (power === 1) {
      expect(minX).toBeLessThan(-stage.board.innerHalfX + 0.2);

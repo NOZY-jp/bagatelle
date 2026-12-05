@@ -74,7 +74,8 @@ try {
   assert.equal(boardBall.sessionId, identity.sessionId);
   return event;
  }
- for (const [i, count, x] of [[0, 2, -0.8725], [1, 1, 0.0975]]) {
+ // Centres of the 2-ball and 1-ball pockets on funnel-nails' seven-pocket row.
+ for (const [i, count, x] of [[0, 2, -0.145], [1, 1, -0.9764285714285715]]) {
   const event = await shot(i);
   const other = 1 - i;
   const otherBefore = await balls(phones[other]);
