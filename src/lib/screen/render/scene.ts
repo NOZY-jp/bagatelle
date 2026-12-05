@@ -46,31 +46,84 @@ export function createBoardScene(
 	const geometries: THREE.BufferGeometry[] = [];
 	const materials: THREE.Material[] = [];
 
-	/** 折れ線を指定の太さの帯にする。 */
+	/**
+	 * 折れ線を指定の太さの帯にする。
+	 *
+	 * 辺ごとに独立した四角形を並べると、折れの外側に楔形の隙間ができ、曲線の継ぎ目が
+	 * 途切れて見える。ここでは頂点ごとの法線を隣り合う辺の平均（miter）にして連続した帯を
+	 * 1 枚で作り、折れの内側・外側のどちらにも隙間が出ないようにする。さらに折れの頂点に
+	 * 丸い接合部を重ねて、鋭い折れでも外側の角が欠けないようにする。
+	 */
 	function addWall(points: Vec2[], thickness: number, color: number, z: number) {
 		if (points.length < 2) return;
 
 		const half = thickness / 2;
 		const vertices: number[] = [];
 
-		for (let i = 0; i < points.length - 1; i++) {
-			const a = points[i];
-			const b = points[i + 1];
-			const dx = b.x - a.x;
-			const dy = b.y - a.y;
+		// 端は半幅ぶん伸ばして、別の折れ線（縦の壁とアーチなど）との角の隙間を埋める
+		const extend = (from: Vec2, toward: Vec2): Vec2 => {
+			const dx = from.x - toward.x;
+			const dy = from.y - toward.y;
 			const length = Math.hypot(dx, dy) || 1;
-			const nx = (-dy / length) * half;
-			const ny = (dx / length) * half;
+			return { x: from.x + (dx / length) * half, y: from.y + (dy / length) * half };
+		};
+		const line: Vec2[] = [
+			extend(points[0], points[1]),
+			...points,
+			extend(points[points.length - 1], points[points.length - 2])
+		];
+
+		const segmentNormals: Vec2[] = [];
+		for (let i = 0; i < line.length - 1; i++) {
+			const dx = line[i + 1].x - line[i].x;
+			const dy = line[i + 1].y - line[i].y;
+			const length = Math.hypot(dx, dy) || 1;
+			segmentNormals.push({ x: -dy / length, y: dx / length });
+		}
+
+		/** 頂点の外向きオフセット（miter）。折れが鋭いときは伸びを 4 倍までに抑える。 */
+		const offsets: Vec2[] = line.map((_, i) => {
+			const prev = segmentNormals[Math.max(i - 1, 0)];
+			const next = segmentNormals[Math.min(i, segmentNormals.length - 1)];
+			const mx = prev.x + next.x;
+			const my = prev.y + next.y;
+			const length = Math.hypot(mx, my);
+			if (length < 1e-6) return { x: next.x * half, y: next.y * half };
+			const cos = Math.max((mx / length) * next.x + (my / length) * next.y, 0.25);
+			const scale = Math.min(half / cos, half * 4);
+			return { x: (mx / length) * scale, y: (my / length) * scale };
+		});
+
+		for (let i = 0; i < line.length - 1; i++) {
+			const a = line[i];
+			const b = line[i + 1];
+			const oa = offsets[i];
+			const ob = offsets[i + 1];
 
 			// 反時計回り（カメラ側が表）に並べる
 			vertices.push(
-				a.x + nx, a.y + ny, z,
-				a.x - nx, a.y - ny, z,
-				b.x - nx, b.y - ny, z,
-				a.x + nx, a.y + ny, z,
-				b.x - nx, b.y - ny, z,
-				b.x + nx, b.y + ny, z
+				a.x + oa.x, a.y + oa.y, z,
+				a.x - oa.x, a.y - oa.y, z,
+				b.x - ob.x, b.y - ob.y, z,
+				a.x + oa.x, a.y + oa.y, z,
+				b.x - ob.x, b.y - ob.y, z,
+				b.x + ob.x, b.y + ob.y, z
 			);
+		}
+
+		// 折れの頂点の丸い接合部（帯と同じ色なので、重なっても見えない）
+		const JOIN_SEGMENTS = 8;
+		for (let i = 1; i < line.length - 1; i++) {
+			const p = line[i];
+			for (let s = 0; s < JOIN_SEGMENTS; s++) {
+				const a0 = (s / JOIN_SEGMENTS) * Math.PI * 2;
+				const a1 = ((s + 1) / JOIN_SEGMENTS) * Math.PI * 2;
+				vertices.push(
+					p.x, p.y, z,
+					p.x + Math.cos(a0) * half, p.y + Math.sin(a0) * half, z,
+					p.x + Math.cos(a1) * half, p.y + Math.sin(a1) * half, z
+				);
+			}
 		}
 
 		const geometry = new THREE.BufferGeometry();
