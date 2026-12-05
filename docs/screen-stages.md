@@ -1,0 +1,98 @@
+# ステージの増やし方
+
+遊びの仕様は PR #36（`docs/game-rules` ブランチの `docs/game-rules.md`）のコアルールに従う。
+本 PR はその仕様を `/screen` に実装したもので、盤面の寸法・物理の考え方は [game-design.md](game-design.md) を参照する。
+#36 がマージされたら、この文書のリンクを `game-rules.md` に差し替える。
+
+`/screen` の盤面は「部品を組み合わせたステージ定義」でできている。
+新しいステージはファイル 1 つと登録 1 行で増える。
+
+## 置き場所
+
+```text
+src/lib/screen/
+├── rules.ts              ラウンドのルール（穴埋め・全埋め・ポケット・手持ち）
+├── stages/
+│   ├── types.ts          ステージ定義の型（座標・玉・釘・穴・ポケット）
+│   ├── parts.ts          部品ビルダー（格子・列・ゲート・輪ゴム・ポケット列）
+│   ├── first-board.ts    ステージ 1「はじめての工作盤」
+│   ├── rubber-board.ts   ステージ 2「輪ゴムバウンド盤」
+│   └── index.ts          登録リスト `STAGES`
+└── stage/
+    ├── physics.ts        Rapier の盤（穴の捕捉・ポケット・音の接触）
+    ├── scene.ts          工作素材での描画（木・釘・輪ゴム・ビー玉）
+    └── runtime.ts        物理・ルール・描画・音をつなぐ 1 ステージぶんの実行
+```
+
+## 追加の手順
+
+1. `src/lib/screen/stages/<id>.ts` を書き、`defineStage({...})` を 1 つ返す。
+2. そのファイルのステージを `stages/index.ts` の `STAGES` に並べる。
+3. `bun test` が定義の整合（穴の重なり、釘の余白、ポケット幅の合計、輪ゴムの掛かり）を検査する。
+
+最小の雛形は次。坐标は板面座標で、x は幅（左が負）、z は板を下る向き、
+1 単位 = 100 mm、玉の半径は 0.08。
+
+```ts
+import type { StageDefinition } from './types';
+import { defineStage, holeZone, keepClear, pocketRow, staggerGrid } from './parts';
+
+const HOLES = [
+	{ id: 'hole-left', x: -0.82, z: 0.28, radius: 0.13 },
+	{ id: 'hole-centre', x: 0, z: 0.28, radius: 0.13 }
+];
+
+export const MY_BOARD: StageDefinition = defineStage({
+	id: 'my-board',
+	name: '新しい盤',
+	tagline: '一言の説明',
+	rules: { initialBalls: 6, likesPerHole: 1 },
+	board: {
+		innerHalfX: 1.6,
+		backZ: -2.5,
+		frontZ: 2.0,
+		wallThickness: 0.16,
+		wallHeight: 0.34,
+		slopeDeg: 16,
+		launch: { x: 0.9, z: -2.28 },
+		launchSpeed: { min: 2.4, max: 5.0 }
+	},
+	holes: HOLES,
+	pockets: pocketRow(1.6, [0, 2, 0, 1, 0, 0]),
+	nails: staggerGrid({
+		spacingX: 0.38,
+		spacingZ: 0.34,
+		columns: 5,
+		rows: 12,
+		z0: -2.1,
+		keep: (x, z) => Math.abs(x) < 1.4 && z < 1.05 && keepClear(x, z, HOLES.map(holeZone))
+	}),
+	bumpers: [],
+	guides: []
+});
+```
+
+## 使える部品（`parts.ts`）
+
+| 部品 | ビルダー | 使いどころ |
+| --- | --- | --- |
+| 釘の格子（千鳥） | `staggerGrid` | 盤面の基本。`keep` で障害物のまわりを空ける |
+| 釘の列 | `nailRow` | 一直線の障壁 |
+| 穴を挟む 2 本 | `gatePair` | 穴の口に的を作る |
+| 輪ゴム 2 ピン | `bumper2` | 平たいバー。玉を弾き返す |
+| 輪ゴム 3 ピン | `bumper3` | 三角のバンパー |
+| 穴 | `holes` に直接 | 盤面途中の目標。玉が上半分を出してハマる |
+| ガイド木片 | `guides` に直接 | 板に立てた帯で玉を導く |
+| 下部ポケット | `pocketRow` | 数字が当たり、なしはハズレ |
+
+余白のための `Zone`（`holeZone` / `guideZone` / `bumperZone` / `circleZone`）を
+`keepClear` に渡すと、釘が穴・ガイド・輪ゴムを貫かない。
+
+## ルール
+
+ルールは `rules.ts` の純関数で、物理と描画を知らない。
+
+- `captureBall` — 穴に玉がハマる（まだいいね！は増えない）
+- `releaseCleared` — 裏板が抜けて玉がいいね！枠へ移ったら 1 穴 1 いいね！を加算
+- `pocketIndexOf` / `pocketPayout` — 下部ポケットの当たり判定
+- `spendBall` / `grantBalls` — 手持ちの増減（実際の残数はサーバーが持つ）

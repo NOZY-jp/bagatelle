@@ -1,0 +1,251 @@
+import { describe, expect, test } from 'bun:test';
+import {
+	captureBall,
+	createRound,
+	createStock,
+	filledCount,
+	grantBalls,
+	holeAt,
+	isFull,
+	notePayout,
+	pocketIndexOf,
+	pocketPayout,
+	releaseCleared,
+	spendBall
+} from './rules';
+import { STAGES, DEFAULT_STAGE_ID, nextStage, stageById } from './stages';
+import { BALL_RADIUS, NAIL_RADIUS } from './stages/types';
+
+describe('ステージ定義', () => {
+	test('2 つの性格の違うステージが登録されている', () => {
+		expect(STAGES.length).toBeGreaterThanOrEqual(2);
+		const ids = STAGES.map((stage) => stage.id);
+		expect(new Set(ids).size).toBe(ids.length);
+		expect(stageById(DEFAULT_STAGE_ID)).toBeDefined();
+		expect(nextStage(DEFAULT_STAGE_ID).id).not.toBe(DEFAULT_STAGE_ID);
+	});
+
+	test('ステージの ID・名前・ルールが揃っている', () => {
+		for (const stage of STAGES) {
+			expect(stage.id.length).toBeGreaterThan(0);
+			expect(stage.name.length).toBeGreaterThan(0);
+			expect(stage.rules.initialBalls).toBeGreaterThan(0);
+			expect(stage.rules.likesPerHole).toBe(1);
+			expect(stage.holes.length).toBeGreaterThan(2);
+		}
+	});
+
+	test('下部ポケットの幅の合計は板の内法の幅と一致する', () => {
+		for (const stage of STAGES) {
+			const total = stage.pockets.reduce((sum, pocket) => sum + pocket.width, 0);
+			expect(total).toBeCloseTo(stage.board.innerHalfX * 2, 6);
+			// 当たりが少数、ハズレが多め（docs/game-rules.md §7）。
+			const wins = stage.pockets.filter((pocket) => pocket.payout > 0).length;
+			expect(wins).toBeGreaterThan(0);
+			expect(wins).toBeLessThanOrEqual(stage.pockets.length);
+		}
+	});
+
+	test('穴は口が重ならず、玉 1 個ぶん以上離れている', () => {
+		for (const stage of STAGES) {
+			for (let i = 0; i < stage.holes.length; i++) {
+				for (let j = i + 1; j < stage.holes.length; j++) {
+					const a = stage.holes[i];
+					const b = stage.holes[j];
+					const gap = Math.hypot(a.x - b.x, a.z - b.z) - a.radius - b.radius;
+					expect(gap).toBeGreaterThan(BALL_RADIUS);
+				}
+			}
+			for (const hole of stage.holes) {
+				// 穴の口は玉より大きく、玉が上半分を出して収まる。
+				expect(hole.radius).toBeGreaterThan(BALL_RADIUS);
+				expect(hole.radius).toBeLessThan(BALL_RADIUS * 1.8);
+			}
+		}
+	});
+
+	test('釘は穴の口と輪ゴムの真下を避け、板の内側に収まる', () => {
+		for (const stage of STAGES) {
+			for (const nail of stage.nails) {
+				expect(Math.abs(nail.x)).toBeLessThan(stage.board.innerHalfX);
+				expect(nail.z).toBeGreaterThan(stage.board.backZ);
+				expect(nail.z).toBeLessThan(stage.board.frontZ);
+				for (const hole of stage.holes) {
+					const d = Math.hypot(nail.x - hole.x, nail.z - hole.z);
+					expect(d).toBeGreaterThan(hole.radius + NAIL_RADIUS);
+				}
+			}
+		}
+	});
+
+	test('輪ゴムの掛かりは実在する釘の上にある', () => {
+		for (const stage of STAGES) {
+			for (const bumper of stage.bumpers) {
+				expect(bumper.points.length).toBeGreaterThanOrEqual(2);
+				for (const point of bumper.points) {
+					const hit = stage.nails.some(
+						(nail) => Math.abs(nail.x - point.x) < 1e-6 && Math.abs(nail.z - point.z) < 1e-6
+					);
+					expect(hit).toBe(true);
+				}
+			}
+		}
+	});
+
+	test('発射台は板の中にあり、釘と重ならない', () => {
+		for (const stage of STAGES) {
+			const { launch } = stage.board;
+			expect(Math.abs(launch.x)).toBeLessThan(stage.board.innerHalfX);
+			expect(launch.z).toBeGreaterThan(stage.board.backZ);
+			expect(launch.z).toBeLessThan(stage.board.frontZ);
+			for (const nail of stage.nails) {
+				expect(Math.hypot(nail.x - launch.x, nail.z - launch.z)).toBeGreaterThan(
+					BALL_RADIUS + NAIL_RADIUS
+				);
+			}
+			// 発射した玉がすぐ下の枠に当たらない（手前の縁の手前から撃つ）。
+			expect(launch.z).toBeLessThan(stage.board.frontZ);
+		}
+	});
+});
+
+describe('ラウンドのルール（docs/game-rules.md）', () => {
+	const stage = STAGES[0];
+
+	test('穴にハマっても、全穴が埋まるまでいいね！は増えない', () => {
+		let state = createRound(stage);
+		const half = Math.max(1, state.holes.length - 1);
+		for (let i = 0; i < half; i++) {
+			const result = captureBall(state, i + 1, i);
+			expect(result.captured).toBe(true);
+			expect(result.cleared).toBe(false);
+			state = result.state;
+		}
+		expect(filledCount(state)).toBe(half);
+		expect(state.likes).toBe(0);
+		expect(state.phase).toBe('playing');
+		expect(isFull(state)).toBe(false);
+	});
+
+	test('最後の穴が埋まった瞬間に全埋めが成立し、clearing になる', () => {
+		let state = createRound(stage);
+		for (let i = 0; i < state.holes.length; i++) {
+			const result = captureBall(state, i + 1, i);
+			state = result.state;
+			expect(result.cleared).toBe(i === state.holes.length - 1);
+		}
+		expect(isFull(state)).toBe(true);
+		expect(state.phase).toBe('clearing');
+		// ハマっただけでは加算しない。
+		expect(state.likes).toBe(0);
+	});
+
+	test('裏板が抜けて玉が枠へ移った時点で、1 穴 1 いいね！が加算される', () => {
+		let state = createRound(stage);
+		for (let i = 0; i < state.holes.length; i++) {
+			state = captureBall(state, i + 1, i).state;
+		}
+		const awarded = releaseCleared(state, stage.rules.likesPerHole);
+		expect(awarded.likes).toBe(state.holes.length);
+		expect(awarded.lastAward).toBe(state.holes.length);
+		expect(awarded.rounds).toBe(1);
+		expect(awarded.phase).toBe('playing');
+		// 穴は空になり、次のラウンドが始まる。
+		expect(filledCount(awarded)).toBe(0);
+		expect(holeAt(awarded, state.holes[0].x, state.holes[0].z)).toBeGreaterThanOrEqual(0);
+	});
+
+	test('clearing 以外で releaseCleared を呼んでも加算しない（冪等）', () => {
+		const state = createRound(stage);
+		expect(releaseCleared(state, 1)).toBe(state);
+		let clearing = state;
+		for (let i = 0; i < clearing.holes.length; i++) {
+			clearing = captureBall(clearing, i + 1, i).state;
+		}
+		const once = releaseCleared(clearing, 1);
+		const twice = releaseCleared(once, 1);
+		expect(twice).toBe(once);
+		expect(twice.likes).toBe(once.likes);
+	});
+
+	test('同じ穴に二度ハマらない（埋まった穴は捕捉しない）', () => {
+		let state = createRound(stage);
+		state = captureBall(state, 1, 0).state;
+		const again = captureBall(state, 2, 0);
+		expect(again.captured).toBe(false);
+		expect(again.state).toBe(state);
+		expect(holeAt(state, state.holes[0].x, state.holes[0].z)).toBe(-1);
+	});
+
+	test('複数の穴が同じフレームで埋まっても、全埋めは 1 回だけ成立する', () => {
+		let state = createRound(stage);
+		const n = state.holes.length;
+		// 最後の 2 つを同時に。
+		for (let i = 0; i < n - 2; i++) state = captureBall(state, i + 1, i).state;
+		const a = captureBall(state, 90, n - 2);
+		const b = captureBall(a.state, 91, n - 1);
+		expect(a.cleared).toBe(false);
+		expect(b.cleared).toBe(true);
+		expect(b.state.phase).toBe('clearing');
+		const awarded = releaseCleared(b.state, 1);
+		expect(awarded.likes).toBe(n);
+	});
+
+	test('埋まった穴は捕捉もされない（口を塞ぐ）', () => {
+		let state = createRound(stage);
+		const hole = state.holes[0];
+		state = captureBall(state, 7, 0).state;
+		expect(holeAt(state, hole.x, hole.z)).toBe(-1);
+		// 隣の穴はまだ空いている。
+		expect(holeAt(state, state.holes[1].x, state.holes[1].z)).toBe(1);
+	});
+});
+
+describe('下部ポケットと手持ち', () => {
+	const stage = STAGES[0];
+
+	test('ポケットの番号は左から右へ、幅で決まる', () => {
+		const total = stage.pockets.reduce((sum, pocket) => sum + pocket.width, 0);
+		let cursor = -total / 2;
+		for (let i = 0; i < stage.pockets.length; i++) {
+			const centre = cursor + stage.pockets[i].width / 2;
+			expect(pocketIndexOf(stage, centre)).toBe(i);
+			cursor += stage.pockets[i].width;
+		}
+		// 範囲外は端に寄せる。
+		expect(pocketIndexOf(stage, -total)).toBe(0);
+		expect(pocketIndexOf(stage, total)).toBe(stage.pockets.length - 1);
+	});
+
+	test('数字のないポケットはハズレ（0 球）', () => {
+		for (let i = 0; i < stage.pockets.length; i++) {
+			const pocket = stage.pockets[i];
+			expect(pocketPayout(stage, i)).toBe(pocket.payout);
+			if (pocket.payout === 0) expect(pocketPayout(stage, i)).toBe(0);
+		}
+	});
+
+	test('ポケットの払い出しは手持ちに加算され、記録として残る', () => {
+		const local = STAGES[1];
+		const stock = createStock(local.rules);
+		expect(stock.balls).toBe(local.rules.initialBalls);
+
+		const win = local.pockets.findIndex((pocket) => pocket.payout > 0);
+		expect(win).toBeGreaterThanOrEqual(0);
+		const payout = pocketPayout(local, win);
+		grantBalls(stock, payout);
+		expect(stock.balls).toBe(local.rules.initialBalls + payout);
+
+		const state = notePayout(createRound(local), payout);
+		expect(state.lastPayout).toBe(payout);
+	});
+
+	test('最後の 1 個を撃っても手持ちは 0 で止まり、それ以上は撃てない', () => {
+		const rules = { initialBalls: 1, likesPerHole: 1 };
+		const stock = createStock(rules);
+		expect(spendBall(stock)).toBe(true);
+		expect(stock.balls).toBe(0);
+		expect(spendBall(stock)).toBe(false);
+		expect(stock.balls).toBe(0);
+	});
+});
