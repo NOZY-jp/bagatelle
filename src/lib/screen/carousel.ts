@@ -85,6 +85,7 @@ export async function createCarousel(canvas: HTMLCanvasElement, viewport: Viewpo
 	frame = requestAnimationFrame(loop);
 
 	return {
+		stageIds: STAGES.map(stage => stage.id),
 		scene(index: number) { return scenes[stageIndex(index)]; },
 		resize,
 		async slide(direction: -1 | 1) {

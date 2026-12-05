@@ -51,8 +51,8 @@ describe('ステージ定義', () => {
 		}
 	});
 
-	test('ステージは 6 面（既存 5 面＋千鳥十穴の釘盤）', () => {
-		expect(STAGES).toHaveLength(6);
+	test('釘6面、鹿威し1面、吊りリング3面、風車2面の計12面が登録されている', () => {
+		expect(STAGES).toHaveLength(12);
 		expect(DEFAULT_STAGE_ID).toBe('funnel-nails');
 		expect(STAGES[0].id).toBe('funnel-nails');
 	});
@@ -71,7 +71,7 @@ describe('ステージ定義', () => {
 			expect(stage.name.length).toBeGreaterThan(0);
 			expect(stage.rules.initialBalls).toBeGreaterThan(0);
 			expect(stage.rules.likesPerHole).toBe(1);
-			if (stage.holes.length > 0) expect(stage.holes.length).toBeGreaterThan(2);
+			if (stage.holes.length > 0) expect(stage.holes.length).toBeGreaterThanOrEqual(2);
 		}
 	});
 

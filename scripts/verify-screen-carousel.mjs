@@ -7,7 +7,7 @@ const browser = await chromium.launch({ headless: true,
 const base = process.env.PHONE_URL || 'http://127.0.0.1:5193';
 const output = process.env.PHONE_SHOTS || '/tmp/bagatelle-screen-carousel';
 await mkdir(output, { recursive: true });
-const stages = ['funnel-nails', 'diamond-forest', 'wave-pins', 'double-funnel-star', 'cascade-forest', 'staggered-holes'];
+let stages = [];
 const errors = [], reports = [], results = [];
 try {
  const screen = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -29,6 +29,7 @@ try {
  });
  await screen.goto(`${base}/screen`);
  await screen.waitForFunction(() => window.__bagatelleScreen?.runtime, null, { timeout: 60000 });
+ stages = await screen.evaluate(() => window.__bagatelleCarousel.stageIds);
  const state = () => screen.evaluate(() => window.__bagatelleScreen.runtime.state());
  const waitStage = id => screen.waitForFunction(id => window.__bagatelleScreen?.stageId === id && !window.__bagatelleCarousel.debug().sliding, id);
  const stocks = new Map();
@@ -50,10 +51,14 @@ try {
   });
   assert.ok(framing.positions.some(x => x < 0) && framing.positions.some(x => x > 0));
   assert.ok(framing.extent > 0.94 && framing.extent < 1);
+  const numbers = await screen.evaluate(() => window.__bagatelleStageScene.__debug.pocketNumbers());
+  assert.ok(numbers.length > 0 && numbers.every(n => n.visible), `every numbered pocket is readable: ${stages[i]} ${JSON.stringify(numbers)}`);
   await screen.screenshot({ path: `${output}/${stages[i]}.png` });
   // Leave real captured progress behind, then verify it is erased on revisit.
-  await screen.evaluate(() => window.__bagatelleScreen.runtime.dropIntoHole(0));
-  await screen.waitForFunction(() => window.__bagatelleScreen.runtime.state().filled === 1);
+  if ((await state()).holes > 0) {
+   await screen.evaluate(() => window.__bagatelleScreen.runtime.dropIntoHole(0));
+   await screen.waitForFunction(() => window.__bagatelleScreen.runtime.state().filled === 1);
+  }
   await screen.evaluate(() => window.__bagatelleScreen.runtime.launch(0.1));
   assert.equal((await state()).stock, stocks.get(stages[i]) - 1);
   await screen.keyboard.press('ArrowRight');
@@ -62,7 +67,7 @@ try {
   assert.ok(motion.sliding && Math.abs(motion.position - Math.round(motion.position)) > 0.05);
   if (i === 0) await screen.screenshot({ path: `${output}/slide-midpoint.png` });
   await waitStage(stages[(i + 1) % stages.length]);
-  results.push({ stage: stages[i], framing, motion });
+  results.push({ stage: stages[i], framing, numbers, motion });
  }
  await fresh();
  // Real phone gesture on each cabinet, without reloading the screen.
@@ -131,13 +136,35 @@ try {
  assert.ok(states.some(s => s.stageId === stages[0] && s.rounds === 1 && s.likes === holes));
  await screen.waitForTimeout(1100);
  assert.equal((await state()).stageId, stages[1]);
- await screen.keyboard.press('ArrowLeft'); await waitStage(stages[0]);
- assert.equal((await fresh()).likes, holes);
+ let totalLikes = holes;
+ const clears = [{ stage: stages[0], holes }];
+ for (let i = 1; i < stages.length; i++) {
+  const current = await fresh();
+  assert.equal(current.stageId, stages[i]);
+  const next = stages[(i + 1) % stages.length];
+  if (current.holes === 0) {
+   await screen.waitForTimeout(800);
+   assert.equal((await state()).stageId, stages[i], 'a pocket-only stage must remain playable');
+   await screen.keyboard.press('ArrowRight');
+  } else {
+   await screen.evaluate(holes => { for (let n = 0; n < holes; n++) window.__bagatelleScreen.runtime.dropIntoHole(n); }, current.holes);
+   await screen.waitForFunction(() => window.__bagatelleScreen.runtime.state().phase === 'clearing');
+   totalLikes += current.holes;
+   clears.push({ stage: stages[i], holes: current.holes });
+  }
+  await waitStage(next);
+  assert.equal((await fresh()).likes, totalLikes);
+  console.log('physical clear/reset passed', stages[i], totalLikes);
+ }
+ assert.equal((await fresh()).likes, totalLikes);
+ assert.equal(reports.length, beforeReports + clears.length);
+ assert.equal(reports.reduce((sum, report) => sum + report.likes, 0), totalLikes);
  // Portrait and landscape keep both neighbors and the cabinet in frame.
  for (const viewport of [{ width: 390, height: 844 }, { width: 1920, height: 1080 }]) {
   await screen.setViewportSize(viewport); await screen.waitForTimeout(100);
   const extents = await screen.evaluate(() => { const d = window.__bagatelleCarousel.scene(0).view; return d.framePoints.map(p => { const q=p.clone().project(d.camera); return [q.x,q.y]; }); });
   assert.ok(extents.every(([x,y]) => Math.abs(x) < 1 && Math.abs(y) < 1));
+  assert.ok(await screen.evaluate(() => window.__bagatelleStageScene.__debug.pocketNumbers().every(n => n.visible)));
   await screen.screenshot({ path: `${output}/${viewport.width}x${viewport.height}.png` });
  }
  const frames = await screen.evaluate(() => { window.measuring = false; return window.frames; });
@@ -145,6 +172,6 @@ try {
  const cadence = { p95Ms: gaps[Math.floor(gaps.length * 0.95)], maxFrameMs: Math.max(...frames.map(f=>f.cost)) };
  assert.ok(cadence.p95Ms < 25, `60fps cadence: ${JSON.stringify(cadence)}`);
  assert.deepEqual(errors, []);
- await writeFile(`${output}/results.json`, JSON.stringify({ results, reports, cadence, errors }, null, 2));
- console.log(JSON.stringify({ result: 'passed', stages: stages.length, results, reports, cadence, output }));
+ await writeFile(`${output}/results.json`, JSON.stringify({ results, clears, reports, totalLikes, cadence, errors }, null, 2));
+ console.log(JSON.stringify({ result: 'passed', stages: stages.length, results, clears, reports, totalLikes, cadence, output }));
 } finally { await browser.close(); }
