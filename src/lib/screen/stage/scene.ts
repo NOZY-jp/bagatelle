@@ -30,6 +30,14 @@ import { BALL_RADIUS, BOARD_THICKNESS, NAIL_RADIUS, type StageDefinition } from 
 export type Viewport = { width: number; height: number };
 
 export type StageScene = {
+	/** Resources used to compose the cabinets into one rendered world. */
+	readonly view: {
+		framePoints: THREE.Vector3[];
+		camera: THREE.OrthographicCamera;
+		world: THREE.Scene;
+		renderer: THREE.WebGLRenderer;
+		boardGroup: THREE.Group;
+	};
 	/** Compile and upload all participant skins before accepting a shot. */
 	prepare(): Promise<void>;
 	resize(viewport: Viewport): void;
@@ -45,13 +53,13 @@ export type StageScene = {
 	setHoleBottomsVisible(visible: boolean): void;
 	/** 切り替え時のリセット（描いている玉を消す）。 */
 	reset(): void;
-	render(dt: number): void;
+	render(dt: number, draw?: boolean): void;
 	dispose(): void;
 	/** テストと目視のためのフック。 */
 	__debug: {
 		/** カメラが収めている点（スクリーンショットの検証用）。 */
 		framePoints: THREE.Vector3[];
-		camera: THREE.PerspectiveCamera;
+		camera: THREE.OrthographicCamera;
 		boardGroup: THREE.Group;
 		/** 板の面（穴の開口）そのもの。クリックの拾い上げに使う。 */
 		boardMesh: THREE.Mesh;
@@ -236,9 +244,10 @@ function makeContactShadowTexture(size = 128): THREE.CanvasTexture {
 export function createStageScene(
 	canvas: HTMLCanvasElement,
 	stage: StageDefinition,
-	viewport: Viewport
+	viewport: Viewport,
+	sharedRenderer?: THREE.WebGLRenderer
 ): StageScene {
-	const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+	const renderer = sharedRenderer ?? new THREE.WebGLRenderer({ canvas, antialias: true });
 	renderer.setPixelRatio(drawingPixelRatio(viewport.width, viewport.height));
 	renderer.setSize(viewport.width, viewport.height, false);
 	renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -252,7 +261,7 @@ export function createStageScene(
 	const env = createStudioEnvironment(renderer);
 	scene.environment = env.texture;
 
-	const camera = new THREE.PerspectiveCamera(30, viewport.width / viewport.height, 0.05, 90);
+	const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.05, 90);
 	const slope = ((stage.board.slopeDeg ?? 16) * Math.PI) / 180;
 
 	const hemi = new THREE.HemisphereLight('#fffaf0', '#c6b9a6', 0.4);
@@ -816,28 +825,23 @@ export function createStageScene(
 	const centre = framePoints
 		.reduce((acc, p) => acc.add(p), new THREE.Vector3())
 		.divideScalar(framePoints.length);
-	const VIEW_DIR = new THREE.Vector3(0.06, 1.18, 0.52).normalize();
+	// /phone looks from y=25, z=17.5. Account for the board's own tilt.
+	const VIEW_DIR = new THREE.Vector3(0, 25, 17.5).normalize().applyMatrix4(tip);
 
 	const fitCamera = (aspect: number) => {
-		camera.aspect = aspect;
-		camera.updateProjectionMatrix();
-		let distance = 6;
-		for (let i = 0; i < 50; i++) {
-			camera.position.copy(centre).addScaledVector(VIEW_DIR, distance);
-			camera.lookAt(centre);
-			camera.updateMatrixWorld();
-			camera.updateProjectionMatrix();
-			let extent = 0;
-			for (const p of framePoints) {
-				const q = p.clone().project(camera);
-				extent = Math.max(extent, Math.abs(q.x), Math.abs(q.y));
-			}
-			if (extent > 0.9) distance *= 1 + (extent - 0.9) * 1.6;
-			else if (extent < 0.82) distance *= 0.985;
-			else break;
-		}
-		camera.position.copy(centre).addScaledVector(VIEW_DIR, distance);
+		camera.position.copy(centre).addScaledVector(VIEW_DIR, 20);
 		camera.lookAt(centre);
+		camera.updateMatrixWorld();
+		const points = framePoints.map(p => p.clone().applyMatrix4(camera.matrixWorldInverse));
+		const minY = Math.min(...points.map(p => p.y));
+		const maxY = Math.max(...points.map(p => p.y));
+		const width = 2 * Math.max(...points.map(p => Math.abs(p.x)));
+		const height = Math.max((maxY - minY) / 0.97, width / (0.84 * aspect));
+		camera.left = -height * aspect / 2;
+		camera.right = height * aspect / 2;
+		camera.top = (minY + maxY + height) / 2;
+		camera.bottom = (minY + maxY - height) / 2;
+		camera.updateProjectionMatrix();
 	};
 	fitCamera(viewport.width / viewport.height);
 
@@ -988,12 +992,22 @@ export function createStageScene(
 	function reset() {
 		for (const id of [...ballMeshes.keys()]) removeBallMesh(id);
 		lastPositions.clear();
+		setChargeImmediate();
+		spinnerField.sync(stage.spinners?.map(() => 0) ?? []);
+		for (const view of shishiViews.values()) view.pivot.rotation.y = 0;
+		for (const bottom of holeBottoms) bottom.visible = true;
+	}
+
+	function setChargeImmediate() {
+		chargeLevel = 0;
+		chargeTarget = 0;
+		glowMat.opacity = 0;
 	}
 
 	// ---- 画面座標 → 板面座標 -------------------------------------------------
 	/**
 	 * クリック位置から板の面（y = BOARD_THICKNESS）への交点を求める。
-	 * カメラは透視投影で、板は傾けて置かれているので、画面の高さを z に
+	 * 板は傾けて置かれているので、画面の高さを z に
 	 * 比例させる近似ではどうやってもずれる（実機テストで発見）。
 	 * レイを板グループのローカル座標へ移してから面と交わらせる。
 	 */
@@ -1023,6 +1037,7 @@ export function createStageScene(
 	}
 
 	return {
+		view: { framePoints, camera, world: scene, renderer, boardGroup },
 		prepare,
 		resize(next: Viewport) {
 			renderer.setSize(next.width, next.height, false);
@@ -1031,11 +1046,11 @@ export function createStageScene(
 		sync,
 		boardPointAt,
 		reset,
-		render(dt: number) {
+		render(dt: number, draw = true) {
 			// 溜めの光は、引きに合わせて滑らかに明るくなる。
 			chargeLevel += (chargeTarget - chargeLevel) * Math.min(1, dt * 14);
 			glowMat.opacity = chargeLevel * 0.42;
-			renderer.render(scene, camera);
+			if (draw) renderer.render(scene, camera);
 		},
 		setCharge(value: number) {
 			chargeTarget = Math.min(1, Math.max(0, value));
@@ -1053,7 +1068,7 @@ export function createStageScene(
 			ballMeshes.clear();
 			for (const d of disposables) d.dispose();
 			env.dispose();
-			renderer.dispose();
+			if (!sharedRenderer) renderer.dispose();
 		},
 		__debug: {
 			framePoints,

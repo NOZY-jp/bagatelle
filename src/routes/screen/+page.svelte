@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import type { Throw } from '../../lib/server/throws';
-	import { DEFAULT_STAGE_ID, STAGES, stageById, nextStage } from '../../lib/screen/stages';
+	import { DEFAULT_STAGE_ID, STAGES, stageById } from '../../lib/screen/stages';
+	import type { Carousel } from '../../lib/screen/carousel';
 	import type { StageRuntime } from '../../lib/screen/stage/runtime';
 	import type { StageDefinition } from '../../lib/screen/stages/types';
 
@@ -12,7 +13,7 @@
 
 	/**
 	 * いまのステージ。UI のカードは置かない（盤と枠だけを見せる）ので、
-	 * 切り替えは `S` キーと `?stage=<id>` で行う。
+	 * 左右矢印で隣の筐体へ移る。`?stage=<id>` で開始位置も指定できる。
 	 */
 	let stageId = $state(DEFAULT_STAGE_ID);
 	/** 盤面全体のいいね！総数。ステージを切り替えても持ち越す。 */
@@ -26,6 +27,7 @@
 	async function reportEscape(event: { count: number; likes: number }) {
 		try {
 			await fetch('/api/likes', {
+				signal: AbortSignal.timeout(3000),
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({ count: event.count, likes: event.likes })
@@ -41,6 +43,12 @@
 
 	let runtime: StageRuntime | null = null;
 	let generation = 0;
+	let carousel: Carousel | null = null;
+	let changing = false;
+	let destroyed = false;
+	let escapeReport: Promise<void> = Promise.resolve();
+	let deferredDirection: -1 | 1 | null = null;
+	let cancelCharge: (() => void) | null = null;
 
 	function viewport() {
 		return {
@@ -71,6 +79,12 @@
 				stage: next,
 				viewport: viewport(),
 				initialLikes: carried,
+				scene: carousel?.scene(STAGES.findIndex(stage => stage.id === next.id)),
+				onClearComplete: () => {
+					queueMicrotask(() => {
+						if (mine === generation && !destroyed) void cycleStage(deferredDirection ?? 1);
+					});
+				},
 				onState: (state) => {
 					if (mine !== generation) return;
 					likesTotal = state.likes;
@@ -83,7 +97,7 @@
 				},
 				onEscape: (event) => {
 					if (mine !== generation) return;
-					void reportEscape(event);
+					escapeReport = reportEscape(event);
 				}
 			});
 			if (mine !== generation) {
@@ -92,10 +106,12 @@
 			}
 			runtime = created;
 			status = 'ready';
+			changing = false;
 			likesTotal = created.state().likes;
 			// 動作確認用のフック（Playwright から穴へ落とす・全埋めを進める）。
 			(window as unknown as { __bagatelleScreen?: { runtime: StageRuntime; stageId: string } })
 				.__bagatelleScreen = { runtime: created, stageId: next.id };
+			(window as unknown as { __bagatelleCarousel: Carousel }).__bagatelleCarousel = carousel!;
 			deliver = (event) => {
 				const { power, angle, randomness } = event;
 				// 既存の SSE の角度（0 = 真上、右肩上がり）を、盤面の左右の振りへ写す。
@@ -105,41 +121,62 @@
 			};
 			for (const event of pendingThrows.splice(0)) deliver(event);
 		} catch (error) {
+			changing = false;
 			status = 'error';
 			failure = error instanceof Error ? error.message : String(error);
 		}
 	}
 
-	function pickStage(id: string) {
-		if (id === stageId) return;
-		stageId = id;
-		const next = stageById(id);
-		if (next) void startStage(next);
-	}
-
-	function cycleStage() {
-		// `pickStage` が `stageId` を先に書き換えるので、次を 1 回だけ決める。
-		const next = nextStage(stageId).id;
-		pickStage(next);
-		// 選んだステージを URL に残す（カードが無いので、これが唯一の表示）。
+	async function cycleStage(direction: -1 | 1 = 1) {
+		if (changing || !runtime || !carousel || destroyed) return;
+		// Never interrupt the actual release of the captured marbles or lose its award.
+		if (runtime.state().phase === 'clearing') {
+			deferredDirection = direction;
+			return;
+		}
+		cancelCharge?.();
+		changing = true;
+		deferredDirection = null;
+		deliver = null;
+		await escapeReport;
+		if (destroyed) return;
+		const index = STAGES.findIndex(stage => stage.id === stageId);
+		const next = STAGES[(index + direction + STAGES.length) % STAGES.length];
+		runtime.dispose();
+		runtime = null;
+		await carousel.slide(direction);
+		if (destroyed) return;
+		carousel.scene(index).reset();
+		stageId = next.id;
 		const url = new URL(window.location.href);
-		url.searchParams.set('stage', next);
+		url.searchParams.set('stage', next.id);
 		window.history.replaceState(null, '', url);
+		await startStage(next);
 	}
 
 	onMount(() => {
 		const element = host;
 		if (!element || !canvas) return;
 
-		let disposed = false;
 		let frame = 0;
-		let source: EventSource | null = null;
 
 		// `?stage=<id>` でステージを指定できる（カードを置かない代わりの入口）。
 		const requested = new URLSearchParams(window.location.search).get('stage');
 		const initial = (requested && stageById(requested)) || stageById(DEFAULT_STAGE_ID) || STAGES[0];
 		stageId = initial.id;
-		void startStage(initial);
+		void (async () => {
+			try {
+				const { createCarousel } = await import('../../lib/screen/carousel');
+				const created = await createCarousel(canvas!, viewport(), STAGES.indexOf(initial));
+				if (destroyed) { created.dispose(); return; }
+				carousel = created;
+				carousel.resize(viewport());
+				await startStage(initial);
+			} catch (error) {
+				status = 'error';
+				failure = error instanceof Error ? error.message : String(error);
+			}
+		})();
 
 		// 画面単体で試せる操作。
 		//
@@ -151,7 +188,7 @@
 		let chargeAt = 0;
 
 		const beginCharge = () => {
-			if (!runtime) return;
+			if (!runtime || changing) return;
 			charging = true;
 			chargeAt = performance.now();
 		};
@@ -164,6 +201,8 @@
 			runtime?.setPull(0);
 			if (fire) runtime?.launch(power, 0);
 		};
+
+		cancelCharge = () => endCharge(false);
 
 		const onPointerDown = (event: PointerEvent) => {
 			if (event.button !== 0) return;
@@ -187,7 +226,12 @@
 				event.preventDefault();
 				if (!event.repeat && !charging) beginCharge();
 			}
-			if (event.key === 's' || event.key === 'S') cycleStage();
+			if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key.toLowerCase() === 's') {
+				event.preventDefault();
+				if (event.repeat) return;
+				endCharge(false);
+				void cycleStage(event.key === 'ArrowLeft' ? -1 : 1);
+			}
 		};
 		const onKeyUp = (event: KeyboardEvent) => {
 			if (event.code !== 'Space') return;
@@ -199,12 +243,11 @@
 
 		const observer = new ResizeObserver(() => {
 			const size = viewport();
-			runtime?.resize(size);
+			carousel?.resize(size);
 		});
 		observer.observe(element);
 
 		const sourceRef = new EventSource('/api/stream');
-		source = sourceRef;
 
 		sourceRef.addEventListener('throw', (event: MessageEvent<string>) => {
 			try {
@@ -230,7 +273,8 @@
 		frame = requestAnimationFrame(tick);
 
 		return () => {
-			disposed = true;
+			destroyed = true;
+			generation++;
 			cancelAnimationFrame(frame);
 			observer.disconnect();
 			sourceRef.close();
@@ -241,9 +285,11 @@
 			window.removeEventListener('keyup', onKeyUp);
 			runtime?.dispose();
 			runtime = null;
+			carousel?.dispose();
+			carousel = null;
 			deliver = null;
+			cancelCharge = null;
 			pendingThrows.length = 0;
-			void disposed;
 		};
 	});
 </script>

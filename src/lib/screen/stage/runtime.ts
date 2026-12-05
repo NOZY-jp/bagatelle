@@ -75,6 +75,9 @@ export type RuntimeOptions = {
 	viewport: { width: number; height: number };
 	/** 切り替え前のいいね！総数（盤面全体の総数なので持ち越す）。 */
 	initialLikes?: number;
+	/** Carousel owns the prepared scene and its render loop. */
+	scene?: StageScene;
+	onClearComplete?: () => void;
 	onState?: (state: ScreenState) => void;
 	onPocket?: (event: { throwId: number; count: number }) => void;
 	/**
@@ -96,7 +99,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 	let message = '長押しで溜めて離す / Space 長押しで発射';
 	let lastPayout: number | null = null;
 
-	const scene: StageScene = createStageScene(canvas, stage, viewport);
+	const scene: StageScene = options.scene ?? createStageScene(canvas, stage, viewport);
 	const marbleAudio = new MarbleAudio();
 	const boardAudio = new CorinthAudio({ volume: 0.8 });
 
@@ -210,6 +213,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		round = releaseCleared(round, stage.rules.likesPerHole);
 		message = `いいね！ +${round.lastAward}`;
 		push();
+		options.onClearComplete?.();
 	}
 
 	function launch(power = 0.8, aim = 0, owner?: Pick<Throw, 'id' | 'sessionId' | 'variant'>): boolean {
@@ -242,7 +246,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 
 	marbleAudio.prepare();
 	boardAudio.prepare();
-	await scene.prepare();
+	if (!options.scene) await scene.prepare();
 	let frame = 0;
 	let last = performance.now();
 	const loop = (now: number) => {
@@ -256,7 +260,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		scene.setHoleBottomsVisible(physics.holeCupsEnabled());
 		scene.sync(physics.renderBalls(), physics.renderSpinnerAngles());
 		scene.setShishiAngles(physics.shishiStates());
-		scene.render(dt);
+		if (!options.scene) scene.render(dt);
 		frame = requestAnimationFrame(loop);
 	};
 	frame = requestAnimationFrame(loop);
@@ -301,7 +305,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		dispose() {
 			cancelAnimationFrame(frame);
 			physics.dispose();
-			scene.dispose();
+			if (!options.scene) scene.dispose();
 			marbleAudio.dispose();
 			boardAudio.dispose();
 		}
