@@ -5,6 +5,7 @@
  * 実録音）をつなぎ、画面が読む状態を押し出す。ステージを切り替えるときは
  * この実行を捨てて作り直す（盤面・穴・物理がまとめて初期化される）。
  */
+import type { Throw } from '../../server/throws';
 import { MarbleAudio } from '../../lab/marble/audio';
 import { CorinthAudio } from '../../lab/sound/audio';
 import {
@@ -41,9 +42,9 @@ export type ScreenState = {
 
 export type StageRuntime = {
 	/** 発射台から撃つ。撃てないときは false。 */
-	launch(power?: number, aim?: number): boolean;
+	launch(power?: number, aim?: number, owner?: Pick<Throw, 'id' | 'sessionId' | 'variant'>): boolean;
 	/** 盤面の好きな位置に玉を落とす（クリック・検証用）。 */
-	drop(x: number, z: number, vx?: number, vz?: number): void;
+	drop(x: number, z: number, vx?: number, vz?: number, owner?: Pick<Throw, 'id' | 'sessionId' | 'variant'>): void;
 	/** 画面座標（clientX/clientY）→ 板面座標。盤の外なら null。 */
 	boardPointAt(clientX: number, clientY: number): { x: number; z: number } | null;
 	/** 穴の真上に玉を落とす（穴埋めの検証用）。 */
@@ -58,7 +59,7 @@ export type StageRuntime = {
 	state(): ScreenState;
 	/** 検証用: 盤の玉（レーンの中の玉を含む）とレーンの寸法。 */
 	debugBalls(): {
-		balls: Array<{ id: number; x: number; y: number; z: number; stuck: boolean }>;
+		balls: Array<{ id: number; skin: number; sessionId?: string; throwId?: number; x: number; y: number; z: number; stuck: boolean }>;
 		lane: LaneSpec;
 		queuedInLane: number;
 	};
@@ -75,6 +76,7 @@ export type RuntimeOptions = {
 	/** 切り替え前のいいね！総数（盤面全体の総数なので持ち越す）。 */
 	initialLikes?: number;
 	onState?: (state: ScreenState) => void;
+	onPocket?: (event: { throwId: number; count: number }) => void;
 	/**
 	 * 全埋めで穴から抜けた玉が盤の下へ落ちた瞬間に 1 回。
 	 * `/screen` はこの通知だけをサーバーへ送り、`/likes` が count 個を
@@ -87,6 +89,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 	const { canvas, stage } = options;
 	const viewport = options.viewport;
 
+	const owners = new Map<number, Pick<Throw, 'id' | 'sessionId' | 'variant'>>();
 	let round = createRound(stage);
 	if (options.initialLikes) round = { ...round, likes: options.initialLikes };
 	const stock = createStock(stage.rules);
@@ -130,7 +133,10 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		onPocket: (_ball, pocket, payout) => {
 			round = notePayout(round, payout);
 			lastPayout = payout;
-			grantBalls(stock, payout);
+			const owner = owners.get(_ball);
+			owners.delete(_ball);
+			if (owner?.sessionId) options.onPocket?.({ throwId: owner.id, count: payout });
+			else grantBalls(stock, payout);
 			message =
 				payout > 0
 					? `ポケット${pocket + 1} で +${payout} 球`
@@ -203,23 +209,25 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		push();
 	}
 
-	function launch(power = 0.8, aim = 0): boolean {
+	function launch(power = 0.8, aim = 0, owner?: Pick<Throw, 'id' | 'sessionId' | 'variant'>): boolean {
 		marbleAudio.unlock();
 		boardAudio.unlock();
-		if (!spendBall(stock)) {
+		if (!owner?.sessionId && !spendBall(stock)) {
 			message = '手持ちの玉がありません';
 			push();
 			return false;
 		}
-		physics.launch(power, aim);
+		const ball = physics.launch(power, aim, owner?.variant);
+		if (owner?.sessionId) owners.set(ball.id, owner);
 		push();
 		return true;
 	}
 
-	function drop(x: number, z: number, vx = 0, vz = 0): void {
+	function drop(x: number, z: number, vx = 0, vz = 0, owner?: Pick<Throw, 'id' | 'sessionId' | 'variant'>): void {
 		marbleAudio.unlock();
 		boardAudio.unlock();
-		physics.addBall(x, z, vx, vz);
+		const ball = physics.addBall(x, z, vx, vz, owner?.variant);
+		if (owner?.sessionId) owners.set(ball.id, owner);
 		push();
 	}
 
@@ -236,6 +244,8 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		last = now;
 		physics.step(dt);
 		physics.prune();
+		const live = new Set(physics.balls().map(ball => ball.id));
+		for (const id of owners.keys()) if (!live.has(id)) owners.delete(id);
 		if (clearing && physics.clearComplete()) finishClear();
 		scene.setHoleBottomsVisible(physics.holeCupsEnabled());
 		scene.sync(physics.balls());
@@ -269,6 +279,9 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 			return {
 				balls: physics.balls().map((ball) => ({
 					id: ball.id,
+					skin: ball.skin,
+					sessionId: owners.get(ball.id)?.sessionId,
+					throwId: owners.get(ball.id)?.id,
 					x: ball.x,
 					y: ball.y,
 					z: ball.z,

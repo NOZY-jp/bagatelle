@@ -191,8 +191,9 @@ for (const hz of [30, 60, 120])
 			return power!;
 		});
 		expect(powers[0]).toBeGreaterThan(0);
-		expect(powers[0]).toBeLessThan(0.15);
-		expect(powers[1]).toBeGreaterThan(powers[0] + 0.15);
+		expect(powers[0]).toBeLessThan(0.04);
+		expect(powers[1]).toBeGreaterThan(powers[0] + 0.1);
+		expect(powers[1]).toBeLessThan(0.25);
 		expect(powers[1]).toBeLessThan(0.5);
 		expect(powers[2]).toBeGreaterThan(0.9);
 		expect(powers[2]).toBeLessThanOrEqual(1);

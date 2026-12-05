@@ -74,7 +74,7 @@ const BOARD = {
 	wallHeight: 0.34,
 	slopeDeg: 18,
 	launch: { x: 1.62, z: -2.5 },
-	launchSpeed: { min: 4.8, max: 6 }
+	launchSpeed: { min: 4.65, max: 6.6 }
 } as const;
 
 /** レーンとポケットの取り合いは寸法から決める。 */
@@ -117,7 +117,7 @@ export const RUBBER_BOARD: StageDefinition = defineStage({
 				// 右のレーンと曲げ木アーチには釘を置かない（アーチは玉を運ぶ道）。
 				x < ARCH.lane.wallX - 0.3 &&
 				// 弱打がアーチから下りる右側を空け、釘でレーンへ打ち戻さない。
-				!(x > 0.85 && z < 0.5) &&
+				!(x > 0.6 && z < 0.5) &&
 				(archOuterEdge(ARCH, x) === null || z > archOuterEdge(ARCH, x)! + 0.09) &&
 				archClearance(ARCH, x, z) > 0.25
 		})

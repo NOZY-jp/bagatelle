@@ -16,8 +16,9 @@ export const PHONE = {
 	coverEdge: 3.2,
 	coverClearance: 0.76,
 	coverThickness: 0.18,
-	// /screen maps energy to 4.8..6 m/s; the minimum pays for its hidden climb.
-	transferCurve: 1.25,
+	// /screen uses a stage-specific climb minimum and a 6.6 m/s full shot.
+	// Squaring normalized energy keeps gentle flicks close to that minimum.
+	transferCurve: 2,
 	maxTransferSpeed: 18.5,
 	stock: 8,
 	gravity: 18,
@@ -75,6 +76,15 @@ export class PhoneSession {
 				vx: 0,
 				vz: 0
 			});
+	}
+	/** Replenishment enters above the visible board and joins the same disk contacts. */
+	addStock(count: number, top = 0) {
+		if (!Number.isInteger(count) || count <= 0) return;
+		const ceiling = this.stock.reduce((z, ball) => Math.min(z, ball.z - PHONE.radius * 2.5), top);
+		for (let i = 0; i < count; i++) {
+			this.stock.push({ id: this.nextId++, x: 1.05 + (i % 3) * 0.95,
+				z: ceiling - Math.floor(i / 3) * 0.9, vx: 0.35 * ((i % 3) - 1), vz: 0 });
+		}
 	}
 	begin() {
 		if (this.phase !== 'ready') return false;
@@ -153,7 +163,14 @@ export class PhoneSession {
 			const floor = 7.65 + 0.25 * (b.x - 0.6) - r * 1.031;
 			if (b.z > floor) {
 				b.z = floor;
-				b.vz = b.vx * 0.25;
+				const impact = b.vz - b.vx * 0.25;
+				if (impact > 0.8) {
+					// Bounce off the diagonal normal, transferring some fall into rolling.
+					const impulse = impact * 1.28 / 1.0625;
+					b.vx += impulse * 0.25;
+					b.vz -= impulse;
+					this.onHit('wood', impact * 0.14);
+				} else b.vz = b.vx * 0.25;
 				b.vx *= 0.997;
 			}
 		}
@@ -175,10 +192,10 @@ export class PhoneSession {
 						const relative =
 							((b.vx - a.vx) * dx) / d + ((b.vz - a.vz) * dz) / d;
 						if (relative < 0) {
-							a.vx += ((relative * dx) / d) * 0.55;
-							a.vz += ((relative * dz) / d) * 0.55;
-							b.vx -= ((relative * dx) / d) * 0.55;
-							b.vz -= ((relative * dz) / d) * 0.55;
+							a.vx += ((relative * dx) / d) * 0.72;
+							a.vz += ((relative * dz) / d) * 0.72;
+							b.vx -= ((relative * dx) / d) * 0.72;
+							b.vz -= ((relative * dz) / d) * 0.72;
 						}
 					}
 				}

@@ -39,7 +39,9 @@ const BOARD = {
 	launch: { x: 1.52, z: -2.28 },
 	// 弱打でも隠しレーンを抜けて盤面へ転がる速度から、左まで回る強打まで。
 	// 玉をレーン下端から打つため、アーチに着くまでの位置エネルギーも要る。
-	launchSpeed: { min: 4.8, max: 6 }
+	// 7.5 m/s presses into the arch for ~2 s; 6.6 retains a fast sweep
+	// while reducing the required centripetal force by about 30%.
+	launchSpeed: { min: 4.3, max: 6.6 }
 } as const;
 
 /** レーンとポケットの取り合いは寸法から決める（ステージごとに手で書かない）。 */
@@ -87,7 +89,7 @@ export const FIRST_BOARD: StageDefinition = defineStage({
 				ZONES.every((zone) => zoneDistance(zone, x, z) > 0.02) &&
 				!inLane(x, z) &&
 				// 弱打が下りる出口で、釘が玉を隠しレーンへ打ち戻さない。
-				!(x > 0.85 && z < 0.5) &&
+				!(x > 0.6 && z < 0.5) &&
 				!outsideArch(x, z) &&
 				archClearance(layout, x, z) > clearance
 		});

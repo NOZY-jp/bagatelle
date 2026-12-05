@@ -40,6 +40,9 @@ try {
 			}
 		};
 	});
+	// This regression suite exhausts exactly eight local balls. Targeted pocket
+	// replenishment is exercised separately by verify-phone-participants.mjs.
+	await screen.route('**/api/pocket', route => route.fulfill({ status: 204 }));
 	await screen.goto(`${base}/screen`);
 	await screen.waitForFunction(() => window.__bagatelleScreen?.runtime);
 	const initial = await screen.evaluate(() =>
@@ -98,7 +101,7 @@ try {
 	const firstState = await screen.evaluate(() =>
 		window.__bagatelleScreen.runtime.state()
 	);
-	assert.equal(firstState.stock, initial.stock - 1);
+	assert.equal(firstState.stock, initial.stock); // Connected players own their phone stock.
 	assert.ok(firstState.ballsOnBoard > 0);
 	console.log('native touch and SSE', received);
 	// A cancelled gesture loads one marble but must not transmit it.

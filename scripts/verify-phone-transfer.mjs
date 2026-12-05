@@ -63,15 +63,19 @@ try {
 			const received = await screen.evaluate(() => window.phoneThrows.at(-1));
 			assert.equal(received.angle, 0);
 			assert.equal(received.randomness, 0);
-			if (label === 'weak') assert.ok(received.power > 0 && received.power < 0.16);
-			if (label === 'medium') assert.ok(received.power > 0.2 && received.power < 0.5);
+			if (label === 'weak') assert.ok(received.power > 0 && received.power < 0.04);
+			if (label === 'medium') assert.ok(received.power > 0.1 && received.power < 0.25);
 			if (label === 'strong') assert.ok(received.power > 0.9 && received.power <= 1);
 			let entered = false, descended = false, highest = 0, first = null;
+			const trajectory = [];
 			for (let i = 0; i < 100; i++) {
 				const { balls, lane } = await screen.evaluate(() => window.__bagatelleScreen.runtime.debugBalls());
 				const ball = balls.find((b) => !previous.includes(b.id));
 				if (ball) {
 					first ??= ball;
+					trajectory.push({ t: i * 0.1, x: ball.x, z: ball.z });
+					assert.equal(ball.skin, received.variant);
+					assert.equal(ball.sessionId, received.sessionId);
 					highest = Math.max(highest, ball.y);
 					entered ||= ball.z < lane.z1;
 					descended ||= entered && ball.x < lane.wallX - 0.1 && ball.z > 0;
@@ -83,7 +87,11 @@ try {
 			assert.ok(entered, `${stage} ${label} must leave the hidden lane`);
 			assert.ok(descended, `${stage} ${label} must roll down the board`);
 			assert.ok(highest < 0.29, `${stage} ${label} must remain on the board surface`);
-			results.push({ stage, label, power: received.power, first, highest, descended });
+			if (label === 'strong') {
+				assert.ok(trajectory.some(p => p.x < -1.4), `${stage} full pull sweeps the arch`);
+				assert.ok(trajectory.at(-1).t < 4, `${stage} full pull must promptly leave upper wall`);
+			}
+			results.push({ stage, label, power: received.power, first, highest, descended, trajectory });
 			console.log(JSON.stringify(results.at(-1)));
 		}
 	}

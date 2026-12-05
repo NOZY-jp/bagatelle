@@ -732,7 +732,7 @@ export class StagePhysics {
 	 * レーンの中にいるあいだ、玉は `BALL_GROUP_LANE`（他の玉と当たらない）。
 	 * 盤面へ出た瞬間に `BALL_GROUP_BOARD` へ戻す（`updateLaneGroups`）。
 	 */
-	launch(power: number, aim = 0): StageBall {
+	launch(power: number, aim = 0, variant?: number): StageBall {
 		const { lane } = this.arch;
 		const { launchSpeed } = this.stage.board;
 		const clamped = Math.min(1, Math.max(0, power));
@@ -746,7 +746,8 @@ export class StagePhysics {
 			lane.centreX,
 			lane.startZ,
 			Math.sin(spread) * laneSpeed,
-			-Math.cos(spread) * laneSpeed
+			-Math.cos(spread) * laneSpeed,
+			variant
 		);
 		// レーンの中の玉として登録する。
 		this.inLane.add(ball.id);
@@ -819,9 +820,10 @@ export class StagePhysics {
 		return this.inLane.size > 0;
 	}
 
-	addBall(x: number, z: number, vx = 0, vz = 0): StageBall {
+	addBall(x: number, z: number, vx = 0, vz = 0, variant?: number): StageBall {
 		const id = this.nextId++;
-		const skin = (id - 1) % MARBLE_VARIANT_COUNT;
+		const skin = variant !== undefined && Number.isInteger(variant) && variant >= 0 && variant < MARBLE_VARIANT_COUNT
+			? variant : (id - 1) % MARBLE_VARIANT_COUNT;
 		const body = this.world.createRigidBody(
 			RAPIER.RigidBodyDesc.dynamic()
 				.setTranslation(x, BOARD_THICKNESS + BALL_RADIUS + 0.002, z)

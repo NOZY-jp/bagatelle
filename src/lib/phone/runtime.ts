@@ -16,6 +16,7 @@ import { PhoneSession, PHONE } from './session';
 export function createPhoneRuntime(options: {
 	canvas: HTMLCanvasElement;
 	host: HTMLElement;
+	variant: number;
 	onExit: (power: number) => void;
 	onState: (state: {
 		phase: string;
@@ -218,18 +219,22 @@ export function createPhoneRuntime(options: {
 	}
 	const kit = new MarbleKit();
 	resources.push(kit);
-	const marbles = Array.from({ length: PHONE.stock }, (_, i) => {
-		const marble = kit.create(i);
+	let materialScaled = false;
+	function createMarble() {
+		const marble = kit.create(options.variant);
 		marble.group.scale.setScalar(PHONE.radius / 0.08);
 		marble.glass.castShadow = false;
 		const glass = marble.glass.material as THREE.MeshPhysicalMaterial;
 		// Transmission ray length already includes the group's scale; absorption distance does not.
-		glass.thickness = 0.08 * 0.9;
-		glass.attenuationDistance = PHONE.radius * 2;
-		glass.envMapIntensity = 1.35;
+		// Keep all 36 material definitions; only compensate absorption for scale.
+		if (!materialScaled) {
+			glass.attenuationDistance *= PHONE.radius / 0.08;
+			materialScaled = true;
+		}
 		scene.add(marble.group);
 		return marble.group;
-	});
+	}
+	const marbles: THREE.Group[] = [];
 	const shadowCanvas = document.createElement('canvas');
 	shadowCanvas.width = shadowCanvas.height = 64;
 	const shadowContext = shadowCanvas.getContext('2d')!;
@@ -252,13 +257,14 @@ export function createPhoneRuntime(options: {
 		PHONE.radius * 2.7
 	);
 	resources.push(shadowGeometry);
-	const shadows = marbles.map(() => {
+	function createShadow() {
 		const m = new THREE.Mesh(shadowGeometry, shadowMaterial);
 		m.rotation.x = -Math.PI / 2;
 		m.position.y = 0.006;
 		scene.add(m);
 		return m;
-	});
+	}
+	const shadows: THREE.Mesh[] = [];
 	const audio = new PhoneAudio();
 	session.onHit = (kind, speed) => audio.hit(kind, speed);
 	session.onExit = options.onExit;
@@ -393,8 +399,14 @@ export function createPhoneRuntime(options: {
 		updateRubber(session.pull);
 		marbles.forEach((m) => (m.visible = false));
 		shadows.forEach((m) => (m.visible = false));
-		function show(id: number, x: number, z: number) {
-			const m = marbles[id % marbles.length];
+		let visible = 0;
+		function show(_id: number, x: number, z: number) {
+			const index = visible++;
+			if (!marbles[index]) {
+				marbles.push(createMarble());
+				shadows.push(createShadow());
+			}
+			const m = marbles[index];
 			m.visible = true;
 			const dx = x - m.position.x,
 				dz = z - m.position.z;
@@ -403,7 +415,7 @@ export function createPhoneRuntime(options: {
 				m.rotation.z -= dx / PHONE.radius;
 			}
 			m.position.set(x, PHONE.radius + 0.015, z);
-			const shadow = shadows[id % shadows.length];
+			const shadow = shadows[index];
 			shadow.visible = true;
 			shadow.position.set(x + 0.04, 0.006, z + 0.025);
 		}
@@ -431,6 +443,12 @@ export function createPhoneRuntime(options: {
 	return {
 		session,
 		refill: () => session.refill(),
+		addStock: (count: number) => {
+			// Start above the camera's top edge, also on short/wide viewports.
+			raycaster.setFromCamera(new THREE.Vector2(0, 1), camera);
+			const top = raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+			session.addStock(count, (top?.z ?? 0) - PHONE.radius * 2);
+		},
 		setMuted: (muted: boolean) => audio.setMuted(muted),
 		dispose() {
 			disposed = true;
