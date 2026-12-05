@@ -364,7 +364,8 @@ export function createPhoneRuntime(options: {
 		camera.top = worldHeight / 2;
 		camera.bottom = -worldHeight / 2;
 		const centerZ = 12.8 - worldHeight / 2;
-		camera.position.z = centerZ + 4;
+		// A gentle view from the near edge reveals the pin shafts and cover lip.
+		camera.position.z = centerZ + 7;
 		camera.lookAt(3, 0, centerZ);
 		camera.updateProjectionMatrix();
 		camera.updateMatrixWorld();
