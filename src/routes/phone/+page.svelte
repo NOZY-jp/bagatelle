@@ -12,9 +12,9 @@
 	 * 投球は `/api/throw`。玉が 0 ならサーバーが受け付けず、ここで「はじめから」を出す。
 	 */
 	import { onMount } from 'svelte';
-	import { playerColor } from '../../lib/board/colors';
+	import { phoneIdentityLine } from '../../lib/board/identity';
 	import { createLauncher, type Launcher } from '../../lib/phone/launcher';
-	import { applyThrowStatuses } from '../../lib/phone/throwFlow';
+	import { applyThrowStatuses, createThrowId } from '../../lib/phone/throwFlow';
 
 	/** クールダウン（§5.4 の 2.5 秒）。 */
 	const COOLDOWN_MS = 2500;
@@ -38,6 +38,8 @@
 	let balls = $state(10);
 	let colorIndex = $state(0);
 	let playerNumber = $state(0);
+	/** この端末からの投球数（§8.2 の「投球数」。増えるのは受け付けられた投球だけ）。 */
+	let thrownCount = $state(0);
 	/** 直近 3 投の結果（サーバーが返す）。 */
 	let recent = $state<string[]>([]);
 	let power = $state(0);
@@ -110,7 +112,8 @@
 			pushResult({ id: 'skipped', text: reason ? `投球しませんでした（${reason}）` : '投球しませんでした', tone: 'warn' });
 			return;
 		}
-		const throwId = crypto.randomUUID();
+		// HTTPS でない会場でも落ちないようにする（createThrowId が UUID を組み立てる）。
+		const throwId = createThrowId();
 
 		launching = true;
 		launcher?.launch(powerValue);
@@ -161,6 +164,8 @@
 			if (data.duplicate) {
 				// 再送で届いた同じ投球。二重には出さない（§5.5）。
 				status = '盤面へ送りました（再送）';
+			} else {
+				thrownCount += 1;
 			}
 		} catch (error) {
 			connected = false;
@@ -322,7 +327,8 @@
 		}
 	}
 
-	const colorName = $derived(playerColor(colorIndex).name);
+	/** 「あなたは 1 あお #12」（§6.1）。番号はサーバー（/api/me）が決める。 */
+	const who = $derived(phoneIdentityLine({ color: colorIndex, number: playerNumber }));
 </script>
 
 <svelte:head>
@@ -348,7 +354,8 @@
 				<span class="balls-label">玉</span>
 				<b>{balls}</b>
 			</p>
-			<p class="who" data-testid="who">あなたは {colorName} #{playerNumber}</p>
+			<p class="who" data-testid="who">{who}</p>
+			<p class="throws" data-testid="throws">投球 {thrownCount}</p>
 		</div>
 		<p class="how">
 			{#if cooldownLeft > 0}
@@ -492,9 +499,17 @@
 
 	.who {
 		margin: 0;
-		font-size: 13px;
-		opacity: 0.8;
+		font-size: 15px;
+		font-weight: 600;
+		opacity: 0.9;
 		letter-spacing: 0.04em;
+	}
+
+	.throws {
+		margin: 0;
+		font-size: 12px;
+		opacity: 0.65;
+		font-variant-numeric: tabular-nums;
 	}
 
 	.recent {

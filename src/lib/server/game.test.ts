@@ -442,3 +442,67 @@ describe('Cookie と玉数の整合', () => {
 		expect(second.id).not.toBe(first.id);
 	});
 });
+
+describe('参加と識別（§6.1・§6.3）', () => {
+	test('電話の色と番号は投球をまたいで変わらない', () => {
+		const first = pollPlayer(jar, at(0));
+
+		expect(first.color).toBeGreaterThanOrEqual(0);
+		expect(first.color).toBeLessThan(6);
+		expect(first.number).toBeGreaterThanOrEqual(1);
+		expect(first.number).toBeLessThanOrEqual(99);
+
+		requestThrow(jar, { throwId: newThrowId(900), power: 0.5 }, at(1000));
+		const second = pollPlayer(jar, at(2000));
+
+		expect(second.id).toBe(first.id);
+		expect(second.color).toBe(first.color);
+		expect(second.number).toBe(first.number);
+	});
+
+	test('同じ穴に同時に入った 2 球は、それぞれの持ち主に払い出される', () => {
+		const jarA = createTestJar();
+		const jarB = createTestJar();
+
+		const throwA = requestThrow(jarA, { throwId: newThrowId(910), power: 0.5 }, at(0));
+		const throwB = requestThrow(jarB, { throwId: newThrowId(911), power: 0.5 }, at(0));
+		expect(throwA.ok).toBe(true);
+		expect(throwB.ok).toBe(true);
+
+		// 同じフレームで同じ中穴（当たり穴ではない）に入った 2 球。
+		const capA = acceptCapture(
+			{ throwId: newThrowId(910), ballId: 1, pocketId: 'pocket-mid-2', hot: false },
+			at(1000)
+		);
+		const capB = acceptCapture(
+			{ throwId: newThrowId(911), ballId: 2, pocketId: 'pocket-mid-2', hot: false },
+			at(1000)
+		);
+
+		expect(capA.added).toBe(1);
+		expect(capB.added).toBe(1);
+
+		// 10 - 1 + 1 が両方に入る（片方にまとめて入らない）。
+		expect(pollPlayer(jarA, at(2000)).balls).toBe(10);
+		expect(pollPlayer(jarB, at(2000)).balls).toBe(10);
+		// 払い出しは自分の持ち主だけに 1 回ずつ。
+		expect(pollPlayer(jarA, at(3000)).balls).toBe(10);
+		expect(pollPlayer(jarB, at(3000)).balls).toBe(10);
+	});
+
+	test('別々のプレイヤーの玉数・番号は互いに影響しない', () => {
+		const jarA = createTestJar();
+		const jarB = createTestJar();
+
+		requestThrow(jarA, { throwId: newThrowId(920), power: 0.5 }, at(0));
+		requestThrow(jarA, { throwId: newThrowId(921), power: 0.5 }, at(1));
+		pollPlayer(jarB, at(2));
+
+		const a = pollPlayer(jarA, at(10));
+		const b = pollPlayer(jarB, at(10));
+
+		expect(a.balls).toBe(8);
+		expect(b.balls).toBe(10);
+		expect(a.id).not.toBe(b.id);
+	});
+});

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { applyThrowStatuses } from './throwFlow';
+import { applyThrowStatuses, createThrowId, formatUuid } from './throwFlow';
 
 describe('投球状態の遷移（電話）', () => {
 	test('受付中は保留に残し、主表示は変えない', () => {
@@ -69,5 +69,29 @@ describe('投球状態の遷移（電話）', () => {
 		const update = applyThrowStatuses(['old', 'new'], { new: 'spawned' });
 		expect(update.events).toEqual([{ id: 'new', result: 'spawned' }]);
 		expect(update.remaining).toEqual(['old']);
+	});
+});
+
+describe('投球 ID（§5.5 の冪等キー）', () => {
+	const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+	test('16 バイトから UUID v4 の形を作る', () => {
+		const bytes = Uint8Array.from(Array.from({ length: 16 }, (_, i) => i * 16));
+		const id = formatUuid(bytes);
+		expect(id).toMatch(UUID);
+		expect(id).toHaveLength(36);
+		expect(id.slice(0, 8)).toBe('00102030');
+	});
+
+	test('crypto.randomUUID が無い http の会場でも投球 ID を作れる（落ちない）', () => {
+		const fake = { getRandomValues: (array: Uint8Array) => array.fill(0xab) as Uint8Array };
+		const id = createThrowId(fake);
+		expect(id).toMatch(UUID);
+		expect(createThrowId(fake)).toMatch(UUID);
+	});
+
+	test('crypto.randomUUID があればそれを使う（サーバーの検証と同じ形）', () => {
+		const fixed = '8f1a2c3d-4b5e-4f60-8a71-2c3d4e5f6071';
+		expect(createThrowId({ randomUUID: () => fixed })).toBe(fixed);
 	});
 });

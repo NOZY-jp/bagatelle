@@ -1,10 +1,10 @@
 /**
- * 実況の文面（§3.3・§7.2）。純関数だけ。
+ * 実況の文面（§3.3・§7.2・§6.2）。純関数だけ。
  *
  * 「誰が・どこに・何球」を短く出す。点は出さない。
- * プレイヤーの表記は現状の仮（色名）。#16 で色と番号に置き換えるときは `playerLabel` だけを直す。
+ * プレイヤーの表記は「1 あお #12」（色の番号・色名・番号。§6.2）。表記は `playerLabel` の 1 か所。
  */
-import { playerColor } from '../board/colors';
+import { identityLabel } from '../board/identity';
 import { BOARD, findElement } from '../board/data';
 import { payoutText } from '../board/payout';
 import type { CaptureEvent } from './physics/world';
@@ -16,11 +16,11 @@ export function clockLabel(at = new Date()): string {
 }
 
 /**
- * プレイヤーの呼び名（仮）。
- * #16 で「色 + 参加番号」に置き換える。ここだけを直せば実況のすべてに反映される。
+ * プレイヤーの呼び名（§6.2）。「1 あお #12」。
+ * 色だけで意味を伝えないよう、色名と番号を必ず併記する。ここを直せば実況のすべてに反映される。
  */
-export function playerLabel(owner: number): string {
-	return `${playerColor(owner).name}の玉`;
+export function playerLabel(owner: number, number: number): string {
+	return identityLabel({ color: owner, number });
 }
 
 /** 穴の呼び名。盤面定義の pocketRole から決める（ID を直書きしない）。 */
@@ -41,10 +41,11 @@ export function pocketName(pocketId: string): string {
 
 /**
  * 捕捉 1 件の実況。
- * 例: 「12:00:01 あおの玉 中穴 +1球」「12:00:03 あおの玉 当たり! +2球」「12:00:05 あおの玉 底穴 0球」
+ * 例: 「12:00:01 1 あお #12 中穴 +1球」「12:00:03 1 あお #12 当たり! +2球」
+ *     「12:00:05 1 あお #12 底穴 0球」
  */
 export function formatCaptureLine(event: CaptureEvent, at = new Date()): string {
-	const head = `${clockLabel(at)} ${playerLabel(event.owner)}`;
+	const head = `${clockLabel(at)} ${playerLabel(event.owner, event.number)}`;
 	if (event.hot) return `${head} 当たり! ${payoutText(event.payout)}球`;
 	return `${head} ${pocketName(event.pocketId)} ${payoutText(event.payout)}球`;
 }

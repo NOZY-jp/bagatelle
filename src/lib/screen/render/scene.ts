@@ -9,6 +9,7 @@
  * 釘 銀 #C9CDD3、穴 濃茶 #3A2A1A）。
  */
 import { playerColor, PLAYER_COLORS } from '../../board/colors';
+import { ballNumberText } from '../../board/identity';
 import { BOARD, HOT_POCKET_ORDER } from '../../board/data';
 import type { DebugModel } from '../../board/debug';
 import { toRenderModel, type RenderPrimitive } from '../../board/renderModel';
@@ -71,7 +72,11 @@ const FLY_SECONDS = 0.62;
 /** 玉が出たときのリングの寿命（秒）。§5.4「カップに現れた瞬間にリングが光る」。 */
 const SPAWN_RING_SECONDS = 0.5;
 
-/** 玉のスプライト（ガラス玉。色付きの芯・白いハイライト・下右の影）。 */
+/**
+ * 玉のスプライト（§6.2）。**色のリング + 濃い芯**。
+ * 中心には白い 2 桁の番号を `drawBallNumber` が載せる（色だけで意味を伝えない）。
+ * 芯を濃くするのは、白い数字をどの色の上でも読めるようにするため。
+ */
 function createBallSprites(): HTMLCanvasElement[] {
 	const size = BALL_RADIUS * 2 + 8;
 	const supersample = 2;
@@ -90,33 +95,43 @@ function createBallSprites(): HTMLCanvasElement[] {
 		ctx.ellipse(center + 2.4, center + 3.2, BALL_RADIUS, BALL_RADIUS * 0.96, 0, 0, Math.PI * 2);
 		ctx.fill();
 
-		const gradient = ctx.createRadialGradient(
+		// 芯（濃いガラス）。白い番号の下地。
+		const core = ctx.createRadialGradient(
+			center - BALL_RADIUS * 0.3,
 			center - BALL_RADIUS * 0.35,
-			center - BALL_RADIUS * 0.4,
 			BALL_RADIUS * 0.1,
 			center,
 			center,
 			BALL_RADIUS
 		);
-		gradient.addColorStop(0, '#ffffff');
-		gradient.addColorStop(0.35, color);
-		gradient.addColorStop(1, '#1d2530');
+		core.addColorStop(0, '#3a2a1a');
+		core.addColorStop(1, '#140d08');
 		ctx.beginPath();
-		ctx.arc(center, center, BALL_RADIUS, 0, Math.PI * 2);
-		ctx.fillStyle = gradient;
+		ctx.arc(center, center, BALL_RADIUS - 6, 0, Math.PI * 2);
+		ctx.fillStyle = core;
 		ctx.fill();
-		ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+
+		// 色のリング（太く。色だけでなく番号と併記して識別する）。
+		ctx.beginPath();
+		ctx.arc(center, center, BALL_RADIUS - 5, 0, Math.PI * 2);
+		ctx.strokeStyle = color;
+		ctx.lineWidth = 9;
+		ctx.stroke();
+
+		// 外周の縁とハイライト。
+		ctx.beginPath();
+		ctx.arc(center, center, BALL_RADIUS - 0.5, 0, Math.PI * 2);
+		ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
 		ctx.lineWidth = 1.5;
 		ctx.stroke();
 
-		// ハイライト
-		ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+		ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
 		ctx.beginPath();
 		ctx.ellipse(
-			center - BALL_RADIUS * 0.38,
 			center - BALL_RADIUS * 0.42,
-			BALL_RADIUS * 0.24,
-			BALL_RADIUS * 0.16,
+			center - BALL_RADIUS * 0.5,
+			BALL_RADIUS * 0.22,
+			BALL_RADIUS * 0.12,
 			-0.6,
 			0,
 			Math.PI * 2
@@ -125,6 +140,9 @@ function createBallSprites(): HTMLCanvasElement[] {
 		return sprite;
 	});
 }
+
+/** 玉の中心の白い番号（§6.2。直径 80px の玉に 24px 以上）。 */
+const BALL_NUMBER_FONT = 28;
 
 export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD): BoardScene {
 	const context = canvas.getContext('2d');
@@ -513,19 +531,42 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 		g.restore();
 	}
 
-	/** リフトの軌跡（色付きの粒）。 */
-	function drawTrail(g: CanvasRenderingContext2D, trail: { x: number; y: number }[], owner: number) {
+	/** 軌跡（色付きの粒）。飛んでいる玉は少し薄く、短く見せる（§6.2）。 */
+	function drawTrail(
+		g: CanvasRenderingContext2D,
+		trail: { x: number; y: number }[],
+		owner: number,
+		flying = false
+	) {
+		if (trail.length === 0) return;
 		const color = playerColor(owner).hex;
+		// 飛んでいる玉は軌跡が長く伸びるので、古い側を薄く・小さくする。
+		const points = flying ? trail.slice(-8) : trail;
 		g.save();
-		trail.forEach((point, index) => {
-			const t = (index + 1) / (trail.length + 1);
+		points.forEach((point, index) => {
+			const t = (index + 1) / (points.length + 1);
 			const at = designPoint(point);
 			g.beginPath();
-			g.arc(at.x, at.y, 4 + 12 * t, 0, Math.PI * 2);
+			g.arc(at.x, at.y, (flying ? 3 : 4) + (flying ? 7 : 12) * t, 0, Math.PI * 2);
 			g.fillStyle = color;
-			g.globalAlpha = 0.1 + 0.35 * t;
+			g.globalAlpha = (flying ? 0.08 : 0.1) + (flying ? 0.22 : 0.35) * t;
 			g.fill();
 		});
+		g.restore();
+	}
+
+	/** 玉の中心に白い 2 桁の番号（§6.2）。 */
+	function drawBallNumber(g: CanvasRenderingContext2D, x: number, y: number, number: number) {
+		g.save();
+		g.font = `700 ${BALL_NUMBER_FONT}px ${FONT}`;
+		g.textAlign = 'center';
+		g.textBaseline = 'middle';
+		g.lineWidth = 4;
+		g.strokeStyle = 'rgba(20, 13, 8, 0.85)';
+		g.fillStyle = '#ffffff';
+		const text = ballNumberText(number);
+		g.strokeText(text, x, y + 1);
+		g.fillText(text, x, y + 1);
 		g.restore();
 	}
 
@@ -547,11 +588,11 @@ export function createBoardScene(canvas: HTMLCanvasElement, board: Board = BOARD
 	function drawBall(g: CanvasRenderingContext2D, ball: BallView) {
 		const at = designPoint(ball);
 		const sprite = ballSprites[ball.owner % ballSprites.length];
-		if (ball.phase === 'lift') {
-			drawTrail(g, ball.trail, ball.owner);
-			drawCup(g, at.x, at.y, ball.owner);
-		}
+		const flying = ball.phase === 'flight';
+		drawTrail(g, ball.trail, ball.owner, flying);
+		if (!flying) drawCup(g, at.x, at.y, ball.owner);
 		g.drawImage(sprite, at.x - spriteSize / 2, at.y - spriteSize / 2, spriteSize, spriteSize);
+		drawBallNumber(g, at.x, at.y, ball.number);
 		drawSpawnRing(g, ball, at.x, at.y);
 	}
 

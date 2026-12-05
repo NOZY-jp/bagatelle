@@ -4,7 +4,7 @@
 	import { renderSVG } from 'uqr';
 	import { BOARD } from '../../lib/board/data';
 	import { buildDebugModel } from '../../lib/board/debug';
-	import { playerColor } from '../../lib/board/colors';
+	import { countParticipants, identityLabel } from '../../lib/board/identity';
 	import { clockLabel, formatCaptureLine } from '../../lib/screen/commentary';
 	import {
 		computeStageSize,
@@ -25,6 +25,11 @@
 	let debugOn = $state(false);
 	let qr = $state('');
 	let commentary = $state<string[]>(['盤面を準備しています', '', '']);
+	/**
+	 * 会場は HTTPS 前提（§6.1。スマホのカメラから開く）。http のときは案内を出す。
+	 * 運用の詰めは #19。
+	 */
+	let httpsHint = $state(false);
 
 	const RULE = '穴に入れると玉が増える。光った穴は+2、チューリップは+3。';
 
@@ -49,6 +54,7 @@
 		let disposed = false;
 		let cleanup = () => {};
 
+		httpsHint = window.location.protocol !== 'https:';
 		qr = renderSVG(`${window.location.origin}/phone`, {
 			ecc: 'M',
 			border: 2,
@@ -148,6 +154,7 @@
 							id?: string;
 							power: number;
 							owner?: number;
+							number?: number;
 							playerId?: string;
 						};
 						const throwId = typeof data.id === 'string' ? data.id : '';
@@ -156,6 +163,8 @@
 						if (handled.size > 500) handled.delete(handled.values().next().value as string);
 
 						const owner = Number.isFinite(data.owner) ? Number(data.owner) : 0;
+						// 玉に描く番号（§6.2）。古い投球（番号なし）は色だけで識別する。
+						const ballNumber = Number.isFinite(data.number) ? Number(data.number) : 1;
 						if (typeof data.playerId === 'string' && data.playerId) {
 							throwPlayers.set(throwId, data.playerId);
 							if (throwPlayers.size > 500) {
@@ -165,7 +174,7 @@
 						}
 						// 盤面が重ければ先に間引く。投球は拒否しない（§9.5）。
 						world.trim(BALL_LIMIT - 1);
-						const shot = world.lift(data.power, owner, throwId);
+						const shot = world.lift(data.power, owner, throwId, ballNumber);
 						if (!shot) {
 							pushCommentary(`${timeLabel()} 玉を出せませんでした（盤面が上限）`);
 							return;
@@ -183,7 +192,7 @@
 						});
 
 						pushCommentary(
-							`${timeLabel()} ${playerColor(owner).name}の玉 投球（強さ ${Math.round(data.power * 100)}%）`
+							`${timeLabel()} ${identityLabel({ color: owner, number: ballNumber })} 投球（強さ ${Math.round(data.power * 100)}%）`
 						);
 					} catch {
 						// 壊れたイベントは捨てる
@@ -224,11 +233,15 @@
 						});
 					}
 
-					scene.sync(world.view());
+					// 盤面の玉の持ち主（色 + 番号）から参加人数を数える（§6.1。サーバーに参加者リストは無い）。
+					const board = world.view();
+					scene.sync(board);
 					scene.render();
 
 					const next = world.ballCount();
 					if (next !== count) count = next;
+					const owners = countParticipants(board.balls);
+					if (owners !== participants) participants = owners;
 
 					frame = requestAnimationFrame(loop);
 				};
@@ -295,9 +308,16 @@
 						<p class="participants" data-testid="participants">参加 <b>{participants}</b> 人</p>
 						<p class="balls" data-testid="ball-count">盤面の玉 <b>{count}</b></p>
 					</div>
-					<div class="qr" data-testid="qr" aria-label="スマホで参加するQRコード">
-						<!-- svelte-ignore a11y_missing_attribute -->
-						{@html qr}
+					<div class="qr-wrap">
+						<div class="qr" data-testid="qr" aria-label="スマホで参加するQRコード">
+							<!-- svelte-ignore a11y_missing_attribute -->
+							{@html qr}
+						</div>
+						{#if httpsHint}
+							<p class="qr-note" data-testid="qr-note">
+								HTTPS でないため、スマホから開けない場合があります
+							</p>
+						{/if}
 					</div>
 				</div>
 			</header>
@@ -434,6 +454,13 @@
 		font-weight: 700;
 	}
 
+	.qr-wrap {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-end;
+		gap: calc(6px * var(--s));
+	}
+
 	.qr {
 		width: calc(136px * var(--s));
 		height: calc(136px * var(--s));
@@ -442,6 +469,15 @@
 		background: #f7f1e6;
 		border-radius: calc(10px * var(--s));
 		box-shadow: 0 calc(4px * var(--s)) calc(14px * var(--s)) rgba(0, 0, 0, 0.35);
+	}
+
+	.qr-note {
+		margin: 0;
+		max-width: calc(220px * var(--s));
+		font-size: calc(16px * var(--s));
+		line-height: 1.25;
+		text-align: right;
+		opacity: 0.85;
 	}
 
 	.qr :global(svg) {

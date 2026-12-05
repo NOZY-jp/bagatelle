@@ -2,13 +2,20 @@ import { describe, expect, test } from 'bun:test';
 import { BOARD } from '../../board/data';
 import { createLiftPath, releaseVelocity } from '../../board/launchPath';
 import { createBoardLayout, toDesign } from '../config';
+import { countParticipants } from '../../board/identity';
 import { createBoardWorld } from './world';
 
 const path = createLiftPath(BOARD);
 
-/** 設計座標に玉を落とす（開発時のクリック相当）。 */
-function dropDesign(world: Awaited<ReturnType<typeof createBoardWorld>>, x: number, y: number) {
-	world.spawn(x - BOARD.dimensions.width / 2, BOARD.dimensions.height / 2 - y);
+/** 設計座標に玉を落とす（開発時のクリック相当。持ち主と番号を指定できる）。 */
+function dropDesign(
+	world: Awaited<ReturnType<typeof createBoardWorld>>,
+	x: number,
+	y: number,
+	owner = 0,
+	number = 1
+) {
+	world.spawn(x - BOARD.dimensions.width / 2, BOARD.dimensions.height / 2 - y, owner, number);
 }
 
 /** 1 フレーム進めて、そのフレームの捕捉イベントを返す。 */
@@ -183,6 +190,44 @@ describe('画面の世界（リフト→放出・§5.2）', () => {
 		for (let i = 0; i < 61; i++) world.step(0.1);
 		expect(world.view().hot.pocketId).toBe('pocket-mid-2');
 		expect(world.view().hot.remaining).toBeGreaterThan(5.5);
+		world.destroy();
+	});
+
+	test('玉は持ち主の色と番号を持ち、捕捉イベントにも残る（§6.2）', async () => {
+		const world = await createBoardWorld(createBoardLayout(BOARD));
+		const shot = world.lift(0.5, 2, 'throw-identity', 42);
+		expect(shot).not.toBeNull();
+		expect(shot?.number).toBe(42);
+		expect(world.view().balls[0].number).toBe(42);
+
+		// 同じ穴に同時に入った玉は、色も番号も入れ替わらない。
+		dropDesign(world, 722, 770, 0, 12);
+		dropDesign(world, 726, 770, 0, 34);
+		const events = stepCaptures(world);
+		expect(events).toHaveLength(2);
+		expect(events.every((event) => event.pocketId === 'pocket-mid-2')).toBe(true);
+		expect(events.every((event) => event.payout === 1)).toBe(true);
+		expect(events.map((event) => event.number).sort((a, b) => a - b)).toEqual([12, 34]);
+		expect(events.every((event) => event.owner === 0)).toBe(true);
+		// 縮小アニメにも番号が残る（描画が同じ番号を出す）。
+		expect(world.view().captures.map((capture) => capture.number).sort((a, b) => a - b)).toEqual([
+			12, 34
+		]);
+		world.destroy();
+	});
+
+	test('盤面の玉の持ち主から参加人数を数える（同じ色でも番号が違えば別の人）', async () => {
+		const world = await createBoardWorld(createBoardLayout(BOARD));
+		dropDesign(world, 400, 600, 0, 12);
+		dropDesign(world, 700, 600, 0, 34);
+		dropDesign(world, 900, 600, 1, 34);
+		expect(countParticipants(world.view().balls)).toBe(3);
+
+		// 同じ持ち主の玉が増えても 1 人。
+		dropDesign(world, 1000, 600, 0, 12);
+		expect(countParticipants(world.view().balls)).toBe(3);
+
+		expect(world.view().balls.map((ball) => ball.number)).toContain(12);
 		world.destroy();
 	});
 

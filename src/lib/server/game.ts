@@ -23,9 +23,10 @@ import {
 } from './ballStore';
 import {
 	addBalls,
-	identityFor,
+	assignIdentity,
 	loadPlayer,
 	playerView,
+	resetIdentities,
 	savePlayer,
 	spendBall,
 	STARTING_BALLS,
@@ -157,7 +158,8 @@ export function requestThrow(
 		return { ok: false, code: 'invalid', balls: player.balls };
 	}
 
-	const identity = identityFor(player.id);
+	// 色と番号は ID から決める 1 か所（番号の衝突はサーバーがずらす §6.3）。
+	const identity = assignIdentity(player.id);
 
 	// 同じ投球の再送（電話のリトライ）。玉は減らさず、今の玉数を返す。
 	if (getThrow(throwId, now)) {
@@ -201,7 +203,7 @@ export function requestThrow(
 /** 電話のポーリング（`/api/me`）。保留を玉数に足して返す。 */
 export function pollPlayer(jar: PlayerCookieJar, now = Date.now()): PlayerState {
 	const player = syncPlayer(jar, now);
-	return { ...playerView(player), recent: recentFor(player.id, now) };
+	return { ...playerView(player, assignIdentity(player.id)), recent: recentFor(player.id, now) };
 }
 
 /** 補充（`/api/reset`）。玉数が 0 のときだけ 10 球に戻す。 */
@@ -299,4 +301,5 @@ export async function acceptCaptureExclusive(
 export function resetGame(): void {
 	resetBallStore();
 	resetBalances();
+	resetIdentities();
 }

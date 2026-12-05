@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import {
 	addBalls,
+	assignIdentity,
+	baseIdentityFor,
 	COOKIE_MAX_AGE_SECONDS,
 	identityFor,
 	loadPlayer,
 	parsePlayerCookie,
 	PLAYER_COOKIE,
 	playerView,
+	resetIdentities,
 	savePlayer,
 	serializePlayerCookie,
 	spendBall,
@@ -18,6 +21,7 @@ let jar: ReturnType<typeof createTestJar>;
 
 beforeEach(() => {
 	jar = createTestJar();
+	resetIdentities();
 });
 
 describe('player Cookie（§9.2）', () => {
@@ -111,5 +115,44 @@ describe('色と番号（§6.1。導出は 1 か所）', () => {
 			number: identityFor(player.id).number,
 			balls: 7
 		});
+	});
+
+	test('色は 6 色を巡回する（0..5 に散らし、6 色を超えたら繰り返す）', () => {
+		const colors = new Set<number>();
+		for (let i = 0; i < 60; i++) {
+			const identity = identityFor(`player-${i}-0000-4000-8000-0000000000aa`);
+			colors.add(identity.color);
+			expect(identity.number).toBeGreaterThanOrEqual(1);
+			expect(identity.number).toBeLessThanOrEqual(99);
+		}
+		expect(colors.size).toBe(6);
+	});
+
+	test('番号が衝突したらサーバーが末尾を 1 つずらし、同じ ID は同じ番号のまま', () => {
+		// 末尾 2 桁 0c / 6f / d2 は 1 + (tail % 99) が同じ 13 になる（意図的に衝突させる）。
+		const ids = [
+			'10000000-0000-4000-8000-00000000000c',
+			'20000000-0000-4000-8000-00000000006f',
+			'30000000-0000-4000-8000-0000000000d2',
+			'40000000-0000-4000-8000-000000000011',
+			'50000000-0000-4000-8000-000000000022',
+			'60000000-0000-4000-8000-000000000033',
+			'70000000-0000-4000-8000-000000000044',
+			'80000000-0000-4000-8000-000000000055',
+			'90000000-0000-4000-8000-000000000066',
+			'a0000000-0000-4000-8000-000000000077'
+		];
+
+		// 前提: 基準の導出だけでは衝突する（ずらしが効いていることを確かめられる）。
+		expect(new Set(ids.map((id) => identityFor(id).number)).size).toBeLessThan(ids.length);
+
+		const assigned = ids.map((id) => assignIdentity(id));
+		expect(new Set(assigned.map((identity) => identity.number)).size).toBe(ids.length);
+		// 色は 6 色のまま（繰り返してよい）。番号で区別できる。
+		expect(assigned.every((identity) => identity.color >= 0 && identity.color < 6)).toBe(true);
+
+		// 同じ ID は何度呼んでも同じ色・番号（参加のたびに変わらない）。
+		expect(ids.map((id) => assignIdentity(id))).toEqual(assigned);
+		expect(assignIdentity(ids[0])).toEqual(baseIdentityFor(ids[0]));
 	});
 });

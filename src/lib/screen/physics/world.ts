@@ -61,6 +61,8 @@ export type CaptureEvent = {
 	/** 投球 ID（サーバーの投球と対応付ける。#15 で使う）。開発用の玉は null。 */
 	throwId: string | null;
 	owner: Owner;
+	/** 玉に描いてある番号（§6.2。実況の「1 あお #12」に使う）。 */
+	number: number;
 	pocketId: string;
 	payout: number;
 	/** 当たり穴で入ったか（実況の「当たり!」に使う）。 */
@@ -71,6 +73,8 @@ export type CaptureEvent = {
 export type CaptureView = {
 	ballId: number;
 	owner: Owner;
+	/** 玉に描いてある番号（§6.2）。 */
+	number: number;
 	/** 捕捉した位置（ワールド座標。描画側で設計座標へ直す）。 */
 	at: Vec2;
 	pocketId: string;
@@ -89,6 +93,8 @@ export type BallView = {
 	x: number;
 	y: number;
 	owner: Owner;
+	/** 玉に描く番号（§6.2。色だけに頼らない識別）。 */
+	number: number;
 	/** lift: リフトの上（カップに乗っている）。flight: 盤面の物理。 */
 	phase: 'lift' | 'flight';
 	/** 出てからの秒数（リングの光に使う）。 */
@@ -116,10 +122,18 @@ export type BoardView = {
 };
 
 export type BoardWorld = {
-	/** ワールド座標に玉を落とす（開発時のクリック操作用）。 */
-	spawn(x: number, y: number): BallState | null;
-	/** 投球をリフトに乗せる。power は 0..1。玉が上限なら null。 */
-	lift(power: number, owner?: Owner, throwId?: string | null): { id: number; owner: Owner } | null;
+	/** ワールド座標に玉を落とす（開発時のクリック操作用。持ち主と番号を指定できる）。 */
+	spawn(x: number, y: number, owner?: Owner, number?: number): BallState | null;
+	/**
+	 * 投球をリフトに乗せる。power は 0..1。玉が上限なら null。
+	 * `owner` は色の番号（0..5）、`number` は玉に描く番号（1..99）。
+	 */
+	lift(
+		power: number,
+		owner?: Owner,
+		throwId?: string | null,
+		number?: number
+	): { id: number; owner: Owner; number: number } | null;
 	step(dt: number): void;
 	cull(): void;
 	/** 捕捉イベントを取り出す（取り出したら消える）。実況と #15 の送信に使う。 */
@@ -137,6 +151,8 @@ type Entry = {
 	id: number;
 	body: RAPIER.RigidBody;
 	owner: Owner;
+	/** 玉に描く番号（§6.2）。 */
+	number: number;
 	phase: 'lift' | 'flight';
 	/** 投球 ID（サーバーの投球と対応付ける）。 */
 	throwId: string | null;
@@ -267,7 +283,8 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		y: number,
 		v: Vec2,
 		owner: Owner,
-		throwId: string | null = null
+		throwId: string | null = null,
+		number = 1
 	): Entry | null {
 		if (entries.size >= MAX_BALLS) return null;
 
@@ -297,6 +314,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 			id,
 			body,
 			owner,
+			number,
 			throwId,
 			phase: 'flight',
 			lift: null,
@@ -309,7 +327,12 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 	}
 
 	/** リフトに乗った玉を作る。キネマティックで、何とも衝突しない。 */
-	function addLiftBall(power: number, owner: Owner, throwId: string | null = null): Entry | null {
+	function addLiftBall(
+		power: number,
+		owner: Owner,
+		throwId: string | null = null,
+		number = 1
+	): Entry | null {
 		if (entries.size >= MAX_BALLS) return null;
 
 		// 前の玉との間隔（経路上で 140px）。前が近ければレーン底で待たせる。
@@ -335,6 +358,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 			id,
 			body,
 			owner,
+			number,
 			throwId,
 			phase: 'lift',
 			lift: {
@@ -376,14 +400,23 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 	function lift(
 		power: number,
 		owner: Owner = 0,
-		throwId: string | null = null
-	): { id: number; owner: Owner } | null {
-		const entry = addLiftBall(power, owner, throwId);
-		return entry ? { id: entry.id, owner: entry.owner } : null;
+		throwId: string | null = null,
+		number = 1
+	): { id: number; owner: Owner; number: number } | null {
+		const entry = addLiftBall(power, owner, throwId, number);
+		return entry ? { id: entry.id, owner: entry.owner, number: entry.number } : null;
 	}
 
-	function spawn(x: number, y: number): BallState | null {
-		const entry = addDynamicBall(x, y, { x: (Math.random() - 0.5) * SPAWN_SPREAD, y: 0 }, nextId % 6);
+	/** 開発用: 盤面に玉を落とす。`owner` と `number` を省略すると玉ごとに変える。 */
+	function spawn(x: number, y: number, owner?: Owner, number?: number): BallState | null {
+		const entry = addDynamicBall(
+			x,
+			y,
+			{ x: (Math.random() - 0.5) * SPAWN_SPREAD, y: 0 },
+			owner ?? nextId % 6,
+			null,
+			number ?? (nextId % 99) + 1
+		);
 		return entry ? { id: entry.id, x, y } : null;
 	}
 
@@ -420,6 +453,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 			capturedBalls.push({
 				ballId: entry.id,
 				owner: entry.owner,
+				number: entry.number,
 				at: toWorld({ x: pocket.x, y: pocket.y }),
 				pocketId: pocket.id,
 				payout,
@@ -429,6 +463,7 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 				ballId: entry.id,
 				throwId: entry.throwId,
 				owner: entry.owner,
+				number: entry.number,
 				pocketId: pocket.id,
 				payout,
 				hot: isHot
@@ -444,6 +479,14 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		);
 	}
 
+	/** 軌跡を TRAIL_STEP 間隔で残す（古いものから捨てる）。 */
+	function pushTrail(entry: Entry, at: Vec2) {
+		const last = entry.trail[entry.trail.length - 1];
+		if (last && Math.hypot(last.x - at.x, last.y - at.y) < TRAIL_STEP) return;
+		entry.trail.push({ ...at });
+		if (entry.trail.length > TRAIL_MAX) entry.trail.shift();
+	}
+
 	function step(dt: number) {
 		const frame = Math.min(Math.max(dt, 0), MAX_FRAME_DT);
 		elapsed += frame;
@@ -451,19 +494,21 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 		// リフトはフレームの実時間で動かす（キネマティックなので固定刻みに縛られない）。
 		for (const entry of entries.values()) {
 			entry.age += frame;
-			if (entry.phase === 'flight') entry.flightAge += frame;
+
+			// 飛んでいる玉も色付きのトレイルを残す（§6.2）。放出の瞬間に空にしている。
+			if (entry.phase === 'flight') {
+				entry.flightAge += frame;
+				const flying = entry.body.translation();
+				pushTrail(entry, { x: flying.x, y: flying.y });
+				continue;
+			}
 			if (!entry.lift) continue;
 
 			const released = advanceLift(entry.lift, frame, path);
 			const pose = path.at(entry.lift.distance);
 			const at = toWorld(pose.point);
 			entry.body.setNextKinematicTranslation({ x: at.x, y: at.y, z: 0 });
-
-			const last = entry.trail[entry.trail.length - 1];
-			if (!last || Math.hypot(last.x - at.x, last.y - at.y) >= TRAIL_STEP) {
-				entry.trail.push({ ...at });
-				if (entry.trail.length > TRAIL_MAX) entry.trail.shift();
-			}
+			pushTrail(entry, at);
 
 			if (released) releaseLift(entry);
 		}
@@ -557,9 +602,10 @@ export async function createBoardWorld(layout: BoardLayout): Promise<BoardWorld>
 				x,
 				y,
 				owner: entry.owner,
+				number: entry.number,
 				phase: entry.phase,
 				age: entry.age,
-				trail: entry.phase === 'lift' ? entry.trail.map((point) => ({ ...point })) : [],
+				trail: entry.trail.map((point) => ({ ...point })),
 				flightAge: entry.flightAge
 			});
 		}
