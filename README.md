@@ -4,14 +4,14 @@
 
 初期版は、スマホで玉を発射し、スクリーン上の盤面で転がるところまで。保存する情報は端末識別IDと玉IDの対応だけ。
 
-ゲームのコアルール（穴埋め、いいね！、手持ち、終了条件）は [game-rules.md](docs/game-rules.md) を正本とする。盤面・得点・発射・実装計画は [game-design.md](docs/game-design.md)。この文書の「初期版」は、その設計に入る前の実装状態を指す。
+ゲームのコアルール（穴埋め、いいね！、手持ち、終了条件）は [game-rules.md](docs/game-rules.md) を正本とする。盤面・発射・実装計画は [game-design.md](docs/game-design.md)。この文書の「初期版」は、その設計に入る前の実装状態を指す。
 
 ## 読む順
 
 | ファイル | 内容 |
 | --- | --- |
 | [game-rules.md](docs/game-rules.md) | 協力型コリントゲームのルール、全埋めといいね！、手持ち、終了条件、調整するパラメータ |
-| [game-design.md](docs/game-design.md) | 遊びの背景、盤面、発射、玉の経済、複数人、実装計画、pre-mortem |
+| [game-design.md](docs/game-design.md) | 遊びの背景、盤面、発射、複数人、実装計画、pre-mortem |
 | [architecture.md](docs/architecture.md) | スマホ・サーバー・スクリーンの役割、物理と描画、実装の構成 |
 | [realtime.md](docs/realtime.md) | 発射APIとSSE、画面での生成確認、切断・再送時の扱い、配信の実測 |
 | [data.md](docs/data.md) | 匿名の端末識別と、初期版で保存するデータの範囲 |
