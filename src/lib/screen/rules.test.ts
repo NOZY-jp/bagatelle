@@ -51,8 +51,8 @@ describe('ステージ定義', () => {
 		}
 	});
 
-	test('ステージは 6 面（既存 5 面＋千鳥十穴の釘盤）', () => {
-		expect(STAGES).toHaveLength(6);
+	test('ステージは 7 面（既存 6 面＋振り子の盤）', () => {
+		expect(STAGES).toHaveLength(7);
 		expect(DEFAULT_STAGE_ID).toBe('funnel-nails');
 		expect(STAGES[0].id).toBe('funnel-nails');
 	});
@@ -198,6 +198,27 @@ describe('ステージ定義', () => {
 					`${stage.id}: 穴 ${hole.id} が発射位置に掛かる`
 				).toBeGreaterThan(hole.radius + BALL_RADIUS);
 			}
+		}
+	});
+
+	test('振り子の盤はリング・鹿威し・ガイドを持ち、リングは盤の内側に収まる', () => {
+		const stage = stageById('pendulum-bounce')!;
+		expect(stage.hangingRings).toHaveLength(2);
+		expect(stage.shishi).toHaveLength(2);
+		expect(stage.bumpers).toEqual([]);
+		expect(stage.guides.length).toBeGreaterThan(0);
+		// 2 基のリングは糸の長さが違い、それぞれ盤の内側にぶら下がる。
+		const [first, second] = stage.hangingRings!;
+		expect(first.stringLength).not.toBe(second.stringLength);
+		for (const ring of stage.hangingRings!) {
+			const rest = hangingRingLayout(ring).restCenter;
+			expect(Math.abs(rest.x)).toBeLessThan(stage.board.innerHalfX);
+			expect(rest.z).toBeLessThan(stage.board.frontZ);
+		}
+		// 鹿威しのストッパー釘は羽根のすぐ外にある。
+		for (const part of stage.shishi!) {
+			const stoppers = stage.nails.filter((nail) => nail.id?.startsWith(`${part.id}-stop`));
+			expect(stoppers).toHaveLength(2);
 		}
 	});
 

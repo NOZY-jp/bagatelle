@@ -15,6 +15,7 @@ import { DIAMOND_FOREST } from './diamond-forest';
 import { DOUBLE_FUNNEL_STAR } from './double-funnel-star';
 import { FUNNEL_NAILS } from './funnel-nails';
 import { WAVE_PINS } from './wave-pins';
+import { PENDULUM_BOUNCE } from './pendulum-bounce';
 import { STAGGERED_HOLES } from './staggered-holes';
 import type { StageDefinition } from './types';
 
@@ -24,7 +25,8 @@ export const STAGES: readonly StageDefinition[] = [
 	WAVE_PINS,
 	DOUBLE_FUNNEL_STAR,
 	CASCADE_FOREST,
-	STAGGERED_HOLES
+	STAGGERED_HOLES,
+	PENDULUM_BOUNCE
 ];
 
 export const DEFAULT_STAGE_ID = FUNNEL_NAILS.id;
