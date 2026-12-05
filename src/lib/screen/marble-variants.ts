@@ -44,11 +44,11 @@ export const SEVEN_COLORS = MARBLE_COLORS.filter((color) => color.id !== 'aqua')
 
 /** マットな白に乗せる外模様の色（5 色）。 */
 export const OUTER_PATTERNS: readonly { id: string; name: string; color: string }[] = [
-	{ id: 'red', name: '赤', color: '#c0392b' },
-	{ id: 'navy', name: '紺', color: '#2b3f6b' },
-	{ id: 'brown', name: '茶', color: '#6b4a2f' },
-	{ id: 'forest', name: '深緑', color: '#2f5b46' },
-	{ id: 'black', name: '黒', color: '#22201e' }
+	{ id: 'red', name: '赤', color: '#ef4433' },
+	{ id: 'navy', name: '紺', color: '#2f66d8' },
+	{ id: 'brown', name: '茶', color: '#c07a35' },
+	{ id: 'forest', name: '深緑', color: '#2f9e63' },
+	{ id: 'black', name: '黒', color: '#3b3630' }
 ];
 
 export type MarbleVariant = {

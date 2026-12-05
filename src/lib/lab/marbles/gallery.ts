@@ -304,16 +304,16 @@ function patternTexture(color: string): THREE.CanvasTexture {
 			ctx.fillRect(0, 0, size, size);
 			ctx.strokeStyle = color;
 			ctx.lineCap = 'round';
-			ctx.lineWidth = 14;
-			for (let i = -size; i < size * 2; i += 46) {
+			ctx.lineWidth = 22;
+			for (let i = -size; i < size * 2; i += 50) {
 				ctx.beginPath();
 				ctx.moveTo(i, -10);
 				ctx.bezierCurveTo(i + 60, size * 0.35, i - 40, size * 0.7, i + 20, size + 10);
 				ctx.stroke();
 			}
-			ctx.globalAlpha = 0.55;
-			ctx.lineWidth = 6;
-			for (let i = -size; i < size * 2; i += 46) {
+			ctx.globalAlpha = 0.75;
+			ctx.lineWidth = 8;
+			for (let i = -size; i < size * 2; i += 50) {
 				ctx.beginPath();
 				ctx.moveTo(i + 23, -10);
 				ctx.bezierCurveTo(i + 83, size * 0.35, i - 17, size * 0.7, i + 43, size + 10);
