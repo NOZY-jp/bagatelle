@@ -61,21 +61,37 @@ try {
 				type === 'touchEnd' || type === 'touchCancel' ? [] : [{ x, y }]
 		});
 	}
-	async function draw() {
+	async function draw(to = 800) {
 		await touch('touchStart');
-		for (let y = 690; y <= 800; y += 10) await touch('touchMove', 300, y);
+		for (let y = 690; y <= to; y += 10) await touch('touchMove', 300, y);
 	}
-	await draw();
+	await draw(730);
 	await wait('[data-loaded="true"]');
+	assert.ok(Number((await state()).pull) < 65, 'loads with about half of the stroke');
+	await page.screenshot({ path: `${shots}/02-shallow-load.png` });
+	await touch('touchMove', 300, 800);
 	assert.equal((await state()).remaining, '7');
 	assert.equal((await state()).sent, '0');
 	await page.screenshot({ path: `${shots}/02-drawn.png` });
 	await page.waitForTimeout(350);
 	assert.equal((await state()).remaining, '7');
-	await touch('touchEnd');
+	// Push sharply upward and keep the native touch active through viewport exit.
+	await touch('touchMove', 300, 680);
+	await page.waitForTimeout(250);
+	console.log('held flick', await state());
+	await page.screenshot({ path: `${shots}/03-flick.png` });
 	await wait('[data-sent="1"]');
+	assert.equal((await state()).phase, 'drawing');
+	assert.equal((await state()).loaded, 'false');
+	assert.equal((await state()).remaining, '7');
+	await page.screenshot({ path: `${shots}/03-fired-touch-held.png` });
+	// Reopening the mouth during this same touch cannot load a second marble.
+	await touch('touchMove', 300, 800);
+	await page.waitForTimeout(900);
+	assert.equal((await state()).remaining, '7');
+	assert.equal((await state()).loaded, 'false');
+	await touch('touchEnd');
 	await wait('[data-phase="ready"]');
-	await page.screenshot({ path: `${shots}/03-fired.png` });
 	await screen.waitForFunction(() => window.phoneThrows.length === 1);
 	const received = await screen.evaluate(() => window.phoneThrows[0]);
 	assert.ok(received.power > 0.85 && received.power <= 1);
@@ -92,9 +108,16 @@ try {
 	await wait('[data-phase="ready"]');
 	assert.equal((await state()).sent, '1');
 	assert.equal((await state()).remaining, '6');
-	// A tiny movement returns the retained ball without firing.
+	// A light flick hops in the lane and returns while the finger stays down.
 	await touch('touchStart');
 	await touch('touchMove', 300, 685);
+	await page.waitForTimeout(400);
+	await touch('touchMove', 300, 680);
+	await page.waitForTimeout(1600);
+	assert.equal((await state()).sent, '1');
+	assert.equal((await state()).loaded, 'true');
+	assert.equal((await state()).phase, 'drawing');
+	await page.screenshot({ path: `${shots}/03-light-flick-returned.png` });
 	await touch('touchEnd');
 	await wait('[data-phase="ready"]');
 	assert.equal((await state()).sent, '1');

@@ -30,7 +30,7 @@
   } catch { sendError = true; }
   finally { sending = false; }
  }
- let hint = $derived(phase === 'loading' ? 'ころがしています…' : phase === 'flying' ? '盤面へ' : phase === 'returning' ? '…' : phase === 'drawing' ? (loaded ? '指を離すと発射' : '奥まで引いて、玉をひとつ') : loaded ? '棒を引いて、離す' : remaining ? '木の棒を下へ引いて、玉をセット' : 'ストックが空になりました');
+ let hint = $derived(phase === 'loading' ? 'ころがしています…' : phase === 'flying' ? '盤面へ' : phase === 'returning' ? '…' : phase === 'drawing' ? (loaded ? '押し上げるか、引いて離す' : '棒を下へ引いて、玉をひとつ') : loaded ? '押し上げるか、引いて離す' : remaining ? '木の棒を下へ引いて、玉をセット' : 'ストックが空になりました');
  onMount(() => {
   let disposed = false;
   void import('../../lib/phone/runtime').then(({ createPhoneRuntime }) => {
@@ -52,7 +52,7 @@
 </svelte:head>
 
 <main class="phone" bind:this={host} data-ready={ready} data-phase={phase} data-loaded={loaded} data-pull={pull} data-remaining={remaining} data-sent={sent}>
- <canvas bind:this={canvas} tabindex="0" aria-label="木製の発射台。右の四角い棒を下に引いて離すと発射します。キーボードではスペースキーを押して離します。"></canvas>
+ <canvas bind:this={canvas} tabindex="0" aria-label="木製の発射台。右の四角い棒を下へ引くと玉が入り、素早く押し上げるか、さらに引いて離すと発射します。キーボードではスペースキーを押して離します。"></canvas>
  <header>
   <div><h1>手もとの発射台</h1><p aria-live="polite">ストック {remaining} <span>・</span> 盤面へ {sent}</p></div>
   <button class="sound" onclick={() => { muted = !muted; runtime?.setMuted(muted); }} aria-label={muted ? '音をオンにする' : '音をオフにする'} aria-pressed={!muted}>{muted ? '音 OFF' : '音 ON'}</button>

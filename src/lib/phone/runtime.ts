@@ -400,7 +400,7 @@ export function createPhoneRuntime(options: {
 		}
 		session.stock.forEach((b) => show(b.id, b.x, b.z));
 		if (session.feed) show(session.feed.id, session.feed.x, session.feed.z);
-		if (session.ball) show(session.ball.id, PHONE.laneX, session.ball.z);
+		if (session.ball) show(session.ball.id, session.ball.x, session.ball.z);
 		const state = {
 			phase: session.phase,
 			remaining: session.stock.length,

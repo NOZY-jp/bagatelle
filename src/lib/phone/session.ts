@@ -10,6 +10,10 @@ export const PHONE = {
 	rodLength: 2.9,
 	exit: -1.4,
 	stock: 8,
+	gravity: 18,
+	loadPull: 0.78,
+	handSpeed: 60,
+	handAcceleration: 800,
 	pinZ: 9.45,
 	pinLeft: 4.08,
 	pinRight: 5.36
@@ -21,28 +25,30 @@ export type StockBall = {
 	vx: number;
 	vz: number;
 };
-export type PhonePhase =
-	'ready' | 'drawing' | 'loading' | 'returning' | 'flying';
+export type PhonePhase = 'ready' | 'drawing' | 'loading' | 'returning' | 'flying';
 export class PhoneSession {
 	exitZ: number = PHONE.exit;
 	phase: PhonePhase = 'ready';
 	pull = 0;
 	velocity = 0;
-	ball: { id: number; z: number; velocity: number } | null = null;
-	stock: StockBall[] = [];
-	feed: {
+	ball: {
 		id: number;
 		x: number;
+		vx: number;
 		z: number;
-		fromX: number;
-		fromZ: number;
-		t: number;
+		velocity: number;
 	} | null = null;
+	stock: StockBall[] = [];
+	feed: StockBall | null = null;
 	counts = { loads: 0, shots: 0, exits: 0 };
 	private released = false;
 	private cancelled = false;
 	private accumulator = 0;
 	private shotPower = 0;
+	private targetPull = 0;
+	private loadedThisGesture = false;
+	private launched = false;
+	private softReturn = false;
 	private nextId = 0;
 	onExit: (power: number) => void = () => {};
 	onHit: (kind: 'wood' | 'nail', speed: number) => void = () => {};
@@ -65,19 +71,21 @@ export class PhoneSession {
 		this.phase = 'drawing';
 		this.released = false;
 		this.cancelled = false;
+		this.targetPull = this.pull;
+		this.loadedThisGesture = !!this.ball;
+		this.shotPower = 0;
 		return true;
 	}
 	draw(value: number) {
 		if (this.phase !== 'drawing' && this.phase !== 'loading') return;
-		this.pull = Math.max(
-			this.feed ? PHONE.pull * 0.88 : 0,
-			Math.min(PHONE.pull, value)
-		);
-		if (this.ball) this.ball.z = PHONE.face + this.pull - PHONE.radius;
+		this.targetPull = Math.max(0, Math.min(PHONE.pull, value));
+	}
+	private load() {
 		if (
 			!this.ball &&
 			!this.feed &&
-			this.pull > PHONE.pull * 0.88 &&
+			!this.loadedThisGesture &&
+			this.pull >= PHONE.loadPull &&
 			this.stock.length
 		) {
 			// The withdrawn square rod exposes a single-ball mouth. Close it as soon as one enters.
@@ -86,13 +94,13 @@ export class PhoneSession {
 				distance(a) < distance(b) ? a : b
 			);
 			this.stock = this.stock.filter((b) => b !== selected);
+			this.loadedThisGesture = true;
 			this.feed = {
 				id: selected.id,
 				x: selected.x,
 				z: selected.z,
-				fromX: selected.x,
-				fromZ: selected.z,
-				t: 0
+				vx: selected.vx,
+				vz: selected.vz
 			};
 			this.phase = 'loading';
 		}
@@ -101,13 +109,14 @@ export class PhoneSession {
 		if (this.phase !== 'drawing' && this.phase !== 'loading') return;
 		this.released = true;
 		this.cancelled = cancel;
-		if (!this.feed) this.release();
+		// A quick draw/release still completes the requested loading stroke.
+		if (!this.feed && Math.abs(this.pull - this.targetPull) < 0.001)
+			this.release();
 	}
 	private release() {
 		this.phase = 'returning';
-		this.velocity = 0;
-		this.shotPower =
-			!this.cancelled && this.pull >= 0.18 ? this.pull / PHONE.pull : 0;
+		this.targetPull = 0;
+		this.softReturn = this.cancelled || this.pull < 0.18;
 	}
 	step(dt: number) {
 		this.accumulator += Math.min(Math.max(dt, 0), 0.1);
@@ -121,7 +130,7 @@ export class PhoneSession {
 		// A flat diagonal retaining board and pair contacts settle the loose stock.
 		for (const b of this.stock) {
 			b.vx += 1.8 * dt;
-			b.vz += 8 * dt;
+			b.vz += PHONE.gravity * dt;
 			b.x += b.vx * dt;
 			b.z += b.vz * dt;
 			if (b.x < 0.57 + r) {
@@ -139,11 +148,12 @@ export class PhoneSession {
 				b.vx *= 0.997;
 			}
 		}
+		const loose = this.feed ? [...this.stock, this.feed] : this.stock;
 		for (let pass = 0; pass < 3; pass++)
-			for (let i = 0; i < this.stock.length; i++)
-				for (let j = i + 1; j < this.stock.length; j++) {
-					const a = this.stock[i],
-						b = this.stock[j];
+			for (let i = 0; i < loose.length; i++)
+				for (let j = i + 1; j < loose.length; j++) {
+					const a = loose[i],
+						b = loose[j];
 					const dx = b.x - a.x,
 						dz = b.z - a.z,
 						d = Math.hypot(dx, dz);
@@ -163,61 +173,102 @@ export class PhoneSession {
 						}
 					}
 				}
+		// The hand drives a finite-speed rod, never the marble. Acceleration and
+		// braking are resolved at the same 240 Hz as its unilateral contact.
+		const previousPull = this.pull;
+		if (this.phase === 'drawing' || this.phase === 'loading') {
+			const target = Math.max(this.feed ? PHONE.loadPull : 0, this.targetPull);
+			const delta = target - this.pull;
+			const acceleration = PHONE.handAcceleration;
+			const desired = Math.sign(delta) * Math.min(
+				PHONE.handSpeed, Math.sqrt(2 * acceleration * Math.abs(delta))
+			);
+			this.velocity += Math.max(
+				-acceleration * dt, Math.min(acceleration * dt, desired - this.velocity)
+			);
+			const next = this.pull + this.velocity * dt;
+			this.pull = delta * (target - next) <= 0
+				? target : Math.max(0, Math.min(PHONE.pull, next));
+			this.load();
+			if (
+				this.released && !this.feed && Math.abs(this.pull - target) < 0.001 &&
+				(this.loadedThisGesture || !this.stock.length || target < PHONE.loadPull)
+			) this.release();
+		} else if (this.phase === 'returning') {
+			this.velocity += (
+				-(180 * this.pull + 40) - (this.softReturn ? 28 : 1.8) * this.velocity
+			) * dt;
+			// Cancellation engages a brake; the marble still receives only contact impulses.
+			if (this.softReturn) this.velocity = Math.max(-1.8, this.velocity);
+			this.pull = Math.max(0, this.pull + this.velocity * dt);
+		}
+		// Use the actual swept face displacement, including a truncated stop step.
+		const faceVelocity = (this.pull - previousPull) / dt;
 		if (this.feed) {
 			const f = this.feed;
-			f.t = Math.min(1, f.t + dt / 0.32);
-			// Clear the end of the sloping board before rolling down onto the face.
-			const mouthZ = 7.65 + 0.25 * (PHONE.laneX - 0.6) - r * 1.031;
-			const along = Math.min(1, f.t / 0.65);
-			const across = along * along * (3 - 2 * along);
-			const down = Math.max(0, (f.t - 0.65) / 0.35);
-			const settle = down * down * (3 - 2 * down);
-			f.x = f.fromX + (PHONE.laneX - f.fromX) * across;
-			f.z =
-				f.fromZ +
-				(mouthZ - f.fromZ) * across +
-				(PHONE.face + this.pull - r - mouthZ) * settle;
-			if (f.t === 1) {
-				this.ball = { id: f.id, z: f.z, velocity: 0 };
+			f.vz += PHONE.gravity * dt;
+			f.x += f.vx * dt;
+			f.z += f.vz * dt;
+			// Roll on the same diagonal as the loose stock, then fall past its end.
+			const floor = 7.65 + 0.25 * (f.x - 0.6) - r * 1.031;
+			if (f.x < 4.28 && f.z > floor) {
+				f.z = floor;
+				const tangent = (f.vx + 0.25 * f.vz) / 1.0625;
+				f.vx = tangent * 0.999;
+				f.vz = f.vx * 0.25;
+			}
+			if (f.x >= 4.28) {
+				this.ball = { id: f.id, x: f.x, vx: f.vx, z: f.z, velocity: f.vz };
 				this.feed = null;
 				this.counts.loads++;
-				this.onHit('nail', 0.7);
-				this.phase = 'drawing';
 				if (this.released) this.release();
+				else this.phase = 'drawing';
 			}
 		}
-		if (this.phase === 'returning') {
-			// Elastic force grows with extension. Heavy damping only applies to a cancelled draw.
-			this.velocity +=
-				(-(110 * this.pull + 26) -
-					(this.shotPower ? 1.8 : 28) * this.velocity) *
-				dt;
-			this.pull = Math.max(0, this.pull + this.velocity * dt);
-			// The marble rides the accelerating face until the rod reaches its stop.
-			if (this.ball) this.ball.z = PHONE.face + this.pull - r;
-			if (this.pull === 0) {
-				if (this.ball && this.shotPower) {
-					this.ball.velocity = this.velocity;
-					this.counts.shots++;
-				}
-				this.onHit('wood', Math.abs(this.velocity) * 0.14);
-				this.velocity = 0;
-				this.phase = this.ball && this.shotPower ? 'flying' : 'ready';
-			}
+		if (this.phase === 'returning' && this.pull === 0) {
+			this.onHit('wood', Math.abs(this.velocity) * 0.14);
+			this.velocity = 0;
+			this.phase = this.ball ? 'flying' : 'ready';
 		}
-		if (this.ball && this.ball.velocity !== 0) {
-			this.ball.velocity += 2.6 * dt;
+		if (this.ball) {
+			this.ball.x += this.ball.vx * dt;
+			const left = this.ball.z > 8.05 ? 4.28 : 4.28 + r;
+			const right = 5.44 - r;
+			if (this.ball.x > right || this.ball.x < left) {
+				this.ball.x = Math.max(left, Math.min(right, this.ball.x));
+				this.onHit('wood', Math.abs(this.ball.vx));
+				this.ball.vx *= -0.22;
+			}
+			this.ball.vx *= Math.exp(-2 * dt);
+			this.ball.velocity += PHONE.gravity * dt;
 			this.ball.z += this.ball.velocity * dt;
 			if (this.ball.z < this.exitZ) {
 				const power = this.shotPower;
 				this.ball = null;
-				this.phase = 'ready';
+				this.launched = false;
+				if (this.phase === 'flying') this.phase = 'ready';
 				this.counts.exits++;
 				this.onExit(power);
 			} else if (this.ball.z >= PHONE.face + this.pull - r) {
 				this.ball.z = PHONE.face + this.pull - r;
-				this.ball.velocity = 0;
-				if (this.phase === 'flying') this.phase = 'ready';
+				const impact = faceVelocity - this.ball.velocity;
+				// A small restitution makes a falling marble tap the wood and settle.
+				this.ball.velocity = impact < -0.4 && faceVelocity === 0
+					? faceVelocity + impact * 0.16
+					: Math.min(this.ball.velocity, faceVelocity);
+				if (impact < -0.5) this.onHit('wood', -impact * 0.14);
+				if (this.ball.velocity < -2 && !this.launched) {
+					this.launched = true;
+					this.counts.shots++;
+				}
+				if (this.ball.velocity < 0)
+					this.shotPower = Math.max(
+						this.shotPower, Math.min(1, Math.abs(this.ball.velocity) / 22)
+					);
+				if (Math.abs(this.ball.velocity) < 0.05 && faceVelocity === 0) {
+					this.launched = false;
+					if (this.phase === 'flying') this.phase = 'ready';
+				}
 			}
 		}
 	}
