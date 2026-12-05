@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { createRibbonGeometry } from '../marble/marble';
 import { MARBLE_RADIUS } from './layout';
-import { MARBLE_VARIANTS } from '../../screen/marble-variants';
+import { MARBLE_VARIANTS, type MarbleKind } from '../../screen/marble-variants';
 
 /**
  * The marble of the corinth board: clear glass around a vivid ribbon.
@@ -45,11 +45,15 @@ import { MARBLE_VARIANTS } from '../../screen/marble-variants';
  */
 
 export interface MarbleSkin {
+	/** 質感の種類（Issue #42 の 6 カテゴリ）。 */
+	kind: MarbleKind;
 	ribbonA: string;
 	ribbonB: string;
 	/** The tint the glass thickens toward — kept very faint. */
 	attenuation: string;
 	seed: number;
+	/** マットな白に乗せる外模様の色（`patterned` のみ）。 */
+	patternColor?: string;
 }
 
 /**
@@ -57,21 +61,115 @@ export interface MarbleSkin {
  * cycles through every combination once before repeating.
  */
 export const MARBLE_SKINS: MarbleSkin[] = MARBLE_VARIANTS.map((variant) => ({
+	kind: variant.kind,
 	ribbonA: variant.ribbonA,
 	ribbonB: variant.ribbonB,
-	attenuation: variant.attenuation,
-	seed: variant.seed
+	attenuation: variant.body,
+	seed: variant.seed,
+	patternColor: variant.patternColor
 }));
 
 export interface ClearMarble {
 	group: THREE.Group;
 	glass: THREE.Mesh;
-	ribbon: THREE.Mesh;
+	/** マット系は中模様を持たない。 */
+	ribbon: THREE.Mesh | undefined;
 }
 
 const WHITE = new THREE.Color(0xffffff);
 
+/** 外模様のテクスチャ（色ごとに 1 枚だけ作って共有する）。 */
+const patternTextures = new Map<string, THREE.CanvasTexture>();
+
+function patternTexture(color: string): THREE.CanvasTexture {
+	let texture = patternTextures.get(color);
+	if (!texture) {
+		const size = 256;
+		const canvas = document.createElement('canvas');
+		canvas.width = size;
+		canvas.height = size;
+		const ctx = canvas.getContext('2d');
+		if (ctx) {
+			ctx.fillStyle = '#efe9dd';
+			ctx.fillRect(0, 0, size, size);
+			ctx.strokeStyle = color;
+			ctx.lineWidth = 14;
+			ctx.lineCap = 'round';
+			// 太い帯と細い帯を交互に巻く（ボールに巻いた紐のような外模様）。
+			for (let i = -size; i < size * 2; i += 46) {
+				ctx.beginPath();
+				ctx.moveTo(i, -10);
+				ctx.bezierCurveTo(i + 60, size * 0.35, i - 40, size * 0.7, i + 20, size + 10);
+				ctx.stroke();
+			}
+			ctx.globalAlpha = 0.55;
+			ctx.lineWidth = 6;
+			for (let i = -size; i < size * 2; i += 46) {
+				ctx.beginPath();
+				ctx.moveTo(i + 23, -10);
+				ctx.bezierCurveTo(i + 83, size * 0.35, i - 17, size * 0.7, i + 43, size + 10);
+				ctx.stroke();
+			}
+			ctx.globalAlpha = 1;
+		}
+		texture = new THREE.CanvasTexture(canvas);
+		texture.colorSpace = THREE.SRGBColorSpace;
+		texture.wrapS = THREE.RepeatWrapping;
+		patternTextures.set(color, texture);
+	}
+	return texture;
+}
+
 function createClearGlass(skin: MarbleSkin): THREE.MeshPhysicalMaterial {
+	if (skin.kind === 'matte' || skin.kind === 'matte-white' || skin.kind === 'patterned') {
+		return createMatte(skin);
+	}
+	if (skin.kind === 'dark') {
+		return createDark(skin);
+	}
+	return createTransparent(skin);
+}
+
+/** マット（陶器・すりガラス）の質感。外模様つきはテクスチャを貼る。 */
+function createMatte(skin: MarbleSkin): THREE.MeshPhysicalMaterial {
+	const material = new THREE.MeshPhysicalMaterial({
+		color: new THREE.Color(skin.attenuation),
+		roughness: 0.62,
+		metalness: 0,
+		// 陶器の柔らかい照り。sheen は 1 枚ぶんのコストで、輪郭がぼんやり光る。
+		sheen: 0.7,
+		sheenRoughness: 0.55,
+		sheenColor: new THREE.Color(skin.attenuation).lerp(WHITE, 0.55),
+		clearcoat: 0.12,
+		clearcoatRoughness: 0.7,
+		envMapIntensity: 0.55
+	});
+	if (skin.kind === 'patterned' && skin.patternColor) {
+		material.map = patternTexture(skin.patternColor);
+		material.roughness = 0.68;
+		material.sheen = 0.45;
+	}
+	return material;
+}
+
+/** 暗いガラス（黒曜石のような深い艶）。 */
+function createDark(skin: MarbleSkin): THREE.MeshPhysicalMaterial {
+	const deep = new THREE.Color(skin.attenuation).multiplyScalar(0.18);
+	return new THREE.MeshPhysicalMaterial({
+		color: deep,
+		roughness: 0.06,
+		metalness: 0.25,
+		clearcoat: 1,
+		clearcoatRoughness: 0.04,
+		envMapIntensity: 2.0,
+		// ほんのり内部の色が残るように、ごく薄い発光を足す（重くならない 1 項）。
+		emissive: new THREE.Color(skin.attenuation).multiplyScalar(0.08),
+		emissiveIntensity: 1
+	});
+}
+
+/** クリアガラス（中と外が同じ色・無色透明＋中模様の両方）。 */
+function createTransparent(skin: MarbleSkin): THREE.MeshPhysicalMaterial {
 	const material = new THREE.MeshPhysicalMaterial({
 		color: 0xffffff,
 		metalness: 0,
@@ -219,22 +317,26 @@ export class MarbleKit {
 		// cat's-eye is a ribbon that shows its face two or three times round the
 		// sphere; one copy only ever covers the middle third of the silhouette at
 		// this size, which is what read as 「無色透明の泡に小さな色」.
-		const ribbonGeometry = this.ribbonFor(skin);
+		// マット系は中の模様を持たない（外から見えない）。
+		const hasRibbon = spec.kind === 'clear' || spec.kind === 'clear-inner' || spec.kind === 'dark';
+		const ribbonGeometry = hasRibbon ? this.ribbonFor(skin) : undefined;
 		const baseRotation = new THREE.Euler(
 			Math.sin(spec.seed) * 1.1 + 0.5,
 			spec.seed * 0.9,
 			Math.cos(spec.seed * 1.7) * 1.0
 		);
-		const lobes = 3;
-		for (let i = 0; i < lobes; i++) {
-			const ribbon = new THREE.Mesh(ribbonGeometry, this.ribbonMaterial);
-			ribbon.rotation.copy(baseRotation);
-			if (i > 0) {
-				ribbon.rotation.y += (Math.PI * 2 * i) / lobes;
-				ribbon.rotation.z += (Math.PI * i) / lobes;
+		if (ribbonGeometry) {
+			const lobes = 3;
+			for (let i = 0; i < lobes; i++) {
+				const ribbon = new THREE.Mesh(ribbonGeometry, this.ribbonMaterial);
+				ribbon.rotation.copy(baseRotation);
+				if (i > 0) {
+					ribbon.rotation.y += (Math.PI * 2 * i) / lobes;
+					ribbon.rotation.z += (Math.PI * i) / lobes;
+				}
+				group.add(ribbon);
+				if (i === 0) out.ribbon = ribbon;
 			}
-			group.add(ribbon);
-			if (i === 0) out.ribbon = ribbon;
 		}
 
 		// A few air bubbles. They are opaque, so the glass really refracts them —

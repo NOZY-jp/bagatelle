@@ -1,7 +1,13 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import type { MarbleGallery } from '../../../lib/lab/marbles/gallery';
-	import { MARBLE_VARIANTS, marbleVariantName } from '../../../lib/screen/marble-variants';
+	import {
+		MARBLE_CATEGORIES,
+		MARBLE_VARIANTS,
+		marbleVariantName
+	} from '../../../lib/screen/marble-variants';
+
+	const byKind = (kind: string) => MARBLE_VARIANTS.filter((variant) => variant.kind === kind);
 
 	let host: HTMLDivElement | undefined = $state();
 	let gallery: MarbleGallery | undefined;
@@ -43,20 +49,22 @@
 
 <div class="page">
 	<header>
-		<p class="eyebrow">LAB — MARBLES 7</p>
-		<h1>ビー玉 7 色</h1>
+		<p class="eyebrow">LAB — MARBLES 36</p>
+		<h1>ビー玉 36 種類</h1>
 		<p class="lede">
-			`/lab/tray` と同じビー玉の 7 色です。中のリボンも地の色と同じ色味で、水色も入っています。玉はドラッグでそのまま動かせます（R で元の並び）。
+			八色 × 6 カテゴリ（クリア／マットな白／外模様／マット八色／無色透明＋中模様／暗いガラス）の 36 種類です。玉はドラッグでそのまま動かせます（R で元の並び）。
 		</p>
 		<div class="legend">
-			<div>
-				<span class="label">色</span>
-				<ul>
-					{#each MARBLE_VARIANTS as variant (variant.id)}
-						<li><i style="background: {variant.attenuation}"></i>{variant.index + 1} {variant.name}</li>
-					{/each}
-				</ul>
-			</div>
+			{#each MARBLE_CATEGORIES as category (category.kind)}
+				<div>
+					<span class="label">{category.name}</span>
+					<ul>
+						{#each byKind(category.kind) as variant (variant.id)}
+							<li><i style="background: {variant.body}"></i>{variant.index + 1} {variant.name}</li>
+						{/each}
+					</ul>
+				</div>
+			{/each}
 		</div>
 		<button type="button" onclick={reset}>並びを戻す (R)</button>
 		{#if failed}<p class="failed">描画できませんでした: {failed}</p>{/if}
@@ -69,7 +77,7 @@
 			{#each MARBLE_VARIANTS as variant (variant.index)}
 				<li>
 					<span class="no">{String(variant.index + 1).padStart(2, '0')}</span>
-					<i style="background: {variant.attenuation}"></i>
+					<i style="background: {variant.body}"></i>
 					{marbleVariantName(variant)}
 				</li>
 			{/each}

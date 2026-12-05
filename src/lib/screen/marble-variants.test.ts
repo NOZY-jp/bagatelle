@@ -1,37 +1,66 @@
 import { describe, expect, test } from 'bun:test';
-import { MARBLE_VARIANTS, MARBLE_VARIANT_COUNT, marbleVariant, marbleVariantName } from './marble-variants';
+import {
+	MARBLE_CATEGORIES,
+	MARBLE_COLORS,
+	MARBLE_VARIANTS,
+	MARBLE_VARIANT_COUNT,
+	SEVEN_COLORS,
+	marbleVariant,
+	marbleVariantName
+} from './marble-variants';
 
-describe('ビー玉の色', () => {
-	test('7 色あり、色も名前も重複しない', () => {
-		expect(MARBLE_VARIANT_COUNT).toBe(7);
-		expect(MARBLE_VARIANTS).toHaveLength(7);
-		expect(new Set(MARBLE_VARIANTS.map((variant) => variant.id)).size).toBe(7);
-		expect(new Set(MARBLE_VARIANTS.map((variant) => variant.name)).size).toBe(7);
-		expect(new Set(MARBLE_VARIANTS.map((variant) => variant.attenuation)).size).toBe(7);
+describe('ビー玉のバリエーション（Issue #42）', () => {
+	test('八色に墨（#4a4642）と水色を含む', () => {
+		expect(MARBLE_COLORS).toHaveLength(8);
+		expect(new Set(MARBLE_COLORS.map((color) => color.id)).size).toBe(8);
+		expect(MARBLE_COLORS.find((color) => color.id === 'ink')?.body).toBe('#4a4642');
+		expect(MARBLE_COLORS.some((color) => color.id === 'aqua')).toBe(true);
+		expect(SEVEN_COLORS).toHaveLength(7);
+		expect(SEVEN_COLORS.some((color) => color.id === 'aqua')).toBe(false);
 	});
 
-	test('水色を含む（/lab/tray の 7 色）', () => {
-		expect(MARBLE_VARIANTS.some((variant) => variant.id === 'aqua')).toBe(true);
+	test('6 カテゴリ 36 種類で、重複がない', () => {
+		expect(MARBLE_VARIANT_COUNT).toBe(36);
+		expect(MARBLE_VARIANTS).toHaveLength(36);
+		expect(new Set(MARBLE_VARIANTS.map((variant) => variant.id)).size).toBe(36);
+		expect(new Set(MARBLE_VARIANTS.map((variant) => variant.name)).size).toBe(36);
+		const kinds = new Set(MARBLE_VARIANTS.map((variant) => variant.kind));
+		expect(kinds.size).toBe(6);
+		expect(MARBLE_CATEGORIES).toHaveLength(6);
 	});
 
-	test('地の色と中のリボンは同じ色味（外と中で色を分けない）', () => {
-		for (const variant of MARBLE_VARIANTS) {
-			const a = Number.parseInt(variant.attenuation.slice(1), 16);
-			const b = Number.parseInt(variant.ribbonA.slice(1), 16);
-			const hue = (hex: number) => Math.round(Math.atan2(
-				Math.sqrt(3) * ((hex & 0xff) - (hex >> 16 & 0xff)),
-				2 * (hex >> 8 & 0xff) - (hex >> 16 & 0xff) - (hex & 0xff)
-			) * 180 / Math.PI);
-			const diff = Math.abs(((hue(a) - hue(b) + 540) % 360) - 180);
-			expect(diff, `${variant.name} の地とリボンの色相`).toBeLessThan(20);
-		}
+	test('カテゴリごとの数は 8 + 1 + 5 + 8 + 7 + 7', () => {
+		const count = (kind: string) => MARBLE_VARIANTS.filter((variant) => variant.kind === kind).length;
+		expect(count('clear')).toBe(8);
+		expect(count('matte-white')).toBe(1);
+		expect(count('patterned')).toBe(5);
+		expect(count('matte')).toBe(8);
+		expect(count('clear-inner')).toBe(7);
+		expect(count('dark')).toBe(7);
 	});
 
-	test('番号から引くと決まった色が返り、範囲外は循環する', () => {
+	test('番号から引くと決まった色が返り、範囲外・負数も循環する', () => {
 		expect(marbleVariant(0)).toEqual(MARBLE_VARIANTS[0]);
-		expect(marbleVariant(6)).toEqual(MARBLE_VARIANTS[6]);
-		expect(marbleVariant(7)).toEqual(MARBLE_VARIANTS[0]);
-		expect(marbleVariant(-1)).toEqual(MARBLE_VARIANTS[6]);
-		expect(marbleVariantName(MARBLE_VARIANTS[6])).toBe('水色');
+		expect(marbleVariant(35)).toEqual(MARBLE_VARIANTS[35]);
+		expect(marbleVariant(36)).toEqual(MARBLE_VARIANTS[0]);
+		expect(marbleVariant(-1)).toEqual(MARBLE_VARIANTS[35]);
+		expect(marbleVariant(-36)).toEqual(MARBLE_VARIANTS[0]);
+		// 36 種類が一度ずつ出る。
+		const ids = new Set(Array.from({ length: 36 }, (_, i) => marbleVariant(i).index));
+		expect(ids.size).toBe(36);
+	});
+
+	test('名前が付いていて、クリア同色系は中と外が同じ色味', () => {
+		for (const variant of MARBLE_VARIANTS) {
+			expect(marbleVariantName(variant).length).toBeGreaterThan(0);
+		}
+		const hue = (hex: string) => {
+			const n = Number.parseInt(hex.slice(1), 16);
+			return Math.atan2(Math.sqrt(3) * ((n & 0xff) - ((n >> 16) & 0xff)), 2 * ((n >> 8) & 0xff) - ((n >> 16) & 0xff) - (n & 0xff));
+		};
+		for (const variant of MARBLE_VARIANTS.filter((entry) => entry.kind === 'clear')) {
+			const diff = Math.abs(hue(variant.body) - hue(variant.ribbonA));
+			expect(Math.min(diff, Math.PI * 2 - diff)).toBeLessThan(0.35);
+		}
 	});
 });

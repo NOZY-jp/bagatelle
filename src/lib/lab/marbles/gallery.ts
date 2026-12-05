@@ -8,12 +8,13 @@
  */
 import * as THREE from 'three';
 import { createMarble, type Marble } from '../marble/marble';
+import { createRibbonGeometry } from '../marble/marble';
 import { makeGlassWearTextures } from '../marble/textures';
 import { MARBLE_VARIANT_COUNT, MARBLE_VARIANTS, marbleVariant } from '../../screen/marble-variants';
 
 /** 一覧の玉の半径。 */
-const RADIUS = 0.48;
-const SPACING = 1.08;
+const RADIUS = 0.34;
+const SPACING = 0.86;
 const TABLE_TOP = 0;
 const BALL_Y = TABLE_TOP + RADIUS;
 
@@ -42,7 +43,7 @@ export function createMarbleGallery(host: HTMLElement): MarbleGallery {
 	scene.environment = env.texture;
 
 	const camera = new THREE.PerspectiveCamera(36, 1, 0.05, 80);
-	camera.position.set(0, 6.6, 8.4);
+	camera.position.set(0, 9.0, 9.8);
 	camera.lookAt(0, 0, 0);
 
 	scene.add(new THREE.HemisphereLight('#fffaf0', '#c6b9a6', 0.45));
@@ -73,9 +74,74 @@ export function createMarbleGallery(host: HTMLElement): MarbleGallery {
 	const wear = makeGlassWearTextures(1024);
 	const marbles: Array<{ marble: Marble; home: THREE.Vector3 }> = [];
 
+	// マット系・暗色系は色ごとに 1 つだけ材質を作って共有する（36 個ぶん作らない）。
+	const matteMaterials = new Map<string, THREE.MeshPhysicalMaterial>();
+	const darkMaterials = new Map<string, THREE.MeshPhysicalMaterial>();
+	const patternMaterials = new Map<string, THREE.MeshPhysicalMaterial>();
+
+	function matteMaterial(colorKey: string, color: string): THREE.MeshPhysicalMaterial {
+		let material = matteMaterials.get(colorKey);
+		if (!material) {
+			material = new THREE.MeshPhysicalMaterial({
+				color: new THREE.Color(color),
+				roughness: 0.62,
+				metalness: 0,
+				sheen: 0.7,
+				sheenRoughness: 0.55,
+				sheenColor: new THREE.Color(color).lerp(new THREE.Color(0xffffff), 0.55),
+				clearcoat: 0.12,
+				clearcoatRoughness: 0.7,
+				envMapIntensity: 0.55
+			});
+			matteMaterials.set(colorKey, material);
+		}
+		return material;
+	}
+
+	function patternMaterial(colorKey: string, patternColor: string): THREE.MeshPhysicalMaterial {
+		let material = patternMaterials.get(colorKey);
+		if (!material) {
+			material = new THREE.MeshPhysicalMaterial({
+				color: new THREE.Color('#efe9dd'),
+				map: patternTexture(patternColor),
+				roughness: 0.68,
+				metalness: 0,
+				sheen: 0.45,
+				sheenRoughness: 0.6,
+				sheenColor: new THREE.Color('#fffaf0'),
+				clearcoat: 0.1,
+				clearcoatRoughness: 0.8,
+				envMapIntensity: 0.5
+			});
+			patternMaterials.set(colorKey, material);
+		}
+		return material;
+	}
+
+	function darkMaterial(colorKey: string, color: string): THREE.MeshPhysicalMaterial {
+		let material = darkMaterials.get(colorKey);
+		if (!material) {
+			material = new THREE.MeshPhysicalMaterial({
+				color: new THREE.Color(color).multiplyScalar(0.18),
+				roughness: 0.06,
+				metalness: 0.25,
+				clearcoat: 1,
+				clearcoatRoughness: 0.04,
+				envMapIntensity: 2.0,
+				emissive: new THREE.Color(color).multiplyScalar(0.08),
+				emissiveIntensity: 1
+			});
+			darkMaterials.set(colorKey, material);
+		}
+		return material;
+	}
+
 	for (let index = 0; index < MARBLE_VARIANT_COUNT; index++) {
 		const variant = marbleVariant(index);
-		const home = new THREE.Vector3((index - (MARBLE_VARIANT_COUNT - 1) / 2) * SPACING, BALL_Y, 0);
+		const col = index % 6;
+		const row = Math.floor(index / 6);
+		const home = new THREE.Vector3((col - 2.5) * SPACING, BALL_Y, (row - 2.5) * SPACING);
+		const solid = variant.kind === 'matte' || variant.kind === 'matte-white' || variant.kind === 'patterned';
 		const marble = createMarble(
 			{
 				radius: RADIUS,
@@ -83,13 +149,23 @@ export function createMarbleGallery(host: HTMLElement): MarbleGallery {
 				z: home.z,
 				ribbonA: variant.ribbonA,
 				ribbonB: variant.ribbonB,
-				attenuation: variant.attenuation,
+				attenuation: variant.kind === 'clear-inner' ? '#ffffff' : variant.body,
 				seed: variant.seed,
 				tilt: variant.seed * 0.9
 			},
 			TABLE_TOP,
 			wear
 		);
+		if (solid) {
+			// 中模様を持たない質感。リボンとガラスを差し替える。
+			if (marble.ribbon.parent) marble.group.remove(marble.ribbon);
+			marble.glass.material =
+				variant.kind === 'patterned' && variant.patternColor
+					? patternMaterial(variant.id, variant.patternColor)
+					: matteMaterial(variant.id, variant.body);
+		} else if (variant.kind === 'dark') {
+			marble.glass.material = darkMaterial(variant.id, variant.body);
+		}
 		marble.group.position.copy(home);
 		scene.add(marble.group);
 		marbles.push({ marble, home });
@@ -212,6 +288,47 @@ export function createMarbleGallery(host: HTMLElement): MarbleGallery {
  * スタジオの環境光。`/lab/tray` のものと同じ（ソフトボックスの楕円パネルと
  * 小さなキャッチライト）。
  */
+/** 外模様のテクスチャ（色ごとに 1 枚だけ作って共有する）。 */
+const patternTextures = new Map<string, THREE.CanvasTexture>();
+
+function patternTexture(color: string): THREE.CanvasTexture {
+	let texture = patternTextures.get(color);
+	if (!texture) {
+		const size = 256;
+		const canvas = document.createElement('canvas');
+		canvas.width = size;
+		canvas.height = size;
+		const ctx = canvas.getContext('2d');
+		if (ctx) {
+			ctx.fillStyle = '#efe9dd';
+			ctx.fillRect(0, 0, size, size);
+			ctx.strokeStyle = color;
+			ctx.lineCap = 'round';
+			ctx.lineWidth = 14;
+			for (let i = -size; i < size * 2; i += 46) {
+				ctx.beginPath();
+				ctx.moveTo(i, -10);
+				ctx.bezierCurveTo(i + 60, size * 0.35, i - 40, size * 0.7, i + 20, size + 10);
+				ctx.stroke();
+			}
+			ctx.globalAlpha = 0.55;
+			ctx.lineWidth = 6;
+			for (let i = -size; i < size * 2; i += 46) {
+				ctx.beginPath();
+				ctx.moveTo(i + 23, -10);
+				ctx.bezierCurveTo(i + 83, size * 0.35, i - 17, size * 0.7, i + 43, size + 10);
+				ctx.stroke();
+			}
+			ctx.globalAlpha = 1;
+		}
+		texture = new THREE.CanvasTexture(canvas);
+		texture.colorSpace = THREE.SRGBColorSpace;
+		texture.wrapS = THREE.RepeatWrapping;
+		patternTextures.set(color, texture);
+	}
+	return texture;
+}
+
 function makeStudioEnvironment(renderer: THREE.WebGLRenderer): {
 	texture: THREE.Texture;
 	dispose: () => void;
