@@ -85,6 +85,12 @@ export type RuntimeOptions = {
 	viewport: { width: number; height: number };
 	/** 切り替え前のいいね！総数（盤面全体の総数なので持ち越す）。 */
 	initialLikes?: number;
+	/** Carousel owns the prepared scene and its render loop. */
+	scene?: StageScene;
+	onClearComplete?: () => void;
+	/** The screen keeps the celebration alive while cabinet runtimes change. */
+	celebrationAudio?: CelebrationAudio;
+	onCelebrate?: () => void;
 	onState?: (state: ScreenState) => void;
 	onPocket?: (event: { throwId: number; count: number }) => void;
 	/**
@@ -174,7 +180,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 	let activeMarbleAudio: MarbleAudio;
 	let activeBoardAudio: CorinthAudio;
 	try {
-		activeScene = createStageScene(canvas, stage, viewport);
+		activeScene = options.scene ?? createStageScene(canvas, stage, viewport);
 		activeMarbleAudio = new MarbleAudio();
 		activeBoardAudio = new CorinthAudio({ volume: 0.8 });
 	} catch (error) {
@@ -183,7 +189,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 	}
 	marbleAudio = activeMarbleAudio;
 	boardAudio = activeBoardAudio;
-	const celebrationAudio = new CelebrationAudio();
+	const celebrationAudio = options.celebrationAudio ?? new CelebrationAudio();
 
 	function unlockAudio(): void {
 		activeMarbleAudio.unlock();
@@ -192,7 +198,8 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 	}
 
 	function celebrate(): void {
-		activeScene.celebrate();
+		if (options.onCelebrate) options.onCelebrate();
+		else activeScene.celebrate();
 		celebrationAudio.play();
 	}
 
@@ -248,6 +255,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		round = releaseCleared(round, stage.rules.likesPerHole);
 		message = `いいね！ +${round.lastAward}`;
 		push();
+		options.onClearComplete?.();
 	}
 
 	function launch(power = 0.8, aim = 0, owner?: Pick<Throw, 'id' | 'sessionId' | 'variant'>): boolean {
@@ -279,13 +287,13 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 	activeMarbleAudio.prepare();
 	activeBoardAudio.prepare();
 	try {
-		await activeScene.prepare();
+		if (!options.scene) await activeScene.prepare();
 	} catch (error) {
 		physics.dispose();
-		activeScene.dispose();
+		if (!options.scene) activeScene.dispose();
 		activeMarbleAudio.dispose();
 		activeBoardAudio.dispose();
-		celebrationAudio.dispose();
+		if (!options.celebrationAudio) celebrationAudio.dispose();
 		throw error;
 	}
 	let frame = 0;
@@ -301,7 +309,7 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		activeScene.setHoleBottomsVisible(physics.holeCupsEnabled());
 		activeScene.sync(physics.renderBalls(), physics.renderSpinnerAngles(), physics.hangingRingStates());
 		activeScene.setShishiAngles(physics.shishiStates());
-		activeScene.render(dt);
+		if (!options.scene) activeScene.render(dt);
 		frame = requestAnimationFrame(loop);
 	};
 	frame = requestAnimationFrame(loop);
@@ -370,10 +378,10 @@ export async function createStageRuntime(options: RuntimeOptions): Promise<Stage
 		dispose() {
 			cancelAnimationFrame(frame);
 			physics.dispose();
-			activeScene.dispose();
+			if (!options.scene) activeScene.dispose();
 			activeMarbleAudio.dispose();
 			activeBoardAudio.dispose();
-			celebrationAudio.dispose();
+			if (!options.celebrationAudio) celebrationAudio.dispose();
 		}
 	};
 }
