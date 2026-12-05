@@ -27,6 +27,7 @@ import { HOLE_LINER_INSET, HOLE_SEGMENTS, stageLayout } from './layout';
 import { SPINNER_AXLE_STAND } from './spinner';
 import { createSpinnerField } from './spinner-mesh';
 import { archLayout, archPath } from './arch';
+import { createConfetti } from './confetti';
 import { BALL_RADIUS, BOARD_THICKNESS, NAIL_RADIUS, type StageDefinition } from '../stages/types';
 
 export type Viewport = { width: number; height: number };
@@ -49,6 +50,8 @@ export type StageScene = {
 	setShishiAngles(states: Array<{ id: string; angle: number }>): void;
 	/** 穴の暗い底の表示を物理の受け皿状態と同期する（全埋め解除中は非表示）。 */
 	setHoleBottomsVisible(visible: boolean): void;
+	/** 全埋めのお祝い（デバッグ時も同じ演出）。 */
+	celebrate(): void;
 	/** 切り替え時のリセット（描いている玉を消す）。 */
 	reset(): void;
 	render(dt: number): void;
@@ -251,6 +254,8 @@ export function createStageScene(
 	const disposables: Array<{ dispose: () => void }> = [];
 	let env: { texture: THREE.Texture; dispose: () => void } | null = null;
 	try {
+	const confetti = createConfetti(viewport);
+	disposables.push(confetti);
 	renderer.setPixelRatio(drawingPixelRatio(viewport.width, viewport.height));
 	renderer.setSize(viewport.width, viewport.height, false);
 	renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -1024,6 +1029,7 @@ export function createStageScene(
 		for (const id of [...ballMeshes.keys()]) removeBallMesh(id);
 		lastPositions.clear();
 		hangingRingField.reset();
+		confetti.reset();
 	}
 
 	// ---- 画面座標 → 板面座標 -------------------------------------------------
@@ -1062,16 +1068,19 @@ export function createStageScene(
 		prepare,
 		resize(next: Viewport) {
 			renderer.setSize(next.width, next.height, false);
+			confetti.resize(next);
 			fitCamera(Math.max(0.1, next.width / Math.max(1, next.height)));
 		},
 		sync,
 		boardPointAt,
 		reset,
+		celebrate: () => confetti.burst(),
 		render(dt: number) {
 			// 溜めの光は、引きに合わせて滑らかに明るくなる。
 			chargeLevel += (chargeTarget - chargeLevel) * Math.min(1, dt * 14);
 			glowMat.opacity = chargeLevel * 0.42;
 			renderer.render(scene, camera);
+			confetti.render(renderer, dt);
 		},
 		setCharge(value: number) {
 			chargeTarget = Math.min(1, Math.max(0, value));
