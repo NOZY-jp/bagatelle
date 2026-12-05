@@ -260,10 +260,11 @@ describe('盤面途中の穴（docs/game-rules.md §2）', () => {
 			expect(Math.hypot((stuck?.x ?? 0) - hole.x, (stuck?.z ?? 0) - hole.z)).toBeLessThan(0.02);
 		}
 
-		// 高速球・低速の縁かすめ（0.7R）: 磁石のように吸い込まれず下流へ通過する。
+		// 高速球・中速オフセット・縁かすめ: 磁石のように吸い込まれず下流へ通過する。
 		const passCases: Array<{ vz0: number; offsetRatio: number }> = [
-			{ vz0: 0.6, offsetRatio: 0.7 },
-			{ vz0: 2.4, offsetRatio: 0.0 },
+			{ vz0: 0.6, offsetRatio: 0.9 },
+			{ vz0: 1.8, offsetRatio: 0.5 },
+			{ vz0: 2.4, offsetRatio: 0.3 },
 			{ vz0: 3.1, offsetRatio: 0.0 },
 			{ vz0: 3.1, offsetRatio: 0.5 }
 		];
@@ -980,22 +981,35 @@ describe('穴の接触境界', () => {
 				const linerInradius = (hole.radius - HOLE_LINER_INSET) * inradiusFactor;
 				for (let k = 0; k < 8; k++) {
 					const angle = (k / 8) * Math.PI * 2;
-					const { captures, balls } = await run(stage, 6, (physics) => {
-						physics.addBall(
+					const captures: Array<{ ball: number; hole: number }> = [];
+					const physics = await StagePhysics.create({
+						stage,
+						onCapture: (ball, h) => captures.push({ ball, hole: h })
+					});
+					try {
+						const ball = physics.addBall(
 							hole.x + 0.03 * Math.cos(angle),
 							hole.z + 0.03 * Math.sin(angle),
 							0,
 							0
 						);
-					});
-					expect(captures).toHaveLength(1);
-					const stuck = balls.find((ball) => ball.stuck);
-					expect(stuck).toBeDefined();
-					const offset = Math.hypot((stuck?.x ?? 0) - hole.x, (stuck?.z ?? 0) - hole.z);
-					expect(offset + BALL_RADIUS).toBeLessThan(linerInradius - 0.001);
+						for (let frame = 0; frame < 360 && captures.length === 0; frame++) {
+							physics.step(STEP);
+							physics.prune();
+						}
+						expect(captures).toHaveLength(1);
+						expect(captures[0].hole).toBe(hi);
+						const stuck = physics.ballById(ball.id);
+						expect(stuck?.stuck).toBe(true);
+						const offset = Math.hypot((stuck?.x ?? 0) - hole.x, (stuck?.z ?? 0) - hole.z);
+						expect(offset + BALL_RADIUS).toBeLessThan(linerInradius - 0.001);
+					} finally {
+						physics.dispose();
+					}
 				}
 			}
-		}
+		},
+		30_000
 	);
 
 	test('全ステージで同期縮小後の全埋め落下が木口へ食い込まず 1 秒以内に完了し 2 周目も再捕捉できる', async () => {

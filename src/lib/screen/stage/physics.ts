@@ -138,6 +138,10 @@ const ASSIST_SINK_DEPTH = 0.0345;
 /** 底皿近く（2.2 mm 以上沈んだ深部）から強める中心寄せの立ち上がり開始深さと幅。 */
 const ASSIST_DEEP_CENTER_START = 0.022;
 const ASSIST_DEEP_CENTER_SPAN = 0.035;
+/** 1.0 mm 以上しっかり穴へ沈み込んだ玉のリップアウト（受け皿からの跳ね出し）だけを抑える深部外向き倍率。 */
+const ASSIST_LIP_DAMP_START = 0.01;
+const ASSIST_LIP_DAMP_SPAN = 0.01;
+const ASSIST_LIP_DAMP_BOOST = 15;
 /** 中心向きの速度依存粘性減衰（1/s, (1/s)/(m/s)）。 */
 const ASSIST_IN_DAMP_BASE = 3.2;
 const ASSIST_IN_DAMP_VEL = 5.8;
@@ -1691,10 +1695,14 @@ export class StagePhysics {
 					vTan *= Math.exp(-tanRate * dt);
 
 					if (vRad > 0) {
+						const lipSink = Math.min(
+							1,
+							Math.max(0, (drop - ASSIST_LIP_DAMP_START) / ASSIST_LIP_DAMP_SPAN)
+						);
 						const outRate =
 							engage *
 							(ASSIST_OUT_DAMP_BASE + ASSIST_OUT_DAMP_VEL * speedH) *
-							(1 + 1.5 * wSink);
+							(1 + 1.5 * wSink + ASSIST_LIP_DAMP_BOOST * lipSink);
 						vRad *= Math.exp(-outRate * dt);
 					} else {
 						const inRate = engage * (ASSIST_IN_DAMP_BASE + ASSIST_IN_DAMP_VEL * speedH);
