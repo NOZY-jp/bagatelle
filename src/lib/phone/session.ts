@@ -3,8 +3,12 @@ export const PHONE = {
 	width: 6,
 	bottom: 12.4,
 	radius: 0.34,
-	laneX: 4.72,
-	laneWidth: 0.84,
+	laneX: 4.95,
+	laneWidth: 0.98,
+	laneLeft: 4.46,
+	laneRight: 5.44,
+	mouthTop: 7.65,
+	mouthBottom: 8.9,
 	face: 7.8,
 	pull: 1.65,
 	rodLength: 2.9,
@@ -15,8 +19,8 @@ export const PHONE = {
 	handSpeed: 60,
 	handAcceleration: 800,
 	pinZ: 9.45,
-	pinLeft: 4.08,
-	pinRight: 5.36
+	pinLeft: 4.27,
+	pinRight: 5.63
 } as const;
 export type StockBall = {
 	id: number;
@@ -232,8 +236,10 @@ export class PhoneSession {
 		}
 		if (this.ball) {
 			this.ball.x += this.ball.vx * dt;
-			const left = this.ball.z > 8.05 ? 4.28 : 4.28 + r;
-			const right = 5.44 - r;
+			const inMouth = this.ball.z > PHONE.mouthTop + r &&
+				this.ball.z < PHONE.mouthBottom - r;
+			const left = inMouth ? 4.28 : PHONE.laneLeft + r;
+			const right = PHONE.laneRight - r;
 			if (this.ball.x > right || this.ball.x < left) {
 				this.ball.x = Math.max(left, Math.min(right, this.ball.x));
 				this.onHit('wood', Math.abs(this.ball.vx));

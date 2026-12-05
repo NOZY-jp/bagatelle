@@ -98,7 +98,7 @@ export function createPhoneRuntime(options: {
 		return mesh;
 	}
 	// The long board and side rails continue above the viewport; there is no top rim.
-	const base = timber(6, 0.24, 19, 3, -0.12, 2.8);
+	const base = timber(6, 0.32, 19, 3, -0.16, 2.8);
 	const baseWood = createCraftWoodMaterial({
 		offset: new THREE.Vector3(0.4, 2.1, 4.5),
 		knot: false
@@ -106,21 +106,28 @@ export function createPhoneRuntime(options: {
 	baseWood.color.set('#dbc29b');
 	resources.push(baseWood);
 	base.material = baseWood;
-	timber(0.22, 0.56, 19, 0.35, 0.28, 2.8);
-	timber(0.22, 0.56, 19, 5.55, 0.28, 2.8);
-	// Left stock: exactly one flat diagonal retaining board, right end at the mouth.
+	const railWidth = 0.38, railHeight = 0.68;
+	const dividerX = PHONE.laneLeft - railWidth / 2;
+	const rightRailX = PHONE.laneRight + railWidth / 2;
+	timber(railWidth, railHeight, 19, 0.35, railHeight / 2, 2.8);
+	timber(railWidth, railHeight, 19, rightRailX, railHeight / 2, 2.8);
+	// A thicker retaining board keeps its marble-facing plane in the same place.
 	const slope = Math.atan(0.25);
-	timber(3.82, 0.55, 0.2, 2.28, 0.275, 8.07, -slope);
-	// Divider ends above the mouth, leaving a single marble opening as the rod withdraws.
-	timber(0.2, 0.56, 14.1, 4.18, 0.28, 0.6);
-	timber(0.2, 0.56, 2.4, 4.18, 0.28, 11.23);
-	timber(3.82, 0.55, 0.2, 2.28, 0.275, 11.8);
+	timber(3.82, 0.62, 0.32, 2.28, 0.31, 8.07 + 0.06 / Math.cos(slope), -slope);
+	// Butt the bottom crosspiece into both rails. The lane stays open for the rod.
+	const boardTop = -6.7, boardBottom = 12.3;
+	timber(railWidth, railHeight, PHONE.mouthTop - boardTop,
+		dividerX, railHeight / 2, (boardTop + PHONE.mouthTop) / 2);
+	timber(railWidth, railHeight, boardBottom - PHONE.mouthBottom,
+		dividerX, railHeight / 2, (PHONE.mouthBottom + boardBottom) / 2);
+	timber(dividerX - 0.35, railHeight, railWidth,
+		(dividerX + 0.35) / 2, railHeight / 2, boardBottom - railWidth / 2);
 	const rod = timber(
-		0.82,
-		0.46,
+		PHONE.laneWidth - 0.04,
+		0.6,
 		PHONE.rodLength,
 		PHONE.laneX,
-		0.25,
+		0.32,
 		PHONE.face + PHONE.rodLength / 2
 	);
 	// A quiet end-grain thumb mark, engraved into the same square rod.
@@ -133,7 +140,7 @@ export function createPhoneRuntime(options: {
 	resources.push(notchGeo);
 	const marks = [0, 1, 2].map((i) => {
 		const m = new THREE.Mesh(notchGeo, notchMat);
-		m.position.set(PHONE.laneX, 0.484, 9.88 + i * 0.11);
+		m.position.set(PHONE.laneX, 0.624, 9.88 + i * 0.11);
 		scene.add(m);
 		return m;
 	});
@@ -199,7 +206,7 @@ export function createPhoneRuntime(options: {
 			band.geometry.dispose();
 		}
 		band = new THREE.Mesh(geometry, rubber);
-		band.position.y = 0.66;
+		band.position.y = 0.74;
 		band.castShadow = true;
 		scene.add(band);
 	}
