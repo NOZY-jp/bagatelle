@@ -51,8 +51,8 @@ describe('ステージ定義', () => {
 		}
 	});
 
-	test('釘6面、段違い吊りリング盤1面、双翼の風車盤1面、木片・釘の輪の4面の計12面が登録されている', () => {
-		expect(STAGES).toHaveLength(12);
+	test('釘6面、振り子の盤1面、段違い吊りリング盤1面、双翼の風車盤1面、木片・釘の輪の4面の計13面が登録されている', () => {
+		expect(STAGES).toHaveLength(13);
 		for (const id of ['hanging-ring-single', 'hanging-ring-trio', 'shishi-odoshi', 'nails-only']) {
 			expect(STAGES.some(stage => stage.id === id)).toBe(false);
 		}
@@ -201,6 +201,27 @@ describe('ステージ定義', () => {
 					`${stage.id}: 穴 ${hole.id} が発射位置に掛かる`
 				).toBeGreaterThan(hole.radius + BALL_RADIUS);
 			}
+		}
+	});
+
+	test('振り子の盤はリング・鹿威し・ガイドを持ち、リングは盤の内側に収まる', () => {
+		const stage = stageById('pendulum-bounce')!;
+		expect(stage.hangingRings).toHaveLength(2);
+		expect(stage.shishi).toHaveLength(2);
+		expect(stage.bumpers).toEqual([]);
+		expect(stage.guides.length).toBeGreaterThan(0);
+		// 2 基のリングは糸の長さが違い、それぞれ盤の内側にぶら下がる。
+		const [first, second] = stage.hangingRings!;
+		expect(first.stringLength).not.toBe(second.stringLength);
+		for (const ring of stage.hangingRings!) {
+			const rest = hangingRingLayout(ring).restCenter;
+			expect(Math.abs(rest.x)).toBeLessThan(stage.board.innerHalfX);
+			expect(rest.z).toBeLessThan(stage.board.frontZ);
+		}
+		// 鹿威しのストッパー釘は羽根のすぐ外にある。
+		for (const part of stage.shishi!) {
+			const stoppers = stage.nails.filter((nail) => nail.id?.startsWith(`${part.id}-stop`));
+			expect(stoppers).toHaveLength(2);
 		}
 	});
 

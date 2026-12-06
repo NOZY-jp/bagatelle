@@ -2,7 +2,9 @@
 
 スマホを発射台にし、スクリーン上でビー玉が物理演算で転がるゲームの設計資料。
 
-初期版は、スマホで玉を発射し、スクリーン上の盤面で転がるところまで。保存する情報は端末識別IDと玉IDの対応だけ。
+スマホで玉を発射し、スクリーン上の盤面で転がします。
+Cloudflare Workers と Durable Objects の2 Worker 構成で、投球、補充、いいね！を SSE で配信します。
+再送に必要な通信状態を期限付きで保存します。
 
 ゲームのコアルール（穴埋め、いいね！、手持ち、終了条件）は [game-rules.md](docs/game-rules.md) を正本とする。盤面・発射・実装計画は [game-design.md](docs/game-design.md)。この文書の「初期版」は、その設計に入る前の実装状態を指す。
 
@@ -15,18 +17,19 @@
 | [architecture.md](docs/architecture.md) | スマホ・サーバー・スクリーンの役割、物理と描画、実装の構成 |
 | [realtime.md](docs/realtime.md) | 発射APIとSSE、画面での生成確認、切断・再送時の扱い、配信の実測 |
 | [data.md](docs/data.md) | 匿名の端末識別と、初期版で保存するデータの範囲 |
-| [infra.md](docs/infra.md) | 公開要件、自宅サーバーとVercelの構成比較、配備と現地確認 |
+| [infra.md](docs/infra.md) | 2 Worker の起動、環境分離、秘密、配備、切戻し、公開検証 |
 
 ## 技術スタック
 
 | 層 | 採用する方式 |
 | --- | --- |
 | アプリ | SvelteKit 3 |
-| サーバー実行・依存管理 | Bun 1.4 系。依存は `bun.lock` で固定 |
+| 配備ランタイム | Cloudflare workerd、SQLite Durable Objects |
+| 開発と依存管理 | Bun 1.4.5。Wrangler CLI は Node >=22.12（CI は24）。依存は `bun.lock` で固定 |
 | スクリーンの描画 | Three.js |
 | スクリーンの物理 | Rapier（`@dimforge/rapier3d-compat`） |
 | スマホの発射台 | Three.js の3D発射台（チュート＋スプリング＋プランジャー） |
-| リアルタイム | 投球は HTTP POST。常駐 Bun 構成では画面に素の SSE（`text/event-stream`）で通知 |
+| リアルタイム | remote command / HTTP POST と3系統の SSE。DO が受付、生成 ACK、再送を管理 |
 | 参加 | QR から匿名参加。運営スクリーンは別途認証 |
 
 ## 設計方針
@@ -40,7 +43,28 @@
 
 ## 配備
 
-自宅サーバーに置く場合は、`@sveltejs/adapter-bun` で常駐する Bun と名前付き Cloudflare Tunnel を使う案を優先する。Vercel を選ぶ場合は、`@sveltejs/adapter-vercel` で Bun ランタイムを指定し、投球状態を外部ストアで共有する。最終的な配備先と公開URLは未決定。 [構成と選定条件](docs/infra.md)
+`bagatelle-web` が SvelteKit と Static Assets を配信し、外部 namespace binding で `bagatelle-realtime` の `GameRoom` に接続します。
+staging と production の DO は分離します。
+production の公開 URL は `https://bagatelle.nozyjp.com` です。
+実デプロイと公開後の60分試験は未実施です。
+[起動、秘密の設定、配備と切戻し](docs/infra.md)を参照します。
+
+```bash
+bun install --frozen-lockfile
+bun run --bun check
+bun run workers:check
+bun test
+bun run --bun build
+bun run workers:dry-run
+node node_modules/playwright/cli.js install chromium
+bun run test:workers
+# 手動で2 Worker を操作する
+bun run workers:dev
+```
+
+localhost の `/screen`、`/phone`、`/likes` で確認できます。
+`test:workers` は2 Worker を一時 storage で起動し、再送と再起動の検査、Chromium での remote command と物理生成の検査を行います。
+開発時の HMR と公開 HTTPS の手順は [infra.md](docs/infra.md) にあります。
 
 ## 盤面の検証
 

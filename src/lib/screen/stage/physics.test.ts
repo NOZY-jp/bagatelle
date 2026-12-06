@@ -1807,3 +1807,73 @@ describe('鹿威し（Issue #51・無動力）', () => {
 		}
 	});
 });
+
+describe('振り子と振り分けの連鎖盤（pendulum-bounce）', () => {
+	test('真鍮と木の両リングが玉の衝突で明確に揺れる', async () => {
+		const stage = stageById('pendulum-bounce')!;
+		const rings = stage.hangingRings!;
+		expect(rings).toHaveLength(2);
+		for (let index = 0; index < rings.length; index++) {
+			const layout = hangingRingLayout(rings[index]);
+			const physics = await StagePhysics.create({ stage });
+			try {
+				const rest = physics.hangingRingStates()[index];
+				// リングの左外縁のすぐ外から横向きに当てる。
+				physics.addBall(rest.x - layout.outerRadius - BALL_RADIUS - 0.01, rest.z, 2.2, 0);
+				let maxSwing = 0;
+				for (let frame = 0; frame < 60 * 10; frame++) {
+					physics.step(STEP);
+					physics.prune();
+					maxSwing = Math.max(
+						maxSwing,
+						Math.abs(physics.hangingRingStates()[index].swingAngle)
+					);
+				}
+				expect(
+					maxSwing,
+					`${rings[index].id}（${rings[index].material}）が玉に当たっても揺れない`
+				).toBeGreaterThan(0.25);
+			} finally {
+				physics.dispose();
+			}
+		}
+	});
+
+	test('パワー 0〜100% の掃引で滞留 0・ポケット落ちあり・5 穴すべてに到達する', async () => {
+		const stage = stageById('pendulum-bounce')!;
+		const hits = Array<number>(stage.holes.length).fill(0);
+		let pockets = 0;
+
+		for (let percent = 0; percent <= 100; percent += 2) {
+			let settled = false;
+			const physics = await StagePhysics.create({
+				stage,
+				onCapture: (_, hole) => {
+					hits[hole]++;
+					settled = true;
+				},
+				onPocket: () => {
+					pockets++;
+					settled = true;
+				}
+			});
+			try {
+				const ball = physics.launch(percent / 100);
+				for (let frame = 0; frame < 1200 && !settled; frame++) {
+					physics.step(STEP);
+					physics.prune();
+					if (!physics.ballById(ball.id)) settled = true;
+				}
+				expect(settled, `power=${percent}% が盤面で止まったまま`).toBe(true);
+			} finally {
+				physics.dispose();
+			}
+		}
+
+		expect(pockets).toBeGreaterThan(0);
+		expect(
+			hits.every((count) => count >= 1),
+			`穴別捕獲数 ${stage.holes.map((hole, i) => `${hole.id}:${hits[i]}`).join(' ')}`
+		).toBe(true);
+	}, 120_000);
+});

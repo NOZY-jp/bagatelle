@@ -6,7 +6,7 @@
 
 | 主体 | 役割 |
 | --- | --- |
-| スマホ | Canvas 2D の発射台で角度と強さを決め、投球を送る。投球の受付・生成・失効を表示する |
+| スマホ | Three.js の発射台で強さを決め、投球を送る。返答不明の投を同じ ID で再送し、待機や失効を表示する |
 | サーバー | 参加者と運営スクリーンを区別する。投球を受け付け、玉IDを割り当て、稼働中のスクリーンに送る。端末識別IDと玉IDの対応を記録する |
 | スクリーン | Rapier で盤面の物理を進め、Three.js で描画する。玉を生成したらサーバーへ通知する |
 
@@ -20,15 +20,16 @@
 
 ## 3. データの流れ
 
-図は常駐 Bun と SSE を使う構成。Vercel に載せる場合の取得経路は[実行環境](infra.md)を参照。
+SvelteKit の公開 Worker と、DO を所有する専用 Worker の2 Worker 構成です。
+環境別の名前と起動手順は[実行環境](infra.md)を参照します。
 
 ```mermaid
 flowchart LR
-  P["スマホ<br>発射台・投球状態"] -->|"発射 POST"| S["SvelteKit / Bun<br>権限・受付・中継"]
-  S -->|"SSE で発射を通知"| D["運営スクリーン<br>Rapier + Three.js"]
-  D -->|"玉を生成したことを通知"| S
-  P -->|"自分の投球状態を確認"| S
-  S --> DB["保存<br>端末識別IDと玉IDの対応"]
+  P["スマホ"] -->|"remote fire / POST"| S["SvelteKit Worker<br>Cookie / Origin / Static Assets"]
+  S -->|"外部 namespace binding"| R["専用 Worker / GameRoom<br>受付 / 採番 / 期限付き storage"]
+  R -->|"SSE を web 経由で通知"| D["運営スクリーン<br>Rapier + Three.js"]
+  D -->|"生成 ACK / heartbeat / pocket / likes"| S
+  R -->|"SSE を web 経由で通知"| L["likes / phone refill"]
 ```
 
 1. スマホは端末のセッションから投球を送る。送信が再試行されても同じ投球として照合できるようにする。
@@ -38,17 +39,16 @@ flowchart LR
 
 ## 4. スマホ側の物理
 
-発射台は Canvas 2D で描画し、ばねと減衰で操作の手応えを作る。スマホから盤面に渡す入力は角度と強さの2値。スクリーンが通知を受けた後に盤面の玉を生成し、端末の時計を使った発射時刻の同期は行わない。
+発射台は Three.js で描画し、ばねと減衰で操作の手応えを作る。スマホから盤面に渡す入力は角度と強さの2値。スクリーンが通知を受けた後に盤面の玉を生成し、端末の時計を使った発射時刻の同期は行わない。
 
 ## 5. ディレクトリ構成
 
 ```text
 src/
 ├── lib/
-│   ├── shared/        発射・確認のプロトコル型と入力検証
+│   ├── realtime/      protocol.ts（純粋な DTO）、screen.ts（世代と ACK）
 │   ├── server/
-│   │   ├── data/      端末識別IDと玉IDの対応の記録
-│   │   └── hub/       SSE の購読・配信と投球状態の管理
+│   │   └── realtime.ts Cookie、Origin、DO binding と中継
 │   ├── screen/
 │   │   ├── rules.ts    ラウンドのルール（穴埋め・全埋め・ポケット・手持ち）
 │   │   ├── stages/     ステージ定義と部品ビルダー、登録リスト STAGES
@@ -56,8 +56,8 @@ src/
 │   │   ├── physics/   Rapier の world、固定ステップ（16:9 固定盤の旧盤）
 │   │   └── render/    Three.js の scene、camera、盤面（旧盤）
 │   └── phone/
-│       ├── launcher/  ばね・チャージと Canvas 2D
-│       └── net/       投球送信と投球状態の確認
+│       ├── session.ts 発射台の物理
+│       └── runtime.ts Three.js の描画
 └── routes/
     ├── screen/        運営スクリーン
     ├── phone/         来場者の発射台
@@ -68,7 +68,9 @@ src/
 - `screen/rules.ts` は物理も描画も知らない純関数で、`bun test` がブラウザなしに検証する。
 - `screen/physics` と `screen/render` は 16:9 固定盤（Issue #12〜#18）の実装で、いまも `/api/stream` を受けない盤面の参考とテストに残している。
 
-- `shared/` はブラウザとサーバーで共通に使える型と検証を置く。
+- `lib/realtime/protocol.ts` はブラウザと両 Worker に共有する DTO だけを置き、Cloudflare 型をブラウザへ持ち込まない。
+- `workers/realtime/src/index.ts` が DO の全状態と3種類の SSE を所有する。
+- `/screen` の `startStage()` は旧 runtime の破棄前に relay を停止し、新 runtime の作成後に新世代を登録する。
 - `server/` は `screen/` や `phone/` の描画・入力モジュールに依存しない。スマホとスクリーンのモジュールも互いを直接参照しない。
 - `screen/physics` は DOM と Three.js から独立させ、盤面ルールを画面コンポーネントから分ける。これにより物理の挙動をブラウザなしで検証できる。
 
@@ -77,7 +79,7 @@ src/
 - **固定ステップ**。Rapier は 1/60 秒の固定ステップで回し、`requestAnimationFrame` の経過時間をアキュムレータに積む。受付順を保って投球を次の物理ステップに反映する。
 - **描画の補間**。物理の更新と画面のリフレッシュ周期が違う場合は、前後の物理状態を補間する。
 - **タブ非表示と復帰**。画面が動けない間は新規投球の受付を止める。復帰時に停止中の時間を一度に物理へ足さず、描画と購読の準備が整ってから再開する。
-- **ブラウザで初期化**。スクリーンは SSR を無効にし、Three.js と Rapier の初期化をクライアント側に置く。Three.js のオブジェクトは素の変数か `$state.raw` で扱う。
+- **ブラウザで初期化**。Three.js と Rapier の初期化を onMount 内の動的 import に置く。Three.js のオブジェクトは素の変数か `$state.raw` で扱う。
 - **開発時の再読み込み**。HMR で SSE 購読やタイマーが重複しないよう、購読解除と後始末を一箇所で管理する。
 
 ## 7. 実機で確認すること
