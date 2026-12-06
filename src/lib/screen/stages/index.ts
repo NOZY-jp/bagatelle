@@ -19,6 +19,10 @@ import { PENDULUM_BOUNCE } from './pendulum-bounce';
 import { STAGGERED_HOLES } from './staggered-holes';
 import { HANGING_RING_CASCADE } from './hanging-rings';
 import { TWIN_WINDMILLS } from './twin-windmills';
+import { TERRACE_PLANKS } from './terrace-planks';
+import { THREE_CHANNELS } from './three-channels';
+import { NAIL_RINGS } from './nail-rings';
+import { PLANK_VANES } from './plank-vanes';
 import type { StageDefinition } from './types';
 
 export const STAGES: readonly StageDefinition[] = [
@@ -30,7 +34,11 @@ export const STAGES: readonly StageDefinition[] = [
 	STAGGERED_HOLES,
 	PENDULUM_BOUNCE,
 	HANGING_RING_CASCADE,
-	TWIN_WINDMILLS
+	TWIN_WINDMILLS,
+	TERRACE_PLANKS,
+	THREE_CHANNELS,
+	NAIL_RINGS,
+	PLANK_VANES
 ];
 
 export const DEFAULT_STAGE_ID = FUNNEL_NAILS.id;

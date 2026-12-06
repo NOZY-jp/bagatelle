@@ -15,7 +15,7 @@ import {
 } from './rules';
 import { SHISHI_DEMO_STAGE } from '../lab/shishi/stage';
 import { STAGES, DEFAULT_STAGE_ID, nextStage, stageById } from './stages';
-import { BALL_DIAMETER } from './stages/parts';
+import { BALL_DIAMETER, distanceToSegment } from './stages/parts';
 import { BALL_RADIUS, NAIL_RADIUS } from './stages/types';
 import { DEFAULT_RING_LAB_CONFIG, buildRingLabStage } from '../lab/ring/stage';
 import { archClearance, archLayout, archOuterEdge } from './stage/arch';
@@ -51,8 +51,8 @@ describe('ステージ定義', () => {
 		}
 	});
 
-	test('釘6面、吊りリング2面、風車盤1面、振り子の盤1面の計9面が登録されている', () => {
-		expect(STAGES).toHaveLength(9);
+	test('釘6面、振り子の盤1面、段違い吊りリング盤1面、双翼の風車盤1面、木片・釘の輪の4面の計13面が登録されている', () => {
+		expect(STAGES).toHaveLength(13);
 		for (const id of ['hanging-ring-single', 'hanging-ring-trio', 'shishi-odoshi', 'nails-only']) {
 			expect(STAGES.some(stage => stage.id === id)).toBe(false);
 		}
@@ -252,6 +252,54 @@ describe('ステージ定義', () => {
 						(nail) => Math.abs(nail.x - point.x) < 1e-6 && Math.abs(nail.z - point.z) < 1e-6
 					);
 					expect(hit).toBe(true);
+				}
+			}
+		}
+	});
+
+	test('ガイド木片は板と発射レーンの内側にあり、穴の口を塞がない', () => {
+		for (const stage of STAGES) {
+			const layout = archLayout(stage.board);
+			for (const guide of stage.guides) {
+				const half = (guide.thickness ?? 0.06) / 2;
+				for (const end of [guide.from, guide.to]) {
+					expect(Math.abs(end.x)).toBeLessThan(stage.board.innerHalfX);
+					// 右の発射レーン内へ突き出さない。
+					expect(end.x, `${stage.id}: ${guide.id} が発射レーンに掛かる`).toBeLessThan(
+						layout.lane.wallX
+					);
+					expect(end.z).toBeGreaterThan(stage.board.backZ);
+					expect(end.z).toBeLessThan(stage.board.frontZ);
+				}
+				for (const hole of stage.holes) {
+					// 穴の口に木片が掛かると、玉がハマる受け皿に届かない。
+					expect(distanceToSegment(hole, guide.from, guide.to)).toBeGreaterThan(
+						hole.radius + half
+					);
+				}
+			}
+		}
+	});
+
+	test('釘の輪の盤は 6 穴すべての輪（左右 3 本ずつ計 36 本）が defineStage 後も残っている', () => {
+		const stage = stageById('nail-rings')!;
+		for (const hole of stage.holes) {
+			const ringNails = stage.nails.filter((nail) => nail.id?.startsWith(`${hole.id}-`));
+			expect(ringNails, `${hole.id} の輪の釘が欠けている`).toHaveLength(6);
+		}
+	});
+
+	test('ガイド木片と釘のあいだに、玉が挟まる半端な隙間がない', () => {
+		// 隙間は「玉が通れる」か「玉が入れないほど詰まっている」かのどちらか。
+		// 玉の直径より狭く、詰まってもいない隙間だと、玉が木片と釘に挟まって止まる。
+		for (const stage of STAGES) {
+			for (const guide of stage.guides) {
+				const half = (guide.thickness ?? 0.06) / 2;
+				for (const nail of stage.nails) {
+					const gap = distanceToSegment(nail, guide.from, guide.to) - half - NAIL_RADIUS;
+					const passable = gap >= BALL_DIAMETER;
+					const closed = gap <= 0.03;
+					expect(passable || closed, `${stage.id}: ${guide.id} と釘 ${nail.id}`).toBe(true);
 				}
 			}
 		}

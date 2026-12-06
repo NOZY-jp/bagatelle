@@ -1877,3 +1877,91 @@ describe('振り子と振り分けの連鎖盤（pendulum-bounce）', () => {
 		).toBe(true);
 	}, 120_000);
 });
+
+describe('木片・釘の輪の 4 ステージ', () => {
+	const CRAFT_STAGES = ['terrace-planks', 'three-channels', 'nail-rings', 'plank-vanes'] as const;
+
+	for (const id of CRAFT_STAGES) {
+		test(`${id} は全穴へ届き、先に入った玉を残しても全穴を埋められる`, async () => {
+			const stage = stageById(id)!;
+			const hits = Array<number>(stage.holes.length).fill(0);
+			const powersForHole: number[][] = stage.holes.map(() => []);
+			let pockets = 0;
+
+			for (let percent = 0; percent <= 100; percent += 0.5) {
+				let settled = false;
+				const physics = await StagePhysics.create({
+					stage,
+					onCapture: (_, hole) => {
+						hits[hole]++;
+						powersForHole[hole].push(percent / 100);
+						settled = true;
+					},
+					onPocket: () => {
+						pockets++;
+						settled = true;
+					}
+				});
+				try {
+					const ball = physics.launch(percent / 100);
+					for (let frame = 0; frame < 1200 && !settled; frame++) {
+						physics.step(STEP);
+						physics.prune();
+						if (!physics.ballById(ball.id)) settled = true;
+					}
+					expect(settled, `power=${percent}% が盤面で止まったまま`).toBe(true);
+				} finally {
+					physics.dispose();
+				}
+			}
+
+			expect(hits.every((count) => count > 0), `穴別捕獲数 ${hits}`).toBe(true);
+			expect(pockets).toBeGreaterThan(0);
+
+			const filled = new Set<number>();
+			const physics = await StagePhysics.create({
+				stage,
+				onCapture: (_, hole) => filled.add(hole)
+			});
+			try {
+				const tryPower = (power: number) => {
+					const before = filled.size;
+					const ball = physics.launch(power);
+					for (let frame = 0; frame < 1200 && filled.size === before; frame++) {
+						physics.step(STEP);
+						physics.prune();
+						if (!physics.ballById(ball.id)) break;
+					}
+					return filled.size > before;
+				};
+				for (let round = 0; round < 4 && filled.size < stage.holes.length; round++) {
+					for (let hole = 0; hole < stage.holes.length; hole++) {
+						if (filled.has(hole)) continue;
+						const tries = new Set<number>();
+						for (const power of powersForHole[hole]) {
+							for (const d of [0, -0.01, 0.01, -0.02, 0.02]) {
+								const p = Math.round((power + d) * 200) / 200;
+								if (p >= 0 && p <= 1) tries.add(p);
+							}
+						}
+						let done = false;
+						for (const power of tries) {
+							if ((done = tryPower(power))) break;
+						}
+						for (let percent = 0; percent <= 100 && !done; percent += 0.5) {
+							done = tryPower(percent / 100);
+						}
+					}
+				}
+				expect(filled.size, `全穴が埋まらない（${[...filled].join(',')}）`).toBe(
+					stage.holes.length
+				);
+				expect(physics.stuckHoles().filter((ball) => ball !== null)).toHaveLength(
+					stage.holes.length
+				);
+			} finally {
+				physics.dispose();
+			}
+		}, 120_000);
+	}
+});
