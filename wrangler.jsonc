@@ -12,7 +12,7 @@
     },
     "production": {
       "name": "bagatelle-web-production",
-      "routes": [{ "pattern": "bagatelle.crcr.works", "custom_domain": true }],
+      "routes": [{ "pattern": "bagatelle.nozyjp.com", "custom_domain": true }],
       "vars": { "ROOM_ID": "main" },
       "durable_objects": { "bindings": [{ "name": "GAME_ROOM", "class_name": "GameRoom", "script_name": "bagatelle-realtime-production" }] }
     }

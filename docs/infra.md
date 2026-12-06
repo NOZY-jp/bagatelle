@@ -81,7 +81,7 @@ staging と production では異なる値を `wrangler secret put` で設定し�
 ローカルで秘密を試す場合は、Git 管理外の `.dev.vars` に置きます。
 運営画面は `/screen?token=<SCREEN_TOKEN>` で最初に開き、Cookie への交換後に script が token を URL から除きます。
 参加者用 QR は `/phone`、いいね！表示は `/likes` を使います。
-production の公開 URL は `https://bagatelle.crcr.works` です。
+production の公開 URL は `https://bagatelle.nozyjp.com` です。
 web の production 設定だけに custom domain を登録し、staging とローカルの設定には付けません。
 DNS への適用は production の配備時に行い、この作業では実デプロイしていません。
 Cloudflare アカウントは配備用 Secrets で指定します。

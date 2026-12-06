@@ -45,7 +45,7 @@ Cloudflare Workers と Durable Objects の2 Worker 構成で、投球、補充�
 
 `bagatelle-web` が SvelteKit と Static Assets を配信し、外部 namespace binding で `bagatelle-realtime` の `GameRoom` に接続します。
 staging と production の DO は分離します。
-production の公開 URL は `https://bagatelle.crcr.works` です。
+production の公開 URL は `https://bagatelle.nozyjp.com` です。
 実デプロイと公開後の60分試験は未実施です。
 [起動、秘密の設定、配備と切戻し](docs/infra.md)を参照します。
 
