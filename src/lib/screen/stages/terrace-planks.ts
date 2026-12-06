@@ -19,7 +19,7 @@ import {
 	staggerGrid
 } from './parts';
 import { archLayout } from '../stage/arch';
-import { gateNails, onPlayfield, wallKicker, wallKickerLane } from './playfield';
+import { gateNails, laneFaceX, onPlayfield, wallKicker, wallKickerLane } from './playfield';
 
 const BOARD = screenBoard();
 
@@ -38,6 +38,7 @@ const POCKETS = BOARD.pocketSpan!;
  * 木片の先から下は、まっすぐ落ちる玉の通り道として残す。
  */
 const KICKER = wallKicker(BOARD, ARCH);
+const LANE_FACE = laneFaceX(ARCH);
 
 const GUIDES: GuideSpec[] = [
 	// 1 段目: 左の壁際から右へ下る。曲げ木アーチは左の壁沿いに z = -0.56 まで
@@ -45,11 +46,11 @@ const GUIDES: GuideSpec[] = [
 	// 跳ね返るか、アーチとの角に座る。端を壁から離し、アーチとのあいだに
 	// 玉が通れる幅（約 0.2）を残す。
 	{ id: 'plank-1', from: { x: -1.25, z: -1.01 }, to: { x: -0.66, z: -0.8 } },
-	// 2 段目: レーンの仕切りから左へ下る。
-	{ id: 'plank-2', from: { x: 1.3, z: -0.18 }, to: { x: 0.66, z: 0.06 } },
+	// 2 段目: レーンの仕切り面（laneFaceX）から左へ下る（蓋へ食い込まない深さで止める）。
+	{ id: 'plank-2', from: { x: LANE_FACE + 0.01, z: -0.165 }, to: { x: 0.66, z: 0.06 } },
 	// 3 段目: 左右の短い木片で、下の 2 つの穴へ振り分ける。
-	{ id: 'plank-3l', from: { x: -1.56, z: 0.5 }, to: { x: -0.98, z: 0.71 } },
-	{ id: 'plank-3r', from: { x: 1.3, z: 0.62 }, to: { x: 0.9, z: 0.77 } },
+	{ id: 'plank-3l', from: { x: -BOARD.innerHalfX + 0.02, z: 0.493 }, to: { x: -0.98, z: 0.71 } },
+	{ id: 'plank-3r', from: { x: LANE_FACE + 0.01, z: 0.635 }, to: { x: 0.9, z: 0.77 } },
 	// 左の壁沿いに落ちてくる玉を、盤の真ん中から右へ投げ出す。
 	KICKER
 ];

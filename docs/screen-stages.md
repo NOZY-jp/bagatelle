@@ -22,6 +22,7 @@ src/lib/screen/
 │   ├── double-funnel-star.ts ステージ 4「二段じょうごの星盤」
 │   ├── cascade-forest.ts     ステージ 5「大瀑布の乱釘盤」
 │   ├── staggered-holes.ts   ステージ 6「千鳥十穴の釘盤」
+│   ├── pendulum-bounce.ts  振り子と振り分けの連鎖盤
 │   ├── hanging-rings.ts    段違い吊りリングと釘の盤
 │   ├── twin-windmills.ts   双翼の風車盤
 │   ├── terrace-planks.ts   木片の段々盤
@@ -40,8 +41,8 @@ src/lib/screen/
 
 ## 収録ステージ
 
-`STAGES` の12面（釘6面、段違い吊りリング盤1面、双翼の風車盤1面、木片・釘の輪の4面）。
-すべて `bumpers: []` で、木片・釘の輪の4面だけがガイド木片（`guides`）を使う。既定は `funnel-nails`（`DEFAULT_STAGE_ID`）。
+`STAGES` の13面（釘6面、振り子の盤1面、段違い吊りリング盤1面、双翼の風車盤1面、木片・釘の輪の4面）。
+すべて `bumpers: []` で、振り子の盤と木片・釘の輪の4面がガイド木片（`guides`）を使う。既定は `funnel-nails`（`DEFAULT_STAGE_ID`）。
 `/screen` は `←` / `→` キーで前後の筐体へ0.65秒かけて横スライドし、先頭と末尾も循環する。
 `S` は次への移動として残し、`?stage=<id>` で開始位置を指定できる。
 
@@ -53,11 +54,12 @@ src/lib/screen/
 | `double-funnel-star` | 二段じょうごの星盤 | 50 | 5 | 8 | 0,1,0,2,0,1,0 |
 | `cascade-forest` | 大瀑布の乱釘盤 | 51 | 6 | 9 | 1,0,2,0,2,0,1 |
 | `staggered-holes` | 千鳥十穴の釘盤 | 71 | 10 | 8 | 1,2,0,2,0,2,1 |
+| `pendulum-bounce` | 振り子と振り分けの連鎖盤 | 47 | 5 | 9 | 0,1,0,2,0,1,0 |
 | `hanging-ring-cascade` | 段違い吊りリングと釘の盤 | 21 | 3 | 9 | 0,1,0,2,0,1,0 |
 | `twin-windmills-rounded` | 双翼の風車盤 | 44 | 3 | 8 | 0,3,0,3,0,3,0 |
 | `terrace-planks` | 木片の段々盤 | 33 | 6 | 6 | 1,0,1,0,1,0,1 |
 | `three-channels` | 三つ又の木樋盤 | 47 | 5 | 6 | 0,1,0,0,0,2,1 |
-| `nail-rings` | 釘の輪の盤 | 46 | 6 | 7 | 1,0,0,1,0,1,1 |
+| `nail-rings` | 釘の輪の盤 | 49 | 6 | 7 | 1,0,0,1,0,1,1 |
 | `plank-vanes` | 木片の羽根盤 | 30 | 5 | 7 | 1,0,1,0,1,0,2 |
 
 ピンの本数は `defineStage` がレーン・アーチ上の釘を落としたあとの実測値。

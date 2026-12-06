@@ -49,7 +49,7 @@ const RING_ANGLES = [52, 92, 132];
 const HOLES = [
 	{ id: 'ring-top-left', x: -0.82, z: -1.08, radius: 0.125 },
 	{ id: 'ring-top-right', x: 0.03, z: -0.79, radius: 0.125 },
-	{ id: 'ring-middle-right', x: 0.84, z: -0.2, radius: 0.125 },
+	{ id: 'ring-middle-right', x: 0.72, z: -0.2, radius: 0.125 },
 	{ id: 'ring-middle-left', x: -0.92, z: 0.3, radius: 0.125 },
 	{ id: 'ring-bottom-right', x: 0.7, z: 0.71, radius: 0.125 },
 	{ id: 'ring-bottom-left', x: -0.21, z: 0.81, radius: 0.125 }

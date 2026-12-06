@@ -257,12 +257,17 @@ describe('ステージ定義', () => {
 		}
 	});
 
-	test('ガイド木片は板の内側にあり、穴の口を塞がない', () => {
+	test('ガイド木片は板と発射レーンの内側にあり、穴の口を塞がない', () => {
 		for (const stage of STAGES) {
+			const layout = archLayout(stage.board);
 			for (const guide of stage.guides) {
 				const half = (guide.thickness ?? 0.06) / 2;
 				for (const end of [guide.from, guide.to]) {
 					expect(Math.abs(end.x)).toBeLessThan(stage.board.innerHalfX);
+					// 右の発射レーン内へ突き出さない。
+					expect(end.x, `${stage.id}: ${guide.id} が発射レーンに掛かる`).toBeLessThan(
+						layout.lane.wallX
+					);
 					expect(end.z).toBeGreaterThan(stage.board.backZ);
 					expect(end.z).toBeLessThan(stage.board.frontZ);
 				}
@@ -273,6 +278,14 @@ describe('ステージ定義', () => {
 					);
 				}
 			}
+		}
+	});
+
+	test('釘の輪の盤は 6 穴すべての輪（左右 3 本ずつ計 36 本）が defineStage 後も残っている', () => {
+		const stage = stageById('nail-rings')!;
+		for (const hole of stage.holes) {
+			const ringNails = stage.nails.filter((nail) => nail.id?.startsWith(`${hole.id}-`));
+			expect(ringNails, `${hole.id} の輪の釘が欠けている`).toHaveLength(6);
 		}
 	});
 
